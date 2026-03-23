@@ -193,6 +193,8 @@ class JiraConfig:
     # internal-only (non-customer-visible) comments. See
     # JIRA_INTERNAL_ONLY_PROJECTS. Empty by default (guard disabled).
 
+    cloud_id: str | None = None  # Atlassian Cloud ID (for service accounts)
+
     # Operator policy: settings that bound what any request may do, whoever's
     # credentials it carries. Per-request configs copy them from the server
     # config (or from the environment when there is none).
@@ -235,6 +237,10 @@ class JiraConfig:
             True if this is a cloud instance (atlassian.net), False otherwise.
             Localhost URLs are always considered non-cloud (Server/Data Center).
         """
+        # cloud_id set directly on config means Cloud (service account or explicit)
+        if self.cloud_id:
+            return True
+
         # OAuth with cloud_id uses api.atlassian.com which is always Cloud
         if (
             self.auth_type == "oauth"
@@ -257,6 +263,17 @@ class JiraConfig:
         return is_atlassian_cloud_url(self.url) if self.url else False
 
     @property
+    def api_url(self) -> str:
+        """Get the effective API URL, using the Cloud gateway when cloud_id is set.
+
+        Returns:
+            The api.atlassian.com gateway URL if cloud_id is set, otherwise the base URL.
+        """
+        if self.cloud_id:
+            return f"https://api.atlassian.com/ex/jira/{self.cloud_id}"
+        return self.url
+
+    @property
     def verify_ssl(self) -> bool:
         """Compatibility property for old code.
 
@@ -276,8 +293,13 @@ class JiraConfig:
             ValueError: If required environment variables are missing or invalid
         """
         url = os.getenv("JIRA_URL")
+        # cloud_id can substitute for URL (service accounts use api.atlassian.com)
+        has_cloud_id = bool(
+            os.getenv("JIRA_CLOUD_ID") or os.getenv("ATLASSIAN_CLOUD_ID")
+        )
         if (
             not url
+            and not has_cloud_id
             and not os.getenv("ATLASSIAN_OAUTH_ENABLE")
             and not is_env_truthy("ATLASSIAN_EXTERNAL_AUTH_ENABLE")
         ):
@@ -299,7 +321,7 @@ class JiraConfig:
         auth_type = None
 
         # Use the shared utility function directly
-        is_cloud = is_atlassian_cloud_url(url) if url else False
+        is_cloud = has_cloud_id or (is_atlassian_cloud_url(url) if url else False)
 
         # External auth passthrough mode — no credentials needed
         if (
@@ -373,6 +395,9 @@ class JiraConfig:
         client_key = os.getenv("JIRA_CLIENT_KEY")
         client_key_password = os.getenv("JIRA_CLIENT_KEY_PASSWORD")
 
+        # Cloud ID for service accounts (api.atlassian.com gateway)
+        cloud_id = os.getenv("JIRA_CLOUD_ID") or os.getenv("ATLASSIAN_CLOUD_ID")
+
         return cls(
             url=url or "",
             auth_type=auth_type,
@@ -392,6 +417,7 @@ class JiraConfig:
             client_cert=client_cert,
             client_key=client_key,
             client_key_password=client_key_password,
+            cloud_id=cloud_id,
             **cls.operator_policy_from_env(),
         )
 
