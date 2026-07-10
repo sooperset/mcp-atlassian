@@ -305,6 +305,8 @@ class ConfluenceClient:
         if self.config.auth_type == "oauth" and self.config.is_cloud:
             base_url = self.confluence.url.rstrip("/")
             return base_url if base_url.endswith("/wiki") else f"{base_url}/wiki"
+        if self.config.cloud_id:
+            return self.config.api_url
         return self._site_url
 
     @staticmethod
