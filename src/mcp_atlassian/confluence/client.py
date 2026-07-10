@@ -61,7 +61,9 @@ class ConfluenceClient:
             MCPAtlassianAuthenticationError: If OAuth authentication fails
         """
         self.config = config or ConfluenceConfig.from_env()
-        transport_url = self.config.url
+        transport_url = self.config.api_url
+        if not isinstance(transport_url, str):
+            transport_url = self.config.url
         # Fixed, code-built gateway URLs that may keep the deployment proxy.
         # ``config.url`` can come from a request header, so it is never added.
         proxy_trusted_urls: list[str] = []
