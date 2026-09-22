@@ -417,6 +417,13 @@ def _make_list_item(text: str, jira_base_url: str = "") -> dict[str, Any]:
 _LIST_LINE_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<marker>[-*]|\d+\.)\s+(?P<text>.*)$")
 
 
+# A bare line right after a list item continues that item's text (a lazy
+# continuation, #1695) unless it starts a block of its own: a heading,
+# blockquote, code fence, table row or panel. List markers are found by
+# _list_marker before this is asked.
+_LIST_CONTINUATION_STOP_RE = re.compile(r"^\s*(?:#{1,6}\s|>|```|~~~|\||:::)")
+
+
 def _list_marker(line: str) -> tuple[int, str, str] | None:
     """Parse a markdown list line into (indent_columns, list_type, item_text).
 
@@ -462,6 +469,7 @@ def _parse_list_block(
         "content": [_make_list_item(root_text, jira_base_url)],
     }
     stack: list[tuple[int, dict[str, Any]]] = [(0, root_node)]
+    last_item, last_text = root_node["content"][0], root_text
     i = start + 1
     while i < end:
         j = i
@@ -472,12 +480,30 @@ def _parse_list_block(
                 break
         marker = _list_marker(lines[j])
         if marker is None:
-            break
+            if j > i:
+                break
+            # Lazy continuation: unmarked lines right after an item belong to
+            # its text. Gather them all, then rebuild the paragraph once.
+            k = i
+            while (
+                k < end
+                and lines[k].strip()
+                and _list_marker(lines[k]) is None
+                and not _LIST_CONTINUATION_STOP_RE.match(lines[k])
+            ):
+                k += 1
+            if k == i:
+                break
+            last_text = " ".join([last_text, *(ln.strip() for ln in lines[i:k])])
+            last_item["content"][0] = _make_paragraph(last_text, jira_base_url)
+            i = k
+            continue
         indent, list_type, item_text = marker
         if indent == 0 and list_type != root_type:
             break
         i = j + 1
         item = _make_list_item(item_text, jira_base_url)
+        last_item, last_text = item, item_text
         while len(stack) > 1 and stack[-1][0] > indent:
             stack.pop()
         top_indent, top_node = stack[-1]

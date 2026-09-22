@@ -880,6 +880,50 @@ class TestMarkdownToAdf:
         assert depth == 1999
         assert item["content"][0]["content"][0]["text"] == "item 1999"
 
+    @pytest.mark.parametrize(
+        ("md", "list_type"),
+        [
+            ("- Item one\ncontinuation text\n- Item two", "bulletList"),
+            ("1. Item one\ncontinuation text\n2. Item two", "orderedList"),
+        ],
+    )
+    def test_list_lazy_continuation_line(self, md: str, list_type: str) -> None:
+        """A bare non-marker line right after an item continues it, one list (#1695)."""
+        result = markdown_to_adf(md)
+        lists = [node for node in result["content"] if node["type"] == list_type]
+        assert len(lists) == 1
+        items = lists[0]["content"]
+        assert len(items) == 2
+        first_item_text = items[0]["content"][0]["content"][0]["text"]
+        assert first_item_text == "Item one continuation text"
+        second_item_text = items[1]["content"][0]["content"][0]["text"]
+        assert second_item_text == "Item two"
+
+    def test_list_continuation_stops_at_a_new_block(self) -> None:
+        """A heading right after a list item ends the list (#1695)."""
+        result = markdown_to_adf("- Item one\n# Heading")
+        types = [node["type"] for node in result["content"]]
+        assert types == ["bulletList", "heading"]
+        bl = next(n for n in result["content"] if n["type"] == "bulletList")
+        assert len(bl["content"]) == 1
+
+    def test_list_lazy_continuation_in_nested_item(self) -> None:
+        """A continuation after a nested item joins that item (#1695)."""
+        result = markdown_to_adf("- top\n  - child\n  more child\n- next")
+        top = result["content"][0]
+        assert len(result["content"]) == 1
+        assert [i["content"][0]["content"][0]["text"] for i in top["content"]] == [
+            "top",
+            "next",
+        ]
+        child = top["content"][0]["content"][1]["content"][0]
+        assert child["content"][0]["content"][0]["text"] == "child more child"
+
+    def test_paragraph_after_blank_line_ends_the_list(self) -> None:
+        """Only a line right after an item continues it; a blank line ends the list."""
+        result = markdown_to_adf("- Item one\n\nA paragraph")
+        assert [n["type"] for n in result["content"]] == ["bulletList", "paragraph"]
+
     def test_task_list_checked(self):
         """- [x] items produce a taskList with taskItem state=DONE."""
         md = "- [x] done task"
