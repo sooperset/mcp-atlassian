@@ -5,7 +5,6 @@ This module provides Pydantic models for Jira comments.
 """
 
 import logging
-import re
 from typing import Any
 
 from ..base import ApiModel, TimestampMixin
@@ -13,7 +12,7 @@ from ..constants import (
     EMPTY_STRING,
     JIRA_DEFAULT_ID,
 )
-from .adf import adf_to_text
+from .adf import adf_to_markdown
 from .common import JiraUser
 
 logger = logging.getLogger(__name__)
@@ -36,45 +35,6 @@ def parse_comment_visibility(value: Any) -> dict[str, str] | None:
         if isinstance(item := value.get(key), str)
     }
     return visibility or None
-
-
-def adf_comment_body(body: dict[str, Any]) -> str:
-    """Join inline runs without sending ADF text through the wiki parser."""
-    lines: list[str] = []
-    pending = [body]
-    while pending:
-        block = pending.pop()
-        children = block.get("content")
-        if not isinstance(children, list) or block.get("type") == "codeBlock":
-            lines.append(adf_to_text(block) or "")
-        elif block.get("type") in ("paragraph", "heading"):
-            runs: list[str] = []
-            for node in children:
-                text = adf_to_text(node) or ""
-                if isinstance(node, dict) and node.get("type") == "mention":
-                    attrs = node.get("attrs") or {}
-                    account = attrs.get("id")
-                    if isinstance(account, str) and re.fullmatch(r"[\w:.-]+", account):
-                        name = str(attrs.get("text") or "").removeprefix("@")
-                        if name and not any(ch in name for ch in "]\r\n\x00"):
-                            text = f"@[{name}](accountid:{account})"
-                        else:
-                            text = f"[~accountid:{account}]"
-                elif isinstance(node, dict) and any(
-                    isinstance(mark, dict) and mark.get("type") == "code"
-                    for mark in node.get("marks") or []
-                ):
-                    fence = "`"
-                    for ticks in re.findall(r"`+", text):
-                        if len(ticks) >= len(fence):
-                            fence = ticks + "`"
-                    pad = " " if text.startswith("`") or text.endswith("`") else ""
-                    text = f"{fence}{pad}{text}{pad}{fence}"
-                runs.append(text)
-            lines.append("".join(runs))
-        else:
-            pending.extend(c for c in reversed(children) if isinstance(c, dict))
-    return "\n".join(line for line in lines if line)
 
 
 class JiraComment(ApiModel, TimestampMixin):
@@ -124,7 +84,7 @@ class JiraComment(ApiModel, TimestampMixin):
         body = data.get("body")
         if isinstance(body, dict):
             # Handle Atlassian Document Format (ADF)
-            body_content = adf_comment_body(body)
+            body_content = adf_to_markdown(body) or EMPTY_STRING
         elif body:
             # Handle plain text or HTML content
             body_content = str(body)

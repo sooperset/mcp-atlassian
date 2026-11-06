@@ -382,12 +382,65 @@ class TestCommentsMixin:
         result = comments_mixin.get_issue_comments("TEST-123")
 
         assert len(result) == 2
+        assert result[0]["body"] == "Hello from ADF"
+        assert result[1]["body"] == "This is a plain text comment"
         comments_mixin._clean_text.assert_called_once_with(
             "This is a plain text comment"
         )
-        assert "Hello from ADF" in result[0]["body"]
-        assert "doc" not in result[0]["body"]
-        assert result[1]["body"] == "This is a plain text comment"
+
+    _ADF_WITH_CODE = {
+        "type": "doc",
+        "version": 1,
+        "content": [
+            {
+                "type": "paragraph",
+                "content": [
+                    {"type": "text", "text": "see "},
+                    {
+                        "type": "text",
+                        "text": "classify_check_reach",
+                        "marks": [{"type": "code"}],
+                    },
+                    {"type": "text", "text": " ok"},
+                ],
+            }
+        ],
+    }
+
+    def test_add_comment_adf_response_keeps_code_span(self, comments_mixin):
+        """Regression for #1340: the v3 response body must not go through
+        the wiki markup converter, which turned ``a_b_c`` into ``a*b*c``."""
+        comments_mixin._post_api3 = Mock(
+            return_value={
+                "id": "10001",
+                "body": self._ADF_WITH_CODE,
+                "created": "2024-01-01T10:00:00.000+0000",
+                "author": {"displayName": "John Doe"},
+            }
+        )
+
+        result = comments_mixin.add_comment("TEST-123", "see `classify_check_reach` ok")
+
+        assert result["body"] == "see `classify_check_reach` ok"
+        comments_mixin._clean_text.assert_not_called()
+
+    def test_edit_comment_adf_response_keeps_code_span(self, comments_mixin):
+        """Regression for #1340 on the edit path."""
+        comments_mixin._put_api3 = Mock(
+            return_value={
+                "id": "10001",
+                "body": self._ADF_WITH_CODE,
+                "updated": "2024-01-01T12:00:00.000+0000",
+                "author": {"displayName": "John Doe"},
+            }
+        )
+
+        result = comments_mixin.edit_comment(
+            "TEST-123", "10001", "see `classify_check_reach` ok"
+        )
+
+        assert result["body"] == "see `classify_check_reach` ok"
+        comments_mixin._clean_text.assert_not_called()
 
     def test_cloud_comment_keeps_inline_identifiers(self, comments_mixin: Any) -> None:
         def echo(path: str, data: dict[str, Any]) -> dict[str, Any]:
