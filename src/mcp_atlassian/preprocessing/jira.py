@@ -932,8 +932,14 @@ class JiraPreprocessor(BasePreprocessor):
             output,
         )
 
-        # Inserted text
-        output = re.sub(r"\+([^+]*)\+", r"<ins>\1</ins>", output)
+        # Inserted text. Jira renders +text+ only at word boundaries, with a
+        # non-empty body that neither starts nor ends with whitespace and stays
+        # on one line. Keyboard shortcuts ("Ctrl+F, or Cmd+F"), version ranges
+        # ("3.13+ and 2.6+"), "counter ++ 5", "1 + 2 + 3" and plus signs on
+        # separate lines are prose, not markup (#1894).
+        output = re.sub(
+            r"(?<!\w)\+(?!\s)([^+\n]+)(?<!\s)\+(?!\w)", r"<ins>\1</ins>", output
+        )
 
         # Superscript
         output = re.sub(r"\^([^^]*)\^", r"<sup>\1</sup>", output)

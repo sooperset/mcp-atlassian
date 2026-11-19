@@ -101,6 +101,8 @@ CLEAN_JIRA_TEXT_INPUTS = {
     "repeated_alt_params": "!a|" + "alt=x" * 6000,
     "image_sources_without_terminator": "!a" * 30000,
     "open_angle_brackets": "<" * 60000,
+    "unpaired_plus_signs": " +plus" * 20000,
+    "adjacent_plus_runs": "+" * 40000,
 }
 
 
@@ -153,6 +155,11 @@ def test_clean_jira_text_finishes_in_budget(jira: JiraPreprocessor, text: str) -
             "[t|https://s.example/wiki/spaces/A/B/pages/1/T?x|smart-link]",
             "[T](https://s.example/wiki/spaces/A/B/pages/1/T?x)",
         ),
+        (
+            "Search the page for the job ID (Ctrl+F, or Cmd+F on a Mac).",
+            "Search the page for the job ID (Ctrl+F, or Cmd+F on a Mac).",
+        ),
+        ("counter ++ 5", "counter ++ 5"),
     ],
 )
 def test_clean_jira_text_keeps_conversions(

@@ -153,7 +153,10 @@ def test_clean_jira_text_smart_links(preprocessor_with_jira):
     confluence_url = (
         f"{base_url}/wiki/spaces/PROJ/pages/987654321/Example+Meeting+Notes"
     )
-    processed_url = f"{base_url}/wiki/spaces/PROJ/pages/987654321/ExampleMeetingNotes"
+    # The URL encodes the page title's spaces as "+" and must stay intact: the
+    # old inserted-text regex matched the "+...+ " pair inside it as markup and
+    # stripped the pluses as a side effect (#1894).
+    processed_url = confluence_url
     text = f"[Meeting Notes|{confluence_url}|smart-link]"
     cleaned = preprocessor_with_jira.clean_jira_text(text)
     assert cleaned == f"[Example Meeting Notes]({processed_url})"
@@ -336,6 +339,70 @@ def test_jira_to_markdown_list_markers_are_not_emphasis(
 ):
     """Preserve list depth and format emphasis within the item body (#1651)."""
     assert preprocessor_with_jira.jira_to_markdown(wiki) == expected
+
+
+@pytest.mark.parametrize(
+    ("wiki", "expected"),
+    [
+        # Keyboard shortcuts, version requirements and code-like prose plus
+        # signs are text, not inserted-text markup (#1894).
+        (
+            "Search the page for the job ID (Ctrl+F, or Cmd+F on a Mac).",
+            "Search the page for the job ID (Ctrl+F, or Cmd+F on a Mac).",
+        ),
+        ("x+not+markup", "x+not+markup"),
+        (
+            "Requires Python 3.13+ and urllib3 2.6+ for this.",
+            "Requires Python 3.13+ and urllib3 2.6+ for this.",
+        ),
+        ("Use *bold* and C++ or a+b", "Use **bold** and C++ or a+b"),
+        # Jira needs a non-empty body, so adjacent plus signs are literal.
+        ("counter ++ 5", "counter ++ 5"),
+        ("counter + + 5", "counter + + 5"),
+        # A phrase span cannot start or end with whitespace.
+        ("1 + 2 + 3", "1 + 2 + 3"),
+        ("a + b + c", "a + b + c"),
+        # Jira phrase markup never spans a line break.
+        ("a +b\nc+ d", "a +b\nc+ d"),
+        (
+            (
+                'as is\n"2026-11-09T03:00:00.0000000+00:00"\nto be\n'
+                '"2026-08-11 11:46:40.682 +0300"'
+            ),
+            (
+                'as is\n"2026-11-09T03:00:00.0000000+00:00"\nto be\n'
+                '"2026-08-11 11:46:40.682 +0300"'
+            ),
+        ),
+    ],
+)
+def test_jira_to_markdown_leaves_prose_plus_signs_alone(
+    preprocessor_with_jira, wiki, expected
+):
+    """Only Jira's word-bounded, single-line, non-empty +text+ is markup (#1894)."""
+    assert preprocessor_with_jira.jira_to_markdown(wiki) == expected
+
+
+@pytest.mark.parametrize(
+    ("wiki", "expected"),
+    [
+        ("+inserted text+", "<ins>inserted text</ins>"),
+        ("A +new+ word", "A <ins>new</ins> word"),
+        ("(+ins+). and ~sub~", "(<ins>ins</ins>). and <sub>sub</sub>"),
+        ("line1 +one+\nline2 +two+", "line1 <ins>one</ins>\nline2 <ins>two</ins>"),
+    ],
+)
+def test_jira_to_markdown_still_converts_inserted_text(
+    preprocessor_with_jira, wiki, expected
+):
+    """Genuine inserted-text markup keeps converting."""
+    assert preprocessor_with_jira.jira_to_markdown(wiki) == expected
+
+
+def test_clean_jira_text_keeps_keyboard_shortcuts(preprocessor_with_jira):
+    """The read path no longer drops the plus signs from keyboard shortcuts."""
+    text = "Search the page for the job ID (Ctrl+F, or Cmd+F on a Mac)."
+    assert preprocessor_with_jira.clean_jira_text(text) == text
 
 
 def test_jira_to_markdown_citation(preprocessor_with_jira):
