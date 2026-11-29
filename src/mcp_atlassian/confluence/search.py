@@ -24,6 +24,11 @@ from .utils import quote_cql_identifier_if_needed
 
 logger = logging.getLogger("mcp-atlassian")
 
+# Hard stop on pagination loops that otherwise trust a remote-reported
+# "next" link to know when to stop — a misbehaving or malicious server could
+# otherwise keep a loop running indefinitely.
+MAX_PAGINATION_PAGES = 50
+
 
 def _html_document(value: object) -> bool:
     return isinstance(value, str) and value.lstrip()[:16].lower().startswith(
@@ -262,8 +267,17 @@ class SearchMixin(ConfluenceClient):
         start = 0
         page_size = 200
         encoded_group = quote(group_name, safe="")
+        pages = 0
 
         while len(matches) < limit:
+            if pages >= MAX_PAGINATION_PAGES:
+                logger.warning(
+                    "Stopping group member search for group '%s' at %d pages",
+                    group_name,
+                    MAX_PAGINATION_PAGES,
+                )
+                break
+            pages += 1
             response: dict[str, Any] = self.confluence.get(
                 f"rest/api/group/{encoded_group}/member",
                 params={"start": start, "limit": page_size},

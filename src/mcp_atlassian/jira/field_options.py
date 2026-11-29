@@ -10,6 +10,11 @@ from .client import MAX_PAGED_REQUESTS, JiraClient
 
 logger = logging.getLogger("mcp-jira")
 
+# Hard stop on pagination loops that otherwise trust a remote-reported
+# total/count to know when to stop — a misbehaving or malicious server could
+# otherwise keep a loop (and its growing result list) running indefinitely.
+MAX_PAGINATION_PAGES = 50
+
 
 class FieldOptionsMixin(JiraClient):
     """Mixin for Jira custom field options operations.
@@ -126,8 +131,16 @@ class FieldOptionsMixin(JiraClient):
         entries: list[tuple[FieldOption, str | None]] = []
         start_at = 0
         max_results = 100
+        pages = 0
 
         while True:
+            if pages >= MAX_PAGINATION_PAGES:
+                logger.warning(
+                    f"Stopping option pagination for field {field_id} context "
+                    f"{context_id} at {MAX_PAGINATION_PAGES} pages"
+                )
+                break
+            pages += 1
             try:
                 response = self.jira.get(
                     f"rest/api/3/field/{path_segment(field_id)}"
@@ -226,8 +239,17 @@ class FieldOptionsMixin(JiraClient):
             # Step 2: Paginate through createmeta fields
             start_at = 0
             max_results = 50
+            pages = 0
 
             while True:
+                if pages >= MAX_PAGINATION_PAGES:
+                    logger.warning(
+                        f"Stopping createmeta pagination for field {field_id} "
+                        f"in {project_key}/{issue_type} at "
+                        f"{MAX_PAGINATION_PAGES} pages"
+                    )
+                    break
+                pages += 1
                 meta = self.jira.issue_createmeta_fieldtypes(
                     project=path_segment(project_key),
                     issue_type_id=path_segment(issue_type_id),
