@@ -19,6 +19,7 @@ from ..utils.oauth import (
 )
 from ..utils.proxy import get_proxy_settings_from_env
 from ..utils.urls import is_atlassian_cloud_url
+from .constants import markup_translation_disabled
 
 logger = logging.getLogger("mcp-atlassian.jira.config")
 
@@ -221,9 +222,7 @@ class JiraConfig:
             "internal_only_projects": _parse_internal_only_projects(
                 os.getenv("JIRA_INTERNAL_ONLY_PROJECTS")
             ),
-            "disable_jira_markup_translation": (
-                os.getenv("DISABLE_JIRA_MARKUP_TRANSLATION", "false").lower() == "true"
-            ),
+            "disable_jira_markup_translation": markup_translation_disabled(),
             "timeout": timeout,
             "sla_config": None,
         }
