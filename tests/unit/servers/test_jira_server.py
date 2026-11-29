@@ -5449,6 +5449,7 @@ _MARKUP_SCHEMA_FIELDS = [
     ("create_issue", "description"),
     ("batch_create_issues", "issues"),
     ("update_issue", "fields"),
+    ("update_issue", "comment"),
     ("add_comment", "body"),
     ("edit_comment", "body"),
     ("add_worklog", "comment"),
@@ -5509,28 +5510,45 @@ async def test_markup_schemas_say_wiki_when_translation_disabled(monkeypatch):
 
 
 @pytest.mark.anyio
-@pytest.mark.anyio
 async def test_update_issue_example_matches_advertised_format(monkeypatch):
-    """The worked example must not show Markdown for a field that stores wiki."""
+    """The worked example must match the format each deployment stores.
+
+    With translation disabled, Server/DC stores wiki markup verbatim but Cloud
+    still converts Markdown to ADF, so one wiki-only example would be stored as
+    a literal "h2." paragraph on Cloud.
+    """
     on = await _markup_descriptions(monkeypatch, "false")
     off = await _markup_descriptions(monkeypatch, "true")
 
     assert "## Updated" in on["update_issue.fields"]
-    assert "h2. Updated" in off["update_issue.fields"]
-    assert "## Updated" not in off["update_issue.fields"]
+    assert "h2. Updated" not in on["update_issue.fields"]
+
+    fields = off["update_issue.fields"]
+    server_ex = fields.index("Example (Server/DC):")
+    cloud_ex = fields.index("Example (Cloud):")
+    assert "h2. Updated" in fields[server_ex:cloud_ex]
+    assert "## Updated" in fields[cloud_ex:]
+    assert "h2. Updated" not in fields[cloud_ex:]
 
 
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "value,expected",
     [("true", True), ("TRUE", True), ("false", False), ("", False), ("1", False)],
 )
-def test_schema_flag_matches_config_flag(monkeypatch, value, expected):
-    """The schema predicate and JiraConfig must read the flag identically.
+async def test_schema_flag_matches_config_flag(monkeypatch, value, expected):
+    """JiraConfig and the reloaded tool schemas must read the flag identically.
 
     If these ever diverge the schemas start advertising a format the
     conversion layer does not actually use, which is the bug in #1594.
     """
-    from mcp_atlassian.jira.constants import markup_translation_disabled
+    from mcp_atlassian.jira.config import JiraConfig
 
+    monkeypatch.setenv("JIRA_URL", "https://jira.example.com")
+    monkeypatch.setenv("JIRA_PERSONAL_TOKEN", "token")
     monkeypatch.setenv("DISABLE_JIRA_MARKUP_TRANSLATION", value)
-    assert markup_translation_disabled() is expected
+    assert JiraConfig.from_env().disable_jira_markup_translation is expected
+
+    described = await _markup_descriptions(monkeypatch, value)
+    for field, description in described.items():
+        assert ("wiki markup" in description) is expected, field

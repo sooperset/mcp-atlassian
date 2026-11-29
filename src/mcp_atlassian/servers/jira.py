@@ -63,7 +63,6 @@ async def _scope_fetcher(ctx: Context) -> Any:
     return await get_jira_fetcher(ctx)
 
 
-
 # With DISABLE_JIRA_MARKUP_TRANSLATION set, text is written to Jira exactly as
 # supplied, so on Server/DC the format Jira actually stores is wiki markup, not
 # Markdown. The schemas have to say so: the model writes whatever the description
@@ -100,13 +99,20 @@ def _body_format(markdown: str, subject: str, *, brief: bool = False) -> str:
 
 
 # The worked example has to match the format the description just asked for, or
-# the model copies Markdown into a field that stores wiki markup verbatim.
-_UPDATE_FIELDS_EXAMPLE = (
-    'Example: \'{"assignee": "user@example.com", "summary": "New Summary", '
-    '"description": "h2. Updated\\nWiki text"}\''
-    if _MARKUP_TRANSLATION_DISABLED
-    else 'Example: \'{"assignee": "user@example.com", "summary": "New Summary", '
+# the model copies the wrong markup into the field. With translation disabled,
+# Server/DC stores wiki markup verbatim but Cloud still converts Markdown to ADF,
+# so each deployment type gets its own example.
+_MARKDOWN_FIELDS_EXAMPLE = (
+    '\'{"assignee": "user@example.com", "summary": "New Summary", '
     '"description": "## Updated\\nMarkdown text"}\''
+)
+_UPDATE_FIELDS_EXAMPLE = (
+    "Example (Server/DC): "
+    '\'{"assignee": "user@example.com", "summary": "New Summary", '
+    '"description": "h2. Updated\\nWiki text"}\'. '
+    "Example (Cloud): " + _MARKDOWN_FIELDS_EXAMPLE
+    if _MARKUP_TRANSLATION_DISABLED
+    else "Example: " + _MARKDOWN_FIELDS_EXAMPLE
 )
 
 jira_mcp = ErrorPreservingFastMCP(
