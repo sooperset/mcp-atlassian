@@ -699,16 +699,30 @@ GROWTH_RATIO_LIMIT = 2.5
 GROWTH_NOISE_SECONDS = 0.1
 GROWTH_MAX_SECONDS = 2.0
 
-#: Python-Markdown's own block parser (`markdown/blockprocessors.py`, a
-#: third-party dependency, not this project's code) pops and re-inserts at
-#: index 0 of a plain Python list once per block it processes; each call is
-#: O(n) in the number of remaining blocks, making the parse itself O(n^2) in
-#: block count. A paragraph or ATX heading is its own block, so these two
-#: cases measurably approach that upstream ceiling at sizes other growth
-#: cases don't reach, independent of any conversion code in this project.
-#: `GROWTH_MAX_SECONDS` still bounds their absolute worst case.
+#: Two unrelated causes, not one, push these two cases' ratio higher than
+#: the general limit tolerates:
+#:
+#: - md_paragraphs splits into k separate blocks (one per blank-line gap).
+#:   Python-Markdown's own block parser (`markdown/blockprocessors.py`, a
+#:   third-party dependency, not this project's code) pops and re-inserts
+#:   at index 0 of that list once per block; each call is O(n) in the
+#:   remaining block count, making the parse itself O(n^2) in block count.
+#: - md_heading_lines never splits into more than one block (there's no
+#:   blank line to split on), so that pattern doesn't apply here. Its
+#:   O(n^2) instead comes from two sources that each re-read the full
+#:   remaining text once per heading: this project's own
+#:   `_SuffixSearch.search` (preprocessing/confluence.py) checks
+#:   `text.endswith(string)` against up to 4 cached texts, and upstream
+#:   `HashHeaderProcessor.run` slices `block[m.end():]`.
+#:
+#: Neither is the kind of regex-backtracking blowup this test otherwise
+#: guards against, and `GROWTH_MAX_SECONDS` still bounds the absolute
+#: worst case either way. md_paragraphs keeps a tighter 4.2 (not nearer
+#: the fully-quadratic 4.0x ceiling) so the ratio check still has some
+#: power to catch a regression worse than its current, already-O(n^2)
+#: baseline.
 _LOOSER_RATIO_CASES = {
-    "md_paragraphs": 4.5,
+    "md_paragraphs": 4.2,
     "md_heading_lines": 3.0,
 }
 
