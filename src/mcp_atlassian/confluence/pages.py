@@ -192,7 +192,11 @@ class PagesMixin(ConfluenceClient):
         cursor: str | None = None
         seen_cursors: set[str | None] = set()
         items_to_skip = max(start, 0)
-        pages = 0
+        # Counts consecutive pages that skipped nothing and collected
+        # nothing, not total pages: deep offsets with a small `limit` can
+        # legitimately take many requests, each one making real progress,
+        # so only a stall (no progress at all) should trip this.
+        stalled_pages = 0
 
         while len(child_items) < limit:
             if cursor in seen_cursors:
@@ -204,15 +208,6 @@ class PagesMixin(ConfluenceClient):
                 )
                 break
             seen_cursors.add(cursor)
-
-            if pages >= MAX_PAGINATION_PAGES:
-                logger.warning(
-                    "Stopping v2 child pagination for page '%s' at %d pages",
-                    page_id,
-                    MAX_PAGINATION_PAGES,
-                )
-                break
-            pages += 1
 
             page_results = v2_adapter.get_page_direct_children(
                 page_id=page_id,
@@ -230,19 +225,36 @@ class PagesMixin(ConfluenceClient):
                 and self._is_requested_child_type(item, include_folders=include_folders)
             ]
 
+            progress = False
+
             if items_to_skip:
                 if len(requested_items) <= items_to_skip:
-                    items_to_skip -= len(requested_items)
-                    cursor = self._v2_next_cursor(page_results)
-                    if not cursor:
-                        break
-                    continue
+                    if requested_items:
+                        items_to_skip -= len(requested_items)
+                        progress = True
+                    requested_items = []
+                else:
+                    requested_items = requested_items[items_to_skip:]
+                    items_to_skip = 0
+                    progress = True
 
-                requested_items = requested_items[items_to_skip:]
-                items_to_skip = 0
+            if requested_items:
+                remaining = limit - len(child_items)
+                child_items.extend(requested_items[:remaining])
+                progress = True
 
-            remaining = limit - len(child_items)
-            child_items.extend(requested_items[:remaining])
+            if progress:
+                stalled_pages = 0
+            else:
+                stalled_pages += 1
+                if stalled_pages >= MAX_PAGINATION_PAGES:
+                    logger.warning(
+                        "Stopping v2 child pagination for page '%s' after "
+                        "%d pages with no progress",
+                        page_id,
+                        MAX_PAGINATION_PAGES,
+                    )
+                    break
 
             if len(child_items) >= limit:
                 break
