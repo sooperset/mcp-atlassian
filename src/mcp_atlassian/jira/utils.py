@@ -97,9 +97,17 @@ def sanitize_jql_reserved_words(jql: str | None) -> str | None:
     return _pattern.sub(_replacer, jql)
 
 
+# JQL keywords that are valid bare values. ``project != EMPTY`` must stay a
+# keyword, because quoting it turns it into a project named "EMPTY".
+_JQL_VALUE_KEYWORDS = frozenset({"empty", "null"})
+
+
 def _quote_if_reserved(value: str) -> str:
     """Quote a single identifier value if it's a JQL reserved word."""
-    if value.lower() in RESERVED_JQL_WORDS:
+    lowered = value.lower()
+    if lowered in _JQL_VALUE_KEYWORDS:
+        return value
+    if lowered in RESERVED_JQL_WORDS:
         return f'"{value}"'
     return value
 
