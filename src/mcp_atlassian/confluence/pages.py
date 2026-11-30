@@ -20,6 +20,11 @@ from .v2_adapter import ConfluenceV2Adapter
 
 logger = logging.getLogger("mcp-atlassian")
 
+# Hard stop on pagination loops that otherwise trust a remote-reported
+# total/count to know when to stop — a misbehaving or malicious server could
+# otherwise keep a loop (and its growing result list) running indefinitely.
+MAX_PAGINATION_PAGES = 50
+
 # Move positions in movepage.action's words. "before"/"after" are the REST
 # move endpoint's names for the same sibling moves; the v2 adapter maps back.
 _MOVE_POSITIONS = {
@@ -187,6 +192,7 @@ class PagesMixin(ConfluenceClient):
         cursor: str | None = None
         seen_cursors: set[str | None] = set()
         items_to_skip = max(start, 0)
+        pages = 0
 
         while len(child_items) < limit:
             if cursor in seen_cursors:
@@ -198,6 +204,15 @@ class PagesMixin(ConfluenceClient):
                 )
                 break
             seen_cursors.add(cursor)
+
+            if pages >= MAX_PAGINATION_PAGES:
+                logger.warning(
+                    "Stopping v2 child pagination for page '%s' at %d pages",
+                    page_id,
+                    MAX_PAGINATION_PAGES,
+                )
+                break
+            pages += 1
 
             page_results = v2_adapter.get_page_direct_children(
                 page_id=page_id,
