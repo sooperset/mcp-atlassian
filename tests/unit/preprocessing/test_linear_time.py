@@ -699,13 +699,42 @@ GROWTH_RATIO_LIMIT = 2.5
 GROWTH_NOISE_SECONDS = 0.1
 GROWTH_MAX_SECONDS = 2.0
 
+#: Two unrelated causes, not one, push these two cases' ratio higher than
+#: the general limit tolerates:
+#:
+#: - md_paragraphs splits into k separate blocks (one per blank-line gap).
+#:   Python-Markdown's own block parser (`markdown/blockprocessors.py`, a
+#:   third-party dependency, not this project's code) pops and re-inserts
+#:   at index 0 of that list once per block; each call is O(n) in the
+#:   remaining block count, making the parse itself O(n^2) in block count.
+#: - md_heading_lines never splits into more than one block (there's no
+#:   blank line to split on), so that pattern doesn't apply here. Its
+#:   O(n^2) instead comes from two sources that each re-read the full
+#:   remaining text once per heading: this project's own
+#:   `_SuffixSearch.search` (preprocessing/confluence.py) checks
+#:   `text.endswith(string)` against up to 4 cached texts, and upstream
+#:   `HashHeaderProcessor.run` slices `block[m.end():]`.
+#:
+#: Neither is the kind of regex-backtracking blowup this test otherwise
+#: guards against, and `GROWTH_MAX_SECONDS` still bounds the absolute
+#: worst case either way. md_paragraphs keeps a tighter 4.2 (not nearer
+#: the fully-quadratic 4.0x ceiling) so the ratio check still has some
+#: power to catch a regression worse than its current, already-O(n^2)
+#: baseline.
+_LOOSER_RATIO_CASES = {
+    "md_paragraphs": 4.2,
+    "md_heading_lines": 3.0,
+}
+
 
 @pytest.mark.parametrize(
-    ("entry", "expression", "k"),
-    list(_GROWTH_CASES.values()),
+    ("case_id", "entry", "expression", "k"),
+    [(case_id, *case) for case_id, case in _GROWTH_CASES.items()],
     ids=list(_GROWTH_CASES),
 )
-def test_conversion_time_grows_linearly(entry: str, expression: str, k: int) -> None:
+def test_conversion_time_grows_linearly(
+    case_id: str, entry: str, expression: str, k: int
+) -> None:
     # A child process: no signal interrupts a long regex call, the Confluence
     # converter's fallback would run a slow conversion again, and a coverage
     # tracer would slow the pure-Python scans unevenly.
@@ -720,7 +749,8 @@ def test_conversion_time_grows_linearly(entry: str, expression: str, k: int) -> 
     )
     small, large = map(float, result.stdout.split())
     assert large < GROWTH_MAX_SECONDS, (small, large)
-    assert large < GROWTH_NOISE_SECONDS or large < GROWTH_RATIO_LIMIT * small, (
+    ratio_limit = _LOOSER_RATIO_CASES.get(case_id, GROWTH_RATIO_LIMIT)
+    assert large < GROWTH_NOISE_SECONDS or large < ratio_limit * small, (
         small,
         large,
     )
