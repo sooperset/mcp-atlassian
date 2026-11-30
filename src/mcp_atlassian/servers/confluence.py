@@ -187,7 +187,15 @@ def _resolve_page_content(content: str | None, content_file: str | None) -> str:
         msg = f"content_file does not exist or is not a regular file: {path}"
         raise ValueError(msg)
     with open_confined(path, "rb") as f:
-        return f.read().decode("utf-8")
+        # Read one byte past the cap instead of the whole file, so a huge
+        # content_file can't be used to exhaust server memory before this
+        # check ever runs.
+        data = f.read(ATTACHMENT_MAX_BYTES + 1)
+    if len(data) > ATTACHMENT_MAX_BYTES:
+        raise ValueError(
+            f"content_file is larger than the {ATTACHMENT_MAX_BYTES} byte limit"
+        )
+    return data.decode("utf-8")
 
 
 def _comments_truncated_message(comments: list[Any]) -> str:

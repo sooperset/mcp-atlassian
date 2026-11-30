@@ -613,6 +613,39 @@ def test_get_create_fields_paginates(projects_mixin: ProjectsMixin):
     )
 
 
+def test_get_project_issue_types_stops_at_page_cap(projects_mixin: ProjectsMixin):
+    """A server that never sets isLast and reports a huge total must not
+    turn this into an unbounded loop."""
+
+    def endless_page(*_args, **_kwargs):
+        return {"values": [{"id": "10000", "name": "Bug"}], "total": 10**9}
+
+    projects_mixin.jira.issue_createmeta_issuetypes.side_effect = endless_page
+
+    result = projects_mixin.get_project_issue_types("PROJ1")
+
+    assert projects_mixin.jira.issue_createmeta_issuetypes.call_count == 50
+    assert len(result) == 50
+
+
+def test_get_create_fields_stops_at_page_cap(projects_mixin: ProjectsMixin):
+    """A server that never reports being done must not loop forever."""
+
+    def endless_page(*_args, **_kwargs):
+        return {
+            "startAt": 0,
+            "total": 10**9,
+            "values": [{"fieldId": "summary", "name": "Summary"}],
+        }
+
+    projects_mixin.jira.issue_createmeta_fieldtypes.side_effect = endless_page
+
+    result = projects_mixin.get_create_fields("PROJ1", "10000")
+
+    assert projects_mixin.jira.issue_createmeta_fieldtypes.call_count == 50
+    assert len(result) == 50
+
+
 def test_get_create_fields_supports_legacy_mapping(projects_mixin: ProjectsMixin):
     """Test get_create_fields converts legacy field mappings to a list."""
     projects_mixin.jira.issue_createmeta_fieldtypes.return_value = {
@@ -644,6 +677,28 @@ def test_get_create_fields_exception(projects_mixin: ProjectsMixin):
     result = projects_mixin.get_create_fields("PROJ1", "10000")
 
     assert result == []
+
+
+def test_get_project_fields_stops_at_page_cap_per_issue_type(
+    projects_mixin: ProjectsMixin,
+):
+    """The nested per-issue-type loop must not run forever either."""
+    projects_mixin.get_project_issue_types = MagicMock(  # type: ignore[method-assign]
+        return_value=[{"id": "10000", "name": "Bug"}]
+    )
+
+    def endless_page(*_args, **_kwargs):
+        return {
+            "total": 10**9,
+            "values": [{"fieldId": "summary", "name": "Summary"}],
+        }
+
+    projects_mixin.jira.issue_createmeta_fieldtypes.side_effect = endless_page
+
+    result = projects_mixin.get_project_fields("PROJ1")
+
+    assert projects_mixin.jira.issue_createmeta_fieldtypes.call_count == 50
+    assert len(result) == 1
 
 
 def test_get_project_fields_merges_issue_type_fields(projects_mixin: ProjectsMixin):

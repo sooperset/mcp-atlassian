@@ -1233,6 +1233,25 @@ class TestSearchMixin:
         # Verify maxResults per request: first=100, second=50
         assert captured_max_results == [100, 50]
 
+    def test_search_issues_cloud_stops_on_empty_pages_with_token(
+        self,
+        search_mixin: SearchMixin,
+    ):
+        """A misbehaving Cloud server returning empty issues alongside a
+        non-empty nextPageToken forever must not hang the loop indefinitely."""
+        search_mixin.config.is_cloud = True
+        search_mixin.config.projects_filter = None
+        search_mixin.config.url = "https://test.example.com"
+
+        search_mixin.jira.post = MagicMock(
+            return_value={"issues": [], "nextPageToken": "always_more"}
+        )
+
+        result = search_mixin.search_issues("project = TEST", limit=500)
+
+        assert len(result.issues) == 0
+        assert search_mixin.jira.post.call_count == 50
+
     def test_search_issues_server_ignores_page_token(
         self,
         search_mixin: SearchMixin,
