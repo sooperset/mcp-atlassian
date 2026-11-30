@@ -1100,7 +1100,7 @@ class TestPagesMixin:
             results = pages_mixin.get_page_children(page_id=parent_id, limit=10)
 
         assert results == []
-        assert call_count == 50
+        assert call_count == 5000
 
     def test_get_page_children_cloud_basic_uses_v2_direct_children(self, pages_mixin):
         """Test all Cloud auth modes use the v2 direct-children endpoint."""

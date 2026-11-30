@@ -23,7 +23,16 @@ logger = logging.getLogger("mcp-atlassian")
 # Hard stop on pagination loops that otherwise trust a remote-reported
 # total/count to know when to stop — a misbehaving or malicious server could
 # otherwise keep a loop (and its growing result list) running indefinitely.
-MAX_PAGINATION_PAGES = 50
+#
+# This one bounds _get_v2_page_children_items's request count rather than
+# item count: unlike the ~100-items-per-page call sites elsewhere, its page
+# size is the caller's own `limit`, which can be as small as 1 (e.g.
+# start=50, limit=1 emulates "give me child #50"). A flat cap sized for
+# ~100-item pages would cut off ordinary deep-offset or heavily-filtered
+# (include_folders=False) pagination well before genuinely bad data, so
+# this is scaled up to bound total items inspected to a similar order of
+# magnitude regardless of how small a page the caller asked for.
+_MAX_CHILD_PAGINATION_REQUESTS = 5000
 
 # Move positions in movepage.action's words. "before"/"after" are the REST
 # move endpoint's names for the same sibling moves; the v2 adapter maps back.
@@ -192,11 +201,7 @@ class PagesMixin(ConfluenceClient):
         cursor: str | None = None
         seen_cursors: set[str | None] = set()
         items_to_skip = max(start, 0)
-        # Counts consecutive pages that skipped nothing and collected
-        # nothing, not total pages: deep offsets with a small `limit` can
-        # legitimately take many requests, each one making real progress,
-        # so only a stall (no progress at all) should trip this.
-        stalled_pages = 0
+        requests_made = 0
 
         while len(child_items) < limit:
             if cursor in seen_cursors:
@@ -208,6 +213,15 @@ class PagesMixin(ConfluenceClient):
                 )
                 break
             seen_cursors.add(cursor)
+
+            if requests_made >= _MAX_CHILD_PAGINATION_REQUESTS:
+                logger.warning(
+                    "Stopping v2 child pagination for page '%s' at %d requests",
+                    page_id,
+                    _MAX_CHILD_PAGINATION_REQUESTS,
+                )
+                break
+            requests_made += 1
 
             page_results = v2_adapter.get_page_direct_children(
                 page_id=page_id,
@@ -225,36 +239,17 @@ class PagesMixin(ConfluenceClient):
                 and self._is_requested_child_type(item, include_folders=include_folders)
             ]
 
-            progress = False
-
             if items_to_skip:
                 if len(requested_items) <= items_to_skip:
-                    if requested_items:
-                        items_to_skip -= len(requested_items)
-                        progress = True
+                    items_to_skip -= len(requested_items)
                     requested_items = []
                 else:
                     requested_items = requested_items[items_to_skip:]
                     items_to_skip = 0
-                    progress = True
 
             if requested_items:
                 remaining = limit - len(child_items)
                 child_items.extend(requested_items[:remaining])
-                progress = True
-
-            if progress:
-                stalled_pages = 0
-            else:
-                stalled_pages += 1
-                if stalled_pages >= MAX_PAGINATION_PAGES:
-                    logger.warning(
-                        "Stopping v2 child pagination for page '%s' after "
-                        "%d pages with no progress",
-                        page_id,
-                        MAX_PAGINATION_PAGES,
-                    )
-                    break
 
             if len(child_items) >= limit:
                 break
