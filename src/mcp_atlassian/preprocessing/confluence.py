@@ -595,9 +595,18 @@ class _DequeBlocks:
         return value
 
     def insert(self, index: int, value: str) -> None:
-        if index <= 0:
+        length = len(self._deque)
+        # list.insert resolves a negative index relative to length (and
+        # clamps either direction) before choosing where to insert; doing
+        # that first keeps insert(-1, ...) and friends correct even though
+        # no call site in the packages above ever uses anything but 0.
+        if index < 0:
+            index = max(0, length + index)
+        else:
+            index = min(index, length)
+        if index == 0:
             self._deque.appendleft(value)
-        elif index >= len(self._deque):
+        elif index == length:
             self._deque.append(value)
         else:
             self._deque.insert(index, value)
