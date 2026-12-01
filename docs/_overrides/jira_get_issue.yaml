@@ -6,5 +6,19 @@ tips: |
   Set `use_display_names: true` to get human-readable keys for custom fields instead of opaque IDs like `customfield_XXXXX`. If a display name conflicts with another output key, that custom field keeps its raw ID so no value is lost.
 
   The `environment` system field is returned (as plain text; Cloud ADF is converted) when you request it via `fields`, for example `fields: "summary,environment"` or `fields: "*all"`. It is not part of the default field set and is omitted when empty.
+
+  **Reading Smart Checklist custom fields**
+
+  When Smart Checklist exposes its `Checklists` and `Smart Checklist Progress` custom fields, you can read them with the existing issue tools:
+
+  1. Call `jira_search_fields` with `{"keyword": "Checklists"}` and then `{"keyword": "Smart Checklist Progress"}`. Confirm the returned field names and use your site's IDs; they are not the same across Jira sites. The `Smart Checklist` UI field is distinct from the `Checklists` text field.
+  2. Request the discovered fields explicitly. For example, if the IDs are `customfield_10001` and `customfield_10002`, call `jira_get_issue` with `{"issue_key": "PROJ-123", "fields": "summary,status,customfield_10001,customfield_10002", "comment_limit": 0}`. These IDs are examples only.
+  3. Read the text from each returned custom field's `value`. Smart Checklist's raw text uses `-` for to-do, `+` for done, `~` for in-progress, and `x` for skipped items; it is not GitHub task-list syntax. Preserve these distinctions when summarizing unfinished acceptance criteria. The progress field is a summary, not a substitute for reading the checklist items.
+
+  This supports prompts such as "Show the unfinished acceptance checks on PROJ-123" or "Summarize the remaining release steps without changing their status." It requires access to the issue and the app's fields. A missing field should not be interpreted as a completed checklist.
+
+  This example covers reads only. Do not assume that writing a Markdown list back will preserve Smart Checklist syntax: generic text-area fields can undergo Markdown conversion in the update path. Smart Checklist Cloud on Forge requires checklist updates through the `Checklists` custom field, not issue-property writes. See the [app's API documentation](https://railsware.atlassian.net/wiki/spaces/CHK/pages/92176610) and [custom-field guide](https://railsware.atlassian.net/wiki/spaces/CHK/pages/1372422219) for deployment-specific behavior.
+
+  If your checklist is available only through `com.railsware.SmartChecklist.checklist` issue properties, see [issue #1785](https://github.com/sooperset/mcp-atlassian/issues/1785) and [PR #1789](https://github.com/sooperset/mcp-atlassian/pull/1789) for the separate property-output limitation. The custom-field read workflow above does not depend on that fix.
 platform_notes: |
   Custom field IDs differ between Cloud and Server/DC. Use `jira_search_fields` to discover field IDs.
