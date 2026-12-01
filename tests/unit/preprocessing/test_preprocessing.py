@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 import pytest
 from md2conf.converter import markdown_to_html as md2conf_markdown_to_html
 
-from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
+from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor, _DequeBlocks
 from mcp_atlassian.preprocessing.confluence import (
     markdown_to_html as confluence_markdown_to_html,
 )
@@ -2113,7 +2113,58 @@ def test_markdown_conversion_after_a_failed_conversion_is_unchanged() -> None:
         "see https://x.example/a?b=1&c=(2). and www.x.example/p_(q), "
         "http://\u00fc.example/\u00e4! ftp://a.b/c#d <https://x.example/a> "
         "https://b- http://a.b. www.a.b-c_d a@b.example",
+        '!!! note "Title"\n    Some *text*.\n\nAfter the admonition.\n',
+        # An indented code block right after a fenced one makes superfences
+        # write back into blocks[0] (`revert_greedy_fences`), not just pop
+        # and insert it -- the one blocks-list mutation `_DequeBlocks` must
+        # also support.
+        "```\nfenced\n```\n\n    indented code\n",
+        # Many blocks of several different kinds in one document, to catch
+        # a `_DequeBlocks` bug that only shows up past a handful of blocks.
+        ("para\n\n" * 50)
+        + ("# heading\n" * 5)
+        + ("- item\n" * 10)
+        + "\n> quote line\n> quote continued\n\nfinal paragraph.",
     ],
 )
 def test_markdown_to_html_matches_md2conf(markdown: str) -> None:
     assert confluence_markdown_to_html(markdown) == md2conf_markdown_to_html(markdown)
+
+
+@pytest.mark.parametrize("index", list(range(-8, 9)))
+def test_deque_blocks_insert_matches_list(index: int) -> None:
+    """No installed block processor inserts anywhere but index 0, but
+    ``_DequeBlocks`` stands in for a plain ``list`` generally, so every
+    index ``list.insert`` accepts -- including a negative one resolved
+    relative to length, not just "anything <= 0 means the front" -- must
+    put the new block in the same place.
+    """
+    reference = ["a", "b", "c"]
+    blocks = _DequeBlocks(["a", "b", "c"])
+    reference.insert(index, "X")
+    blocks.insert(index, "X")
+    assert list(blocks) == reference
+
+
+@pytest.mark.parametrize("index", list(range(-4, 4)))
+def test_deque_blocks_pop_matches_list(index: int) -> None:
+    """Same as above for ``pop``, including raising ``IndexError`` for an
+    out-of-range index rather than clamping it the way ``insert`` does.
+    """
+    reference = ["a", "b", "c"]
+    blocks = _DequeBlocks(["a", "b", "c"])
+    try:
+        expected: str | None = reference.pop(index)
+        expected_error = None
+    except IndexError as error:
+        expected, expected_error = None, type(error)
+    try:
+        actual: str | None = blocks.pop(index)
+        actual_error = None
+    except IndexError as error:
+        actual, actual_error = None, type(error)
+    assert (actual, actual_error, list(blocks)) == (
+        expected,
+        expected_error,
+        reference,
+    )
