@@ -2113,6 +2113,18 @@ def test_markdown_conversion_after_a_failed_conversion_is_unchanged() -> None:
         "see https://x.example/a?b=1&c=(2). and www.x.example/p_(q), "
         "http://\u00fc.example/\u00e4! ftp://a.b/c#d <https://x.example/a> "
         "https://b- http://a.b. www.a.b-c_d a@b.example",
+        '!!! note "Title"\n    Some *text*.\n\nAfter the admonition.\n',
+        # An indented code block right after a fenced one makes superfences
+        # write back into blocks[0] (`revert_greedy_fences`), not just pop
+        # and insert it -- the one blocks-list mutation `_DequeBlocks` must
+        # also support.
+        "```\nfenced\n```\n\n    indented code\n",
+        # Many blocks of several different kinds in one document, to catch
+        # a `_DequeBlocks` bug that only shows up past a handful of blocks.
+        ("para\n\n" * 50)
+        + ("# heading\n" * 5)
+        + ("- item\n" * 10)
+        + "\n> quote line\n> quote continued\n\nfinal paragraph.",
     ],
 )
 def test_markdown_to_html_matches_md2conf(markdown: str) -> None:
