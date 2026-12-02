@@ -2847,8 +2847,10 @@ async def add_comment(
                 "the regular comment path). Cannot be combined "
                 "with visibility on a request. On an issue that "
                 "is not a JSM customer request (e.g. a plain "
-                "Jira Task) this field is ignored and an "
-                "ordinary comment is posted. If the issue's "
+                "Jira Task) an ordinary comment is posted; "
+                "false also marks it internal (comment property "
+                "sd.public.comment), so it stays internal if the "
+                "issue later becomes a request. If the issue's "
                 "project is listed in JIRA_INTERNAL_ONLY_PROJECTS, "
                 "only public=false is accepted on a request — "
                 "public=true or omitting this field is rejected."
@@ -2864,8 +2866,10 @@ async def add_comment(
         body: Comment text in Markdown.
         visibility: (Optional) Comment visibility as JSON string.
         public: (Optional) For JSM requests. True = customer-visible,
-            False = internal/agent-only. Uses ServiceDesk API; ignored
-            on an issue that is not a JSM customer request.
+            False = internal/agent-only. Uses ServiceDesk API; on an
+            issue that is not a JSM customer request the ordinary
+            comment path is used, with an internal-note property for
+            False.
 
     Returns:
         JSON string representing the added comment object.
