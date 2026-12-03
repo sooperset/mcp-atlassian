@@ -1317,6 +1317,72 @@ class ConfluenceV2Adapter:
             msg = f"Failed to create inline comment: {e}"
             raise ValueError(msg) from e
 
+    def is_inline_comment(self, comment_id: str) -> bool:
+        """Check whether a comment is an inline comment using the v2 API.
+
+        Args:
+            comment_id: The ID of the comment to check
+
+        Returns:
+            True if the comment is an inline comment, False if v2 does not
+            know it as one (404)
+
+        Raises:
+            requests.RequestException: If the lookup fails for another reason
+        """
+        url = f"{self.base_url}/api/v2/inline-comments/{path_segment(comment_id)}"
+        response = self.session.get(url)
+        try:
+            response.raise_for_status()
+        except HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:
+                return False
+            raise
+        return True
+
+    def create_inline_comment_reply(
+        self,
+        *,
+        parent_comment_id: str,
+        body: str,
+        representation: str = "storage",
+    ) -> dict[str, Any]:
+        """Reply to an inline comment thread using the v2 API.
+
+        Args:
+            parent_comment_id: The ID of the inline comment to reply to
+            body: The reply content
+            representation: Content representation format (default: "storage")
+
+        Returns:
+            The created inline comment data in v1-compatible format
+
+        Raises:
+            ValueError: If creation fails
+        """
+        try:
+            data: dict[str, Any] = {
+                "parentCommentId": parent_comment_id,
+                "body": {
+                    "representation": representation,
+                    "value": body,
+                },
+            }
+
+            url = f"{self.base_url}/api/v2/inline-comments"
+            response = self.session.post(url, json=data)
+            response.raise_for_status()
+
+            result = response.json()
+            logger.debug("Successfully created inline comment reply with v2 API")
+
+            return self._convert_v2_inline_comment_to_v1_format(result)
+
+        except (requests.RequestException, ValueError, TypeError) as e:
+            logger.error(f"Error creating inline comment reply: {e}")
+            msg = f"Failed to create inline comment reply: {e}"
+            raise ValueError(msg) from e
+
     def _convert_v2_inline_comment_to_v1_format(
         self, v2_response: dict[str, Any]
     ) -> dict[str, Any]:
