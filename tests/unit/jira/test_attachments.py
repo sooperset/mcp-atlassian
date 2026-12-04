@@ -140,7 +140,7 @@ class TestAttachmentsMixin:
             # Assertions
             assert result is True
             attachments_mixin.jira._session.get.assert_called_once_with(
-                "https://test.url/attachment", stream=True
+                "https://test.url/attachment", stream=True, allow_redirects=False
             )
             mock_file.assert_called_once_with(expected_path, "wb")
             mock_file().write.assert_called_once_with(b"test content")
@@ -1178,7 +1178,7 @@ class TestAttachmentsMixin:
 
         assert result == b"chunk1chunk2"
         attachments_mixin.jira._session.get.assert_called_once_with(
-            "https://test.url/attachment", stream=True
+            "https://test.url/attachment", stream=True, allow_redirects=False
         )
         mock_response.close.assert_called_once()
 
@@ -2210,3 +2210,89 @@ def test_attachment_contents_stop_at_the_per_call_byte_limit(
     assert [f["filename"] for f in result["failed"]] == ["a2.bin"]
     assert "for one call" in result["failed"][0]["error"]
     assert len(fetched) == 2
+
+
+def _http(
+    status: int, body: bytes = b"", headers: dict[str, str] | None = None
+) -> MagicMock:
+    response = MagicMock()
+    response.status_code = status
+    response.headers = headers or {}
+    response.iter_content.return_value = [body] if body else []
+    response.raise_for_status = MagicMock()
+    return response
+
+
+def _pat_fetcher() -> JiraFetcher:
+    from mcp_atlassian.jira import JiraConfig
+
+    fetcher = JiraFetcher(
+        config=JiraConfig(
+            url="https://jira.example.com",
+            auth_type="pat",
+            personal_token="pat-secret-token",
+        )
+    )
+    fetcher.jira = MagicMock()
+    fetcher.jira.url = "https://jira.example.com"
+    return fetcher
+
+
+_URL = "https://jira.example.com/secure/attachment/12345/report.pdf"
+_REST = "https://jira.example.com/rest/api/2/attachment/content/12345"
+
+
+class TestPatSecureAttachmentRedirect:
+    def test_login_redirect_uses_rest_content(self) -> None:
+        fetcher = _pat_fetcher()
+        login = _http(302, b"<html>login.jsp</html>", {"Location": "/login.jsp"})
+        payload = _http(200, b"%PDF-1.4", {"Content-Type": "application/pdf"})
+        fetcher.jira._session.get.side_effect = [login, payload]
+
+        assert fetcher.fetch_attachment_content(_URL) == b"%PDF-1.4"
+        called = [call.args[0] for call in fetcher.jira._session.get.call_args_list]
+        assert called == [_URL, _REST]
+        assert "headers" not in fetcher.jira._session.get.call_args_list[1].kwargs
+
+    def test_login_html_is_not_saved_when_rest_fails(self) -> None:
+        from mcp_atlassian.exceptions import MCPAtlassianAuthenticationError
+
+        fetcher = _pat_fetcher()
+        html = b'<html><form name="os_username" action="/login.jsp"></form></html>'
+        fetcher.jira._session.get.side_effect = [
+            _http(200, html, {"Content-Type": "text/html"}),
+            _http(404, b"missing"),
+        ]
+
+        with pytest.raises(MCPAtlassianAuthenticationError, match="login"):
+            fetcher.fetch_attachment_content(_URL)
+
+    def test_same_origin_redirect_keeps_session_credentials(self) -> None:
+        fetcher = _pat_fetcher()
+        nxt = "https://jira.example.com/secure/attachment/12345/report.pdf?download=1"
+        fetcher.jira._session.get.side_effect = [
+            _http(
+                302, b"", {"Location": "/secure/attachment/12345/report.pdf?download=1"}
+            ),
+            _http(200, b"pdf", {"Content-Type": "application/pdf"}),
+        ]
+
+        assert fetcher.fetch_attachment_content(_URL) == b"pdf"
+        second = fetcher.jira._session.get.call_args_list[1]
+        assert second.args[0] == nxt
+        assert "headers" not in second.kwargs
+
+    def test_cross_host_redirect_strips_authorization(self) -> None:
+        fetcher = _pat_fetcher()
+        media = "https://media.example.com/file/12345?sig=signed"
+        fetcher.jira._session.get.side_effect = [
+            _http(302, b"", {"Location": media}),
+            _http(200, b"cdn-bytes", {"Content-Type": "application/octet-stream"}),
+        ]
+
+        assert fetcher.fetch_attachment_content(_URL) == b"cdn-bytes"
+        second = fetcher.jira._session.get.call_args_list[1]
+        assert second.args[0] == media
+        assert second.kwargs["headers"]["Authorization"] is None
+        assert second.kwargs["headers"]["Cookie"] is None
+        assert "pat-secret-token" not in str(second.kwargs)
