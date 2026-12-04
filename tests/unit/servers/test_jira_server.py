@@ -13,6 +13,7 @@ import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client import FastMCPTransport
 from fastmcp.exceptions import ToolError
+from mcp.types import BlobResourceContents, EmbeddedResource, TextContent
 from starlette.requests import Request
 
 from src.mcp_atlassian.jira import JiraFetcher
@@ -3410,13 +3411,13 @@ async def test_update_issue_default_return_fields(jira_client, mock_jira_fetcher
     assert call_kwargs["return_fields"] == "*all"
 
 
-# --- Tests for download_attachments 50 MB size limit ---
+# --- jira_download_attachments tests ---
 
 
 @pytest.mark.anyio
 async def test_download_attachments_skips_oversized_at_server_layer(
-    jira_client, mock_jira_fetcher
-):
+    jira_client: Client, mock_jira_fetcher: MagicMock
+) -> None:
     """Server-layer fallback: attachment data bytes > 50MB are caught."""
     oversized_data = b"x" * (50 * 1024 * 1024 + 1)
 
@@ -3426,8 +3427,8 @@ async def test_download_attachments_skips_oversized_at_server_layer(
         "total": 1,
         "attachments": [
             {
-                "filename": "huge.bin",
-                "content_type": "application/octet-stream",
+                "filename": "huge.md",
+                "content_type": "text/markdown",
                 "size": len(oversized_data),
                 "data": oversized_data,
             }
@@ -3437,22 +3438,25 @@ async def test_download_attachments_skips_oversized_at_server_layer(
 
     response = await jira_client.call_tool(
         "jira_download_attachments",
-        {"issue_key": "TEST-123"},
+        {"issue_key": "TEST-123", "decode_text": True},
     )
 
-    # The summary text should be first
-    summary = json.loads(response.content[0].text)
+    # The oversized attachment is reported in the summary, with no payload.
+    (summary_content,) = response.content
+    assert isinstance(summary_content, TextContent)
+    summary = json.loads(summary_content.text)
     assert summary["success"] is True
-    # The oversized attachment should be in the failed list, not embedded
+    assert summary["downloaded"] == 0
     assert len(summary["failed"]) == 1
     assert "50 MB" in summary["failed"][0]["error"]
-    # No EmbeddedResource should be returned for the oversized attachment
-    assert len(response.content) == 1  # Only the text summary, no resource
 
 
 @pytest.mark.anyio
-async def test_download_attachments_allows_normal_size(jira_client, mock_jira_fetcher):
-    """Normal-size attachments pass through fine at server layer."""
+@pytest.mark.parametrize("options", [{}, {"decode_text": False}])
+async def test_download_attachments_defaults_to_base64(
+    jira_client: Client, mock_jira_fetcher: MagicMock, options: dict[str, bool]
+) -> None:
+    """Text attachments keep their original response unless decoding is requested."""
     normal_data = b"normal content"
 
     mock_jira_fetcher.get_issue_attachment_contents.return_value = {
@@ -3472,15 +3476,134 @@ async def test_download_attachments_allows_normal_size(jira_client, mock_jira_fe
 
     response = await jira_client.call_tool(
         "jira_download_attachments",
-        {"issue_key": "TEST-123"},
+        {"issue_key": "TEST-123", **options},
     )
 
-    summary = json.loads(response.content[0].text)
+    summary_content, payload = response.content
+    assert isinstance(summary_content, TextContent)
+    summary = json.loads(summary_content.text)
     assert summary["success"] is True
     assert summary["downloaded"] == 1
     assert len(summary["failed"]) == 0
-    # Should have text summary + 1 non-image attachment payload (TextContent)
-    assert len(response.content) == 2
+    assert isinstance(payload, TextContent)
+    assert json.loads(payload.text) == {
+        "success": True,
+        "issue_key": "TEST-123",
+        "filename": "small.txt",
+        "mime_type": "text/plain",
+        "encoding": "base64",
+        "content": base64.b64encode(normal_data).decode("ascii"),
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("filename", "mime_type"),
+    [
+        ("decision.md", 'Text/Markdown; charset="utf-8"'),
+        ("report.MD", "application/octet-stream"),
+        ("export.csv", None),
+        ("export", "application/json"),
+        ("export", "application/vnd.example+xml"),
+        ("config", "application/yaml"),
+        ("config", "application/vnd.example+yaml"),
+        ("empty.txt", "text/plain; charset=us-ascii"),
+    ],
+)
+async def test_download_attachments_decodes_text(
+    jira_client: Client,
+    mock_jira_fetcher: MagicMock,
+    filename: str,
+    mime_type: str | None,
+) -> None:
+    """Opt-in returns the filename and exact decoded UTF-8 body."""
+    body = "" if filename == "empty.txt" else "# Entscheidung\r\n\r\nGröße: 42 €\r\n"
+    data = body.encode("utf-8")
+    mock_jira_fetcher.get_issue_attachment_contents.return_value = {
+        "success": True,
+        "issue_key": "TEST-123",
+        "total": 1,
+        "attachments": [
+            {"filename": filename, "content_type": mime_type, "data": data},
+        ],
+        "failed": [],
+    }
+
+    response = await jira_client.call_tool(
+        "jira_download_attachments",
+        {"issue_key": "TEST-123", "decode_text": True},
+    )
+
+    summary, payload = response.content
+    assert isinstance(summary, TextContent)
+    assert json.loads(summary.text)["downloaded"] == 1
+    assert isinstance(payload, TextContent)
+    assert payload.text == f"Attachment: {filename}\n\n{body}"
+
+
+@pytest.mark.anyio
+async def test_download_attachments_decode_text_mixed_batch(
+    jira_client: Client, mock_jira_fetcher: MagicMock
+) -> None:
+    """Text, images and Base64 fallback keep their input order and names."""
+    files = [
+        ("first.md", "text/markdown", b"# First\n"),
+        ("screenshot.png", "application/octet-stream", b"\x89PNG\r\n\x1a\n"),
+        ("archive.zip", "application/zip", b"PK\x03\x04fake zip bytes"),
+        ("cafe.md", "text/markdown", b"Caf\xe9"),
+        ("latin1.txt", "text/plain; charset=iso-8859-1", b"\xc2\xa3"),
+        ("bad-charset.txt", 'text/plain; charset="\x00"', b"Plain ASCII"),
+        ("misleading.md", "application/pdf", b"%PDF-1.7"),
+        ("binary.md", "application/octet-stream", b"text\x00binary"),
+        ("last.txt", "text/plain", b"Last\n"),
+    ]
+    mock_jira_fetcher.get_issue_attachment_contents.return_value = {
+        "success": True,
+        "issue_key": "TEST-123",
+        "total": len(files),
+        "attachments": [
+            {"filename": filename, "content_type": mime_type, "data": data}
+            for filename, mime_type, data in files
+        ],
+        "failed": [],
+    }
+
+    response = await jira_client.call_tool(
+        "jira_download_attachments",
+        {"issue_key": "TEST-123", "decode_text": True},
+    )
+
+    summary, first, image, *fallbacks, last = response.content
+    assert isinstance(summary, TextContent)
+    assert json.loads(summary.text) == {
+        "success": True,
+        "issue_key": "TEST-123",
+        "total": len(files),
+        "downloaded": len(files),
+        "failed": [],
+    }
+    assert isinstance(first, TextContent)
+    assert first.text == "Attachment: first.md\n\n# First\n"
+    assert isinstance(last, TextContent)
+    assert last.text == "Attachment: last.txt\n\nLast\n"
+    assert isinstance(image, EmbeddedResource)
+    assert isinstance(image.resource, BlobResourceContents)
+    assert str(image.resource.uri) == "attachment:///TEST-123/screenshot.png"
+    assert image.resource.mimeType == "image/png"
+    assert base64.b64decode(image.resource.blob) == files[1][2]
+
+    for payload, (filename, mime_type, data) in zip(
+        fallbacks, files[2:-1], strict=True
+    ):
+        assert isinstance(payload, TextContent)
+        assert json.loads(payload.text) == {
+            "success": True,
+            "issue_key": "TEST-123",
+            "filename": filename,
+            "mime_type": mime_type,
+            "encoding": "base64",
+            "content": base64.b64encode(data).decode("ascii"),
+        }
 
 
 @pytest.mark.anyio
