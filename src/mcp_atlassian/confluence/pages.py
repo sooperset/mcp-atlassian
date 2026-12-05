@@ -572,6 +572,11 @@ class PagesMixin(ConfluenceClient):
             The width setting if set ('full-width', 'max', or 'default'), None otherwise
         """
         try:
+            # Use v2 API for OAuth authentication
+            v2_adapter = self._v2_adapter
+            if v2_adapter:
+                return v2_adapter.get_page_width(page_id)
+
             # For token/basic auth, use v1 API via atlassian library
             properties = self.confluence.get_page_properties(page_id)
             if not properties:
@@ -620,6 +625,12 @@ class PagesMixin(ConfluenceClient):
                 )
                 return False
 
+            # Use v2 API for OAuth authentication
+            v2_adapter = self._v2_adapter
+            if v2_adapter:
+                return v2_adapter.set_page_width(page_id, width)
+
+            # For token/basic auth, use v1 API via atlassian library
             # Set both published and draft properties
             published_ok = self._set_single_property(
                 page_id, "content-appearance-published", width

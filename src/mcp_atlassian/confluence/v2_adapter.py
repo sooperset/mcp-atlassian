@@ -1519,6 +1519,12 @@ class ConfluenceV2Adapter:
     ) -> bool:
         """Set or remove a single page property.
 
+        The v2 API addresses a single property by its numeric ID, not by key, so
+        the property is first looked up by key. Existing properties are updated
+        with PUT (version + 1); missing ones are created with POST. If the POST
+        hits 409 Conflict (the property was created concurrently, e.g. by
+        Confluence itself on a new page), the property is re-read and updated.
+
         Args:
             page_id: The ID of the page
             property_key: The property key to set
@@ -1528,30 +1534,27 @@ class ConfluenceV2Adapter:
             True if the operation succeeded, False otherwise
         """
         try:
+            existing_property = self._get_property(page_id, property_key)
+
             if value is None:
-                # Delete the property
+                if not existing_property:
+                    # Already absent: the page is in the requested state
+                    return True
                 url = (
-                    f"{self.base_url}/api/v2/pages/{page_id}/properties/{property_key}"
+                    f"{self.base_url}/api/v2/pages/{page_id}/properties/"
+                    f"{existing_property['id']}"
                 )
                 response = self.session.delete(url)
                 # 204 No Content or 404 Not Found are both success cases
-                return response.status_code in [200, 204, 404]
-
-            # Check if the property already exists
-            existing_property = self._get_property(page_id, property_key)
+                if response.status_code in [200, 204, 404]:
+                    return True
+                response.raise_for_status()
+                return False
 
             if existing_property:
-                # Update existing property
-                url = (
-                    f"{self.base_url}/api/v2/pages/{page_id}/properties/{property_key}"
+                response = self._update_property(
+                    page_id, existing_property, property_key, value
                 )
-                current_version = existing_property.get("version", {}).get("number", 1)
-                data = {
-                    "key": property_key,
-                    "value": value,
-                    "version": {"number": current_version + 1},
-                }
-                response = self.session.put(url, json=data)
             else:
                 # Create new property
                 url = f"{self.base_url}/api/v2/pages/{page_id}/properties"
@@ -1560,6 +1563,13 @@ class ConfluenceV2Adapter:
                     "value": value,
                 }
                 response = self.session.post(url, json=data)
+                if response.status_code == 409:
+                    # Created in the meantime; re-read it and update instead
+                    existing_property = self._get_property(page_id, property_key)
+                    if existing_property:
+                        response = self._update_property(
+                            page_id, existing_property, property_key, value
+                        )
 
             response.raise_for_status()
             return True
@@ -1575,6 +1585,36 @@ class ConfluenceV2Adapter:
                     f"Error setting property '{property_key}' for page '{page_id}': {e}"
                 )
             return False
+
+    def _update_property(
+        self,
+        page_id: str,
+        existing_property: dict[str, Any],
+        property_key: str,
+        value: str,
+    ) -> requests.Response:
+        """Update an existing page property with an incremented version.
+
+        Args:
+            page_id: The ID of the page
+            existing_property: The current property as returned by the v2 API
+            property_key: The property key
+            value: The new value
+
+        Returns:
+            The raw PUT response
+        """
+        url = (
+            f"{self.base_url}/api/v2/pages/{page_id}/properties/"
+            f"{existing_property['id']}"
+        )
+        current_version = (existing_property.get("version") or {}).get("number", 1)
+        data = {
+            "key": property_key,
+            "value": value,
+            "version": {"number": current_version + 1},
+        }
+        return self.session.put(url, json=data)
 
     def set_page_emoji(self, page_id: str, emoji: str | None) -> bool:
         """Set or remove the page title emoji using v2 API.
@@ -1618,22 +1658,93 @@ class ConfluenceV2Adapter:
     def _get_property(self, page_id: str, property_key: str) -> dict[str, Any] | None:
         """Get a specific content property by key.
 
+        The v2 single-property endpoint takes a numeric property ID, so the
+        lookup uses the list endpoint filtered by key.
+
         Args:
             page_id: The ID of the page
             property_key: The property key to retrieve
 
         Returns:
-            The property data if found, None otherwise
+            The property data (including 'id' and 'version') if found, None if
+            the property does not exist
+
+        Raises:
+            HTTPError: If the lookup fails for a reason other than 404, so that
+                callers do not mistake an unreadable property for a missing one
+        """
+        url = f"{self.base_url}/api/v2/pages/{page_id}/properties"
+        response = self.session.get(url, params={"key": property_key})
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        for prop in response.json().get("results", []):
+            if prop.get("key") == property_key:
+                return prop
+        return None
+
+    def get_page_width(self, page_id: str) -> str | None:
+        """Get the page layout width from content properties using v2 API.
+
+        Args:
+            page_id: The ID of the page
+
+        Returns:
+            The width setting if set ('full-width', 'max', or 'default'),
+            None otherwise
         """
         try:
-            url = f"{self.base_url}/api/v2/pages/{page_id}/properties/{property_key}"
-            response = self.session.get(url)
-            if response.status_code == 404:
-                return None
-            response.raise_for_status()
-            return response.json()
-        except Exception:
+            for key in ("content-appearance-published", "content-appearance-draft"):
+                prop = self._get_property(page_id, key)
+                if not prop:
+                    continue
+                value = prop.get("value")
+                # The value is stored either directly as a string or as a dict
+                if isinstance(value, dict):
+                    return value.get("value")
+                if isinstance(value, str):
+                    return value
             return None
+        except Exception as e:
+            logger.debug(f"Error getting page width for page '{page_id}': {e}")
+            return None
+
+    def set_page_width(self, page_id: str, width: str | None) -> bool:
+        """Set or remove the page layout width using v2 API.
+
+        Both 'content-appearance-published' and 'content-appearance-draft' are
+        set so the width applies in both view and edit modes.
+
+        Args:
+            page_id: The ID of the page
+            width: The width to set ('full-width', 'max', or 'default'),
+                or None to remove
+
+        Returns:
+            True if the operation succeeded, False otherwise
+        """
+        try:
+            published_ok = self._set_page_property(
+                page_id, "content-appearance-published", width
+            )
+            draft_ok = self._set_page_property(
+                page_id, "content-appearance-draft", width
+            )
+
+            if not published_ok:
+                logger.warning(
+                    f"Failed to set content-appearance-published for page '{page_id}'"
+                )
+            if not draft_ok:
+                logger.warning(
+                    f"Failed to set content-appearance-draft for page '{page_id}'"
+                )
+
+            return published_ok and draft_ok
+
+        except Exception as e:
+            logger.warning(f"Error setting page width for page '{page_id}': {e}")
+            return False
 
     def get_page_versions_list(self, page_id: str) -> list[dict[str, Any]]:
         """Get list of all versions for a page using v2 API.
