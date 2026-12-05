@@ -2168,6 +2168,7 @@ class TestPagesOAuthMixin:
 
             # Mock get_page_emoji
             mock_v2_adapter.get_page_emoji.return_value = None
+            mock_v2_adapter.get_page_width.return_value = None
 
             # Mock the preprocessor
             oauth_pages_mixin.preprocessor.process_html_content.return_value = (
@@ -2795,6 +2796,7 @@ class TestPageEmojiOAuth:
                 "version": {"number": 3},
             }
             mock_v2_adapter.get_page_emoji.return_value = "🔥"
+            mock_v2_adapter.get_page_width.return_value = None
 
             oauth_pages_mixin.preprocessor.process_html_content.return_value = (
                 "<p>Processed HTML</p>",
@@ -2839,6 +2841,116 @@ class TestPageEmojiOAuth:
 
             mock_v2_adapter.set_page_emoji.assert_called_once_with(page_id, None)
             assert result is True
+
+
+class TestPageWidthOAuth:
+    """Tests for page width with OAuth authentication."""
+
+    @pytest.fixture
+    def oauth_pages_mixin(self, oauth_confluence_client):
+        """Create a PagesMixin instance for OAuth testing."""
+        with patch(
+            "mcp_atlassian.confluence.pages.ConfluenceClient.__init__"
+        ) as mock_init:
+            mock_init.return_value = None
+            mixin = PagesMixin()
+            mixin.confluence = oauth_confluence_client.confluence
+            mixin.config = oauth_confluence_client.config
+            mixin.preprocessor = oauth_confluence_client.preprocessor
+            return mixin
+
+    @pytest.mark.parametrize("width", ["full-width", None])
+    def test_set_page_width_oauth_uses_v2_api(self, oauth_pages_mixin, width):
+        """OAuth sets (or removes) the width through the v2 adapter, not v1."""
+        with patch(
+            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+        ) as mock_v2_adapter_class:
+            mock_v2_adapter = MagicMock()
+            mock_v2_adapter_class.return_value = mock_v2_adapter
+            mock_v2_adapter.set_page_width.return_value = True
+
+            result = oauth_pages_mixin._set_page_width("oauth_width_1", width)
+
+            assert result is True
+            mock_v2_adapter.set_page_width.assert_called_once_with(
+                "oauth_width_1", width
+            )
+            oauth_pages_mixin.confluence.set_page_property.assert_not_called()
+            oauth_pages_mixin.confluence.update_page_property.assert_not_called()
+            oauth_pages_mixin.confluence.delete_page_property.assert_not_called()
+
+    def test_set_page_width_oauth_failure_returns_false(self, oauth_pages_mixin):
+        """A v2 failure is surfaced as False."""
+        with patch(
+            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+        ) as mock_v2_adapter_class:
+            mock_v2_adapter = MagicMock()
+            mock_v2_adapter_class.return_value = mock_v2_adapter
+            mock_v2_adapter.set_page_width.return_value = False
+
+            assert oauth_pages_mixin._set_page_width("oauth_w", "max") is False
+
+    def test_set_page_width_oauth_invalid_value_skips_api(self, oauth_pages_mixin):
+        """Invalid widths are rejected before any API call."""
+        with patch(
+            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+        ) as mock_v2_adapter_class:
+            result = oauth_pages_mixin._set_page_width("oauth_w", "wide")
+
+            assert result is False
+            mock_v2_adapter_class.return_value.set_page_width.assert_not_called()
+
+    def test_set_page_width_oauth_existing_property_is_updated(self, oauth_pages_mixin):
+        """Regression: a property Confluence pre-created on a new page is updated
+        via PUT (version + 1) instead of a conflicting POST."""
+        session = MagicMock()
+        oauth_pages_mixin.confluence._session = session
+        oauth_pages_mixin.confluence.url = "https://api.atlassian.com/ex/confluence/c"
+
+        def fake_get(url, params):
+            prop_id = {
+                "content-appearance-published": "1",
+                "content-appearance-draft": "2",
+            }
+            response = MagicMock(status_code=200)
+            response.json.return_value = {
+                "results": [
+                    {
+                        "id": prop_id[params["key"]],
+                        "key": params["key"],
+                        "value": "default",
+                        "version": {"number": 1},
+                    }
+                ]
+            }
+            return response
+
+        session.get.side_effect = fake_get
+        session.put.return_value = MagicMock(status_code=200)
+
+        assert oauth_pages_mixin._set_page_width("744230472", "full-width") is True
+
+        session.post.assert_not_called()
+        assert session.put.call_count == 2
+        for put_call in session.put.call_args_list:
+            assert put_call.kwargs["json"]["value"] == "full-width"
+            assert put_call.kwargs["json"]["version"] == {"number": 2}
+        oauth_pages_mixin.confluence.set_page_property.assert_not_called()
+
+    def test_get_page_width_oauth_uses_v2_api(self, oauth_pages_mixin):
+        """OAuth reads the width through the v2 adapter, not v1."""
+        with patch(
+            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+        ) as mock_v2_adapter_class:
+            mock_v2_adapter = MagicMock()
+            mock_v2_adapter_class.return_value = mock_v2_adapter
+            mock_v2_adapter.get_page_width.return_value = "full-width"
+
+            result = oauth_pages_mixin._get_page_width("oauth_width_2")
+
+            assert result == "full-width"
+            mock_v2_adapter.get_page_width.assert_called_once_with("oauth_width_2")
+            oauth_pages_mixin.confluence.get_page_properties.assert_not_called()
 
 
 class TestMovePage:
@@ -3326,6 +3438,8 @@ class TestPageWidth:
         ):
             result = pages_mixin._set_page_width(page_id, "full-width")
 
+            # Non-OAuth auth stays on the v1 property API
+            assert pages_mixin._v2_adapter is None
             assert mock_set.call_count == 2
             calls = mock_set.call_args_list
             assert calls[0][0][0] == page_id
