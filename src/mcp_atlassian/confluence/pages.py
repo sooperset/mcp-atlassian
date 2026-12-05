@@ -121,18 +121,30 @@ class PagesMixin(ConfluenceClient):
         return None
 
     def _cloud_v2_adapter(self) -> ConfluenceV2Adapter | None:
-        """Get a v2 API adapter for any Confluence Cloud auth mode."""
+        """Get a v2 API adapter for any Confluence Cloud auth mode.
+
+        ``self.confluence.url`` is the client's resolved base URL: the API
+        gateway for OAuth, and for API-token auth the configured URL with the
+        ``/wiki`` prefix added for ``*.atlassian.net`` sites.
+        """
         if not self.config.is_cloud:
             return None
 
-        if self.config.auth_type == "oauth":
-            base_url = self.confluence.url
-        else:
-            base_url = self.config.url
         return ConfluenceV2Adapter(
             session=self.confluence._session,
-            base_url=base_url,
+            base_url=self.confluence.url,
         )
+
+    @property
+    def _page_write_v2_adapter(self) -> ConfluenceV2Adapter | None:
+        """Get the v2 API adapter for page create/update/delete.
+
+        Confluence Cloud page writes go through the v2 API for every auth
+        mode. Scoped API tokens (``write:page:confluence``) cannot write
+        through the v1 ``/rest/api/content`` endpoints, which answer 401.
+        Server/Data Center has no v2 API and keeps the v1 client.
+        """
+        return self._cloud_v2_adapter()
 
     @property
     def _page_children_v2_adapter(self) -> ConfluenceV2Adapter | None:
@@ -840,19 +852,15 @@ class PagesMixin(ConfluenceClient):
                 final_body = body
                 representation = content_representation or "storage"
 
-            # Use v2 API for OAuth authentication and for Cloud page subtypes
-            # such as Live Docs. The v1 API/client does not expose subtype.
-            v2_adapter = self._v2_adapter
-            if subtype:
-                v2_adapter = self._cloud_v2_adapter()
-                if not v2_adapter:
-                    raise ValueError(
-                        "Confluence page subtype is only supported for Confluence Cloud"
-                    )
-            if v2_adapter:
-                logger.debug(
-                    f"Using v2 API for OAuth authentication to create page '{title}'"
+            # Use the v2 API on Cloud (any auth mode); it is also the only
+            # API that supports page subtypes such as Live Docs.
+            v2_adapter = self._page_write_v2_adapter
+            if subtype and not v2_adapter:
+                raise ValueError(
+                    "Confluence page subtype is only supported for Confluence Cloud"
                 )
+            if v2_adapter:
+                logger.debug(f"Using v2 API to create page '{title}'")
                 create_kwargs = {
                     "space_key": space_key,
                     "title": title,
@@ -987,19 +995,20 @@ class PagesMixin(ConfluenceClient):
 
             logger.debug(f"Updating page {page_id} with title '{title}'")
 
-            # Use v2 API for OAuth authentication, v1 API for token/basic auth
-            v2_adapter = self._v2_adapter
+            # Use v2 API on Cloud (any auth mode), v1 API on Server/Data Center
+            v2_adapter = self._page_write_v2_adapter
             if v2_adapter:
-                logger.debug(
-                    f"Using v2 API for OAuth authentication to update page '{page_id}'"
-                )
-                response = v2_adapter.update_page(
-                    page_id=page_id,
-                    title=title,
-                    body=final_body,
-                    representation=representation,
-                    version_comment=version_comment,
-                )
+                logger.debug(f"Using v2 API to update page '{page_id}'")
+                v2_update_kwargs: dict[str, Any] = {
+                    "page_id": page_id,
+                    "title": title,
+                    "body": final_body,
+                    "representation": representation,
+                    "version_comment": version_comment,
+                }
+                if parent_id:
+                    v2_update_kwargs["parent_id"] = parent_id
+                response = v2_adapter.update_page(**v2_update_kwargs)
             else:
                 logger.debug(
                     f"Using v1 API for token/basic authentication to update page '{page_id}'"
@@ -1533,12 +1542,10 @@ class PagesMixin(ConfluenceClient):
         try:
             logger.debug(f"Deleting page {page_id}")
 
-            # Use v2 API for OAuth authentication, v1 API for token/basic auth
-            v2_adapter = self._v2_adapter
+            # Use v2 API on Cloud (any auth mode), v1 API on Server/Data Center
+            v2_adapter = self._page_write_v2_adapter
             if v2_adapter:
-                logger.debug(
-                    f"Using v2 API for OAuth authentication to delete page '{page_id}'"
-                )
+                logger.debug(f"Using v2 API to delete page '{page_id}'")
                 return v2_adapter.delete_page(page_id=page_id)
             else:
                 logger.debug(
