@@ -243,6 +243,63 @@ class TestOAuthConfig:
         assert "LEAKED-ACCESS-TOKEN" not in caplog.text
 
     @patch("requests.post")
+    def test_refresh_adopts_tokens_already_refreshed_by_other_instance(self, mock_post):
+        """A stale instance adopts valid stored tokens instead of re-refreshing."""
+        stored = {
+            "access_token": "rotated-access",
+            "refresh_token": "rotated-refresh",
+            "expires_at": time.time() + 3600,
+        }
+        config = OAuthConfig(
+            client_id="test-client-id",
+            client_secret="test-client-secret",
+            redirect_uri="https://example.com/callback",
+            scope="read:jira-work",
+            access_token="stale-access",
+            refresh_token="stale-refresh",
+            expires_at=time.time() - 10,
+        )
+        with patch.object(OAuthConfig, "load_tokens", return_value=stored):
+            assert config.refresh_access_token() is True
+
+        mock_post.assert_not_called()
+        assert config.access_token == "rotated-access"
+        assert config.refresh_token == "rotated-refresh"
+        assert config.expires_at == stored["expires_at"]
+
+    @patch("requests.post")
+    def test_refresh_uses_newer_stored_refresh_token(self, mock_post):
+        """An expired stored access token still refreshes with the stored refresh token."""
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "access_token": "new-access",
+            "refresh_token": "new-refresh",
+            "expires_in": 3600,
+        }
+        mock_post.return_value = mock_response
+        stored = {
+            "access_token": "old-access",
+            "refresh_token": "stored-refresh",
+            "expires_at": time.time() - 10,
+        }
+        config = OAuthConfig(
+            client_id="test-client-id",
+            client_secret="test-client-secret",
+            redirect_uri="https://example.com/callback",
+            scope="read:jira-work",
+            refresh_token="stale-refresh",
+            expires_at=time.time() - 10,
+        )
+        with (
+            patch.object(OAuthConfig, "load_tokens", return_value=stored),
+            patch.object(OAuthConfig, "_save_tokens"),
+        ):
+            assert config.refresh_access_token() is True
+
+        assert mock_post.call_args.kwargs["data"]["refresh_token"] == "stored-refresh"
+        assert config.refresh_token == "new-refresh"
+
+    @patch("requests.post")
     def test_refresh_access_token_success(self, mock_post):
         """Test successful refresh_access_token."""
         # Mock response
