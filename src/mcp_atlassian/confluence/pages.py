@@ -2,6 +2,7 @@
 
 import difflib
 import logging
+import re
 import time
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -19,6 +20,8 @@ from .utils import emoji_to_hex_id, extract_emoji_from_property
 from .v2_adapter import ConfluenceV2Adapter
 
 logger = logging.getLogger("mcp-atlassian")
+
+_CLOUD_PAGE_ID = re.compile(r"[0-9]+")
 
 # Move positions in movepage.action's words. "before"/"after" are the REST
 # move endpoint's names for the same sibling moves; the v2 adapter maps back.
@@ -145,6 +148,19 @@ class PagesMixin(ConfluenceClient):
         Server/Data Center has no v2 API and keeps the v1 client.
         """
         return self._cloud_v2_adapter()
+
+    @staticmethod
+    def _require_cloud_page_ids(*page_ids: str | None) -> None:
+        """Reject page IDs that are not numeric before they reach a v2 URL.
+
+        A value such as ``1/../../rest/api/space/KEY`` would otherwise send the
+        user's credential to another endpoint of the same site.
+        """
+        for page_id in page_ids:
+            if page_id is not None and not (
+                isinstance(page_id, str) and _CLOUD_PAGE_ID.fullmatch(page_id)
+            ):
+                raise ValueError("Invalid Confluence page ID")
 
     @property
     def _page_children_v2_adapter(self) -> ConfluenceV2Adapter | None:
@@ -860,6 +876,7 @@ class PagesMixin(ConfluenceClient):
                     "Confluence page subtype is only supported for Confluence Cloud"
                 )
             if v2_adapter:
+                self._require_cloud_page_ids(parent_id or None)
                 logger.debug(f"Using v2 API to create page '{title}'")
                 create_kwargs = {
                     "space_key": space_key,
@@ -998,6 +1015,7 @@ class PagesMixin(ConfluenceClient):
             # Use v2 API on Cloud (any auth mode), v1 API on Server/Data Center
             v2_adapter = self._page_write_v2_adapter
             if v2_adapter:
+                self._require_cloud_page_ids(page_id, parent_id or None)
                 logger.debug(f"Using v2 API to update page '{page_id}'")
                 v2_update_kwargs: dict[str, Any] = {
                     "page_id": page_id,
@@ -1545,6 +1563,7 @@ class PagesMixin(ConfluenceClient):
             # Use v2 API on Cloud (any auth mode), v1 API on Server/Data Center
             v2_adapter = self._page_write_v2_adapter
             if v2_adapter:
+                self._require_cloud_page_ids(page_id)
                 logger.debug(f"Using v2 API to delete page '{page_id}'")
                 return v2_adapter.delete_page(page_id=page_id)
             else:

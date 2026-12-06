@@ -1171,6 +1171,38 @@ class TestPagesMixin:
         mixin.confluence.create_page.assert_not_called()
         assert result.id == "42"
 
+    @pytest.mark.parametrize(
+        "write",
+        [
+            lambda m, bad: m.create_page(
+                "PROJ", "T", "<p>b</p>", bad, is_markdown=False
+            ),
+            lambda m, bad: m.update_page(
+                "42", "T", "<p>b</p>", is_markdown=False, parent_id=bad
+            ),
+            lambda m, bad: m.update_page(bad, "T", "<p>b</p>", is_markdown=False),
+            lambda m, bad: m.delete_page(bad),
+        ],
+        ids=["create-parent", "update-parent", "update-page", "delete-page"],
+    )
+    def test_cloud_page_writes_reject_non_numeric_ids(
+        self, cloud_token_pages_mixin, write
+    ):
+        """Page IDs with path segments never reach a v2 request URL."""
+        mixin = cloud_token_pages_mixin
+        mock_v2_adapter = MagicMock()
+
+        with (
+            patch(
+                "mcp_atlassian.confluence.pages.ConfluenceV2Adapter",
+                return_value=mock_v2_adapter,
+            ),
+            pytest.raises(Exception, match="Invalid Confluence page ID"),
+        ):
+            write(mixin, "1/../../rest/api/space/KEY")
+
+        assert mock_v2_adapter.method_calls == []
+
     def test_update_page_cloud_token_auth_uses_v2_with_parent(
         self, cloud_token_pages_mixin
     ):
@@ -2219,7 +2251,7 @@ class TestPagesOAuthMixin:
     def test_update_page_oauth_uses_v2_api(self, oauth_pages_mixin):
         """Test that OAuth authentication uses v2 API for updating pages."""
         # Arrange
-        page_id = "oauth_987654321"
+        page_id = "987654321"
         title = "Updated OAuth Test Page"
         body = "<p>Updated test content for OAuth</p>"
         version_comment = "OAuth update test"
@@ -2336,7 +2368,7 @@ class TestPagesOAuthMixin:
     def test_delete_page_oauth_uses_v2_api(self, oauth_pages_mixin):
         """Test that OAuth authentication uses v2 API for deleting pages."""
         # Arrange
-        page_id = "oauth_delete_123"
+        page_id = "555123"
 
         # Mock the v2 adapter
         with patch(
