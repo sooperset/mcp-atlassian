@@ -213,6 +213,8 @@ class TestPagesMixin:
         pages_mixin.preprocessor.process_html_content.assert_not_called()
 
     def test_read_update_read_storage_preserves_mentions(self, pages_mixin):
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         storage = '<p>Owner: <ac:link><ri:user ri:userkey="dc-user" /></ac:link></p>'
         page = {
             "id": "123",
@@ -433,6 +435,8 @@ class TestPagesMixin:
 
     def test_create_page_success(self, pages_mixin):
         """Test creating a new page."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         # Arrange
         space_key = "PROJ"
         title = "New Test Page"
@@ -523,6 +527,8 @@ class TestPagesMixin:
 
     def test_create_page_error(self, pages_mixin):
         """Test error handling when creating a page."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         # Arrange
         pages_mixin.confluence.create_page.side_effect = Exception("API Error")
 
@@ -532,6 +538,8 @@ class TestPagesMixin:
 
     def test_create_page_with_wiki_format(self, pages_mixin):
         """Test creating a new page with wiki markup format."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         # Arrange
         space_key = "PROJ"
         title = "Wiki Format Test Page"
@@ -575,6 +583,8 @@ class TestPagesMixin:
 
     def test_update_page_success(self, pages_mixin):
         """Test updating an existing page."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         # Arrange
         page_id = "987654321"
         title = "Updated Page"
@@ -669,6 +679,8 @@ class TestPagesMixin:
 
     def test_create_page_emoji_failure_is_reported(self, pages_mixin):
         """Test that a failed emoji set prevents reporting a clean creation."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         page_id = "123456789"
         pages_mixin.confluence.create_page.return_value = {"id": page_id}
 
@@ -696,6 +708,8 @@ class TestPagesMixin:
 
     def test_create_page_width_failure_is_reported(self, pages_mixin):
         """Test that a failed width set prevents reporting a clean creation."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         page_id = "123456789"
         pages_mixin.confluence.create_page.return_value = {"id": page_id}
 
@@ -723,6 +737,8 @@ class TestPagesMixin:
 
     def test_update_page_error(self, pages_mixin):
         """Test error handling when updating a page."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         # Arrange
         pages_mixin.confluence.update_page.side_effect = Exception("API Error")
 
@@ -732,6 +748,8 @@ class TestPagesMixin:
 
     def test_update_page_with_wiki_format(self, pages_mixin):
         """Test updating a page with wiki markup format."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         # Arrange
         page_id = "wiki987"
         title = "Updated Wiki Page"
@@ -778,6 +796,8 @@ class TestPagesMixin:
 
     def test_delete_page_success(self, pages_mixin):
         """Test successfully deleting a page."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         # Arrange
         page_id = "987654321"
         pages_mixin.confluence.remove_page.return_value = True
@@ -791,6 +811,8 @@ class TestPagesMixin:
 
     def test_delete_page_error(self, pages_mixin):
         """Test error handling when deleting a page."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         # Arrange
         page_id = "987654321"
         pages_mixin.confluence.remove_page.side_effect = Exception("API Error")
@@ -1103,6 +1125,133 @@ class TestPagesMixin:
         assert len(results) == 1
         assert results[0].id == "789012"
 
+    @pytest.fixture
+    def cloud_token_pages_mixin(self, pages_mixin):
+        """PagesMixin on Confluence Cloud with API-token (basic) auth.
+
+        The configured URL is the Atlassian API gateway, as used with scoped
+        API tokens; the client URL is what ConfluenceV2Adapter must receive.
+        """
+        pages_mixin.config = MagicMock(
+            url="https://api.atlassian.com/ex/confluence/cloud-id"
+        )
+        pages_mixin.config.auth_type = "basic"
+        pages_mixin.config.is_cloud = True
+        pages_mixin.confluence.url = "https://api.atlassian.com/ex/confluence/cloud-id"
+        return pages_mixin
+
+    def test_create_page_cloud_token_auth_uses_v2(self, cloud_token_pages_mixin):
+        """Cloud API-token auth creates pages through the v2 API, not v1."""
+        mixin = cloud_token_pages_mixin
+        mock_v2_adapter = MagicMock()
+        mock_v2_adapter.create_page.return_value = {"id": "42", "title": "T"}
+        page = ConfluencePage(id="42", title="T", content="c")
+
+        with (
+            patch(
+                "mcp_atlassian.confluence.pages.ConfluenceV2Adapter",
+                return_value=mock_v2_adapter,
+            ) as adapter_cls,
+            patch.object(mixin, "_read_back_created_page", return_value=page),
+            patch.object(mixin, "get_page_content", return_value=page),
+        ):
+            result = mixin.create_page("PROJ", "T", "<p>b</p>", "7", is_markdown=False)
+
+        adapter_cls.assert_called_once_with(
+            session=mixin.confluence._session,
+            base_url="https://api.atlassian.com/ex/confluence/cloud-id",
+        )
+        mock_v2_adapter.create_page.assert_called_once_with(
+            space_key="PROJ",
+            title="T",
+            body="<p>b</p>",
+            parent_id="7",
+            representation="storage",
+        )
+        mixin.confluence.create_page.assert_not_called()
+        assert result.id == "42"
+
+    @pytest.mark.parametrize(
+        "write",
+        [
+            lambda m, bad: m.create_page(
+                "PROJ", "T", "<p>b</p>", bad, is_markdown=False
+            ),
+            lambda m, bad: m.update_page(
+                "42", "T", "<p>b</p>", is_markdown=False, parent_id=bad
+            ),
+            lambda m, bad: m.update_page(bad, "T", "<p>b</p>", is_markdown=False),
+            lambda m, bad: m.delete_page(bad),
+        ],
+        ids=["create-parent", "update-parent", "update-page", "delete-page"],
+    )
+    def test_cloud_page_writes_reject_non_numeric_ids(
+        self, cloud_token_pages_mixin, write
+    ):
+        """Page IDs with path segments never reach a v2 request URL."""
+        mixin = cloud_token_pages_mixin
+        mock_v2_adapter = MagicMock()
+
+        with (
+            patch(
+                "mcp_atlassian.confluence.pages.ConfluenceV2Adapter",
+                return_value=mock_v2_adapter,
+            ),
+            pytest.raises(Exception, match="Invalid Confluence page ID"),
+        ):
+            write(mixin, "1/../../rest/api/space/KEY")
+
+        assert mock_v2_adapter.method_calls == []
+
+    def test_update_page_cloud_token_auth_uses_v2_with_parent(
+        self, cloud_token_pages_mixin
+    ):
+        """Cloud API-token auth updates through v2 and keeps a parent move."""
+        mixin = cloud_token_pages_mixin
+        mock_v2_adapter = MagicMock()
+        page = ConfluencePage(id="42", title="T", content="c")
+
+        with (
+            patch(
+                "mcp_atlassian.confluence.pages.ConfluenceV2Adapter",
+                return_value=mock_v2_adapter,
+            ),
+            patch.object(mixin, "get_page_content", return_value=page),
+        ):
+            mixin.update_page(
+                "42",
+                "T",
+                "<p>b</p>",
+                is_markdown=False,
+                version_comment="v",
+                parent_id="9",
+            )
+
+        mock_v2_adapter.update_page.assert_called_once_with(
+            page_id="42",
+            title="T",
+            body="<p>b</p>",
+            representation="storage",
+            version_comment="v",
+            parent_id="9",
+        )
+        mixin.confluence.update_page.assert_not_called()
+
+    def test_delete_page_cloud_token_auth_uses_v2(self, cloud_token_pages_mixin):
+        """Cloud API-token auth deletes pages through the v2 API, not v1."""
+        mixin = cloud_token_pages_mixin
+        mock_v2_adapter = MagicMock()
+        mock_v2_adapter.delete_page.return_value = True
+
+        with patch(
+            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter",
+            return_value=mock_v2_adapter,
+        ):
+            assert mixin.delete_page("42") is True
+
+        mock_v2_adapter.delete_page.assert_called_once_with(page_id="42")
+        mixin.confluence.remove_page.assert_not_called()
+
     def test_get_page_children_cloud_filters_folders_when_disabled(self, pages_mixin):
         """Test Cloud OAuth child lookup filters folders client-side."""
         pages_mixin.config = MagicMock(url="https://example.atlassian.net/wiki")
@@ -1355,6 +1504,8 @@ class TestPagesMixin:
 
     def test_create_page_with_markdown(self, pages_mixin):
         """Test creating a new page with markdown content."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         # Arrange
         space_key = "PROJ"
         title = "New Test Page"
@@ -1411,6 +1562,8 @@ class TestPagesMixin:
 
     def test_create_page_with_storage_format(self, pages_mixin):
         """Test creating a page with pre-converted storage format content."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         # Arrange
         space_key = "PROJ"
         title = "New Test Page"
@@ -1442,6 +1595,8 @@ class TestPagesMixin:
 
     def test_update_page_with_markdown(self, pages_mixin):
         """Test updating a page with markdown content."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         # Arrange
         page_id = "987654321"
         title = "Updated Page"
@@ -1496,6 +1651,8 @@ class TestPagesMixin:
 
     def test_update_page_with_parent_id(self, pages_mixin):
         """Test updating a page and changing its parent."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         # Arrange
         page_id = "987654321"
         title = "Updated Page"
@@ -1540,8 +1697,10 @@ class TestPagesMixin:
             assert result.title == title
             assert result.version.number == 2
 
-    def test_non_oauth_still_uses_v1_api(self, pages_mixin):
-        """Test that non-OAuth authentication still uses v1 API."""
+    def test_server_dc_token_auth_uses_v1_api(self, pages_mixin):
+        """Test that Server/Data Center token auth still uses the v1 API."""
+        # The v1 client path is Server/Data Center only; Cloud uses v2.
+        pages_mixin.config.url = "https://confluence.example.com"
         # This test ensures backward compatibility for API token/basic auth
         # Arrange
         space_key = "PROJ"
@@ -2092,7 +2251,7 @@ class TestPagesOAuthMixin:
     def test_update_page_oauth_uses_v2_api(self, oauth_pages_mixin):
         """Test that OAuth authentication uses v2 API for updating pages."""
         # Arrange
-        page_id = "oauth_987654321"
+        page_id = "987654321"
         title = "Updated OAuth Test Page"
         body = "<p>Updated test content for OAuth</p>"
         version_comment = "OAuth update test"
@@ -2209,7 +2368,7 @@ class TestPagesOAuthMixin:
     def test_delete_page_oauth_uses_v2_api(self, oauth_pages_mixin):
         """Test that OAuth authentication uses v2 API for deleting pages."""
         # Arrange
-        page_id = "oauth_delete_123"
+        page_id = "555123"
 
         # Mock the v2 adapter
         with patch(
