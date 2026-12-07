@@ -959,12 +959,13 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             Attachment metadata dict.
         """
 
-        # Confluence Cloud rejects a file part without a Content-Type (HTTP 415
-        # on /child/attachment/{id}/data), so always send one. Server/DC keeps
-        # it as the attachment's media type, which the draw.io macro relies on.
-        mime_type = _guess_attachment_content_type(filename, file_obj)
-
-        def make_files(content: Any, part_comment: str | None) -> dict[str, Any]:
+        def make_files(
+            content: Any, part_comment: str | None, part_type: str | None = None
+        ) -> dict[str, Any]:
+            # Confluence Cloud rejects a file part without a Content-Type (HTTP 415
+            # on /child/attachment/{id}/data), so always send one. Server/DC keeps
+            # it as the attachment's media type, which the draw.io macro relies on.
+            mime_type = part_type or _guess_attachment_content_type(filename, file_obj)
             files: dict[str, Any] = {"file": (filename, content, mime_type)}
             if part_comment:
                 files["comment"] = (None, part_comment, "text/plain; charset=utf-8")
@@ -1024,6 +1025,26 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                     files=make_files(file_obj, comment),
                     data=data,
                 )
+                # Cloud rejects some otherwise correct part types when the
+                # upload creates a new version of an existing attachment
+                # (HTTP 415, see CONFCLOUD-85383); application/octet-stream is
+                # the documented workaround, so the version POST is retried
+                # once with it. The create POST keeps the guessed type.
+                if response.status_code == 415 and self.config.is_cloud:
+                    logger.debug(
+                        f"Attachment '{filename}' new version rejected with 415, "
+                        "retrying the file part as application/octet-stream"
+                    )
+                    if hasattr(file_obj, "seek"):
+                        file_obj.seek(0)
+                    response = self.confluence._session.post(
+                        update_url,
+                        headers=headers,
+                        files=make_files(
+                            file_obj, comment, part_type="application/octet-stream"
+                        ),
+                        data=data,
+                    )
                 created = False
 
         _raise_for_status_with_body(response)
