@@ -36,14 +36,15 @@ class _InlineMatch:
 
 
 _LONE_STAR = re.compile(r"(?<!\*)\*(?!\*)")
-_INLINE_START = re.compile(r"[\[@`{*~]")
+_INLINE_START = re.compile(r"[\[@`{*~!]")
 _WORD_RUN = re.compile(r"\w+")
+_SPACE = re.compile(r"\s")
 
 
 class _InlineScanner:
     r"""Leftmost matches of the inline syntax, as ``re.finditer`` finds them.
 
-    The syntax was one regex of eight alternatives, tried in this order
+    The syntax was one regex of nine alternatives, tried in this order
     (pattern order matters: mention before link, bold before italic; status
     after code so a backticked ``{status:...}`` stays literal)::
 
@@ -54,6 +55,7 @@ class _InlineScanner:
         \{status:(?:color=(?P<status_color>\w+)\|)?title=(?P<status_title>[^}]+)\}
         \*\*(?P<bold_inner>.+?)\*\*
         ~~(?P<strike_inner>.+?)~~
+        !\[(?P<image_alt>[^\]]*)\]\((?P<image_src>[^)\s]+)\)
         \[(?P<link_text>[^\]]+)\]\((?P<link_href>[^)]+)\)
         (?<!\*)\*(?!\*)(?P<italic_inner>.+?)(?<!\*)\*(?!\*)
 
@@ -108,6 +110,8 @@ class _InlineScanner:
             return self._link(start)
         if char == "@":
             return self._display_mention(start)
+        if char == "!":
+            return self._image(start)
         if char == "`":
             if (close := self._close("`", start + 1)) >= 0:
                 return _InlineMatch(
@@ -146,6 +150,31 @@ class _InlineScanner:
             end + 1,
             link_text=text[start + 1 : close],
             link_href=text[href:end],
+        )
+
+    def _image(self, start: int) -> _InlineMatch | None:
+        text = self.text
+        if not text.startswith("![", start):
+            return None
+        # The alt text may be empty, so the closer can sit right at the body.
+        close = self._next("]", start + 2)
+        if close < 0 or not text.startswith("(", close + 1):
+            return None
+        src = close + 2
+        if (end := self._close(")", src)) < 0:
+            return None
+        # The source cannot hold whitespace.
+        spaces = self._positions.get(" ")
+        if spaces is None:
+            spaces = self._positions[" "] = [m.start() for m in _SPACE.finditer(text)]
+        index = bisect.bisect_left(spaces, src)
+        if index < len(spaces) and spaces[index] < end:
+            return None
+        return _InlineMatch(
+            start,
+            end + 1,
+            image_alt=text[start + 2 : close],
+            image_src=text[src:end],
         )
 
     def _display_mention(self, start: int) -> _InlineMatch | None:
@@ -337,6 +366,16 @@ def _parse_inline_formatting(
                 m.groups.get("strike_inner"),
                 jira_base_url,
                 [{"type": "strike"}],
+            )
+        elif (image_src := m.groups.get("image_src")) is not None:
+            # ADF has no inline node for an external image, so keep the
+            # image reachable as a link instead of losing it (#1679).
+            nodes.append(
+                {
+                    "type": "text",
+                    "text": (m.groups.get("image_alt") or "").strip() or image_src,
+                    "marks": [{"type": "link", "attrs": {"href": image_src}}],
+                }
             )
         elif m.groups.get("link_text") is not None:
             nodes.append(
