@@ -376,11 +376,30 @@ class _SuffixSearch:
     lookbehind.
     """
 
-    def __init__(self, compiled: re.Pattern[str]) -> None:
+    def __init__(
+        self, compiled: re.Pattern[str], cuts: "_HeadingCuts | None" = None
+    ) -> None:
         self._compiled = compiled
+        self._cuts = cuts
         # Recent (text, start of its first match or -1), latest first: the
         # part of a block before a split is parsed in between.
         self._recent: list[tuple[str, int]] = []
+
+    def _ends_with(self, text: str, string: str) -> bool:
+        """Whether ``text`` ends with ``string``, of no greater length.
+
+        Comparing reads all of ``string``, and each heading of a long block
+        compares the rest again, so rests cut by ``_hash_header_run`` are
+        told apart by where they start instead.
+        """
+        if text is string:
+            return True
+        cuts = self._cuts
+        if cuts is not None:
+            # Both are ends of the same block, and string is no longer.
+            if cuts.start(text) is not None and cuts.start(string) is not None:
+                return True
+        return text.endswith(string)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._compiled, name)
@@ -393,7 +412,7 @@ class _SuffixSearch:
             return compiled.search(string, pos, endpos)
         for index, (text, first) in enumerate(self._recent):
             offset = len(text) - len(string)
-            if offset < 0 or not text.endswith(string):
+            if offset < 0 or not self._ends_with(text, string):
                 continue
             if first < 0 or first > offset:
                 self._recent.insert(0, self._recent.pop(index))
@@ -409,6 +428,67 @@ class _SuffixSearch:
 
 
 _RECENT_TEXTS = 4
+
+
+class _HeadingCuts:
+    """Where the rests that ``_hash_header_run`` put back start in a block.
+
+    Each rest is the end of the first block cut, ``root``; a start counts
+    from the start of ``root``. Only the latest rests are kept, enough for
+    the texts each ``_SuffixSearch`` remembers, so the rests of a long block
+    are not all held at once.
+    """
+
+    def __init__(self) -> None:
+        self.root = ""
+        self.rests: deque[tuple[str, int]] = deque(maxlen=2 * _RECENT_TEXTS)
+
+    def start(self, text: str) -> int | None:
+        """Where ``text`` starts in ``root``, or None if it is not known."""
+        if text is self.root:
+            return 0
+        for rest, start in self.rests:
+            if rest is text:
+                return start
+        return None
+
+    def add(self, block: str, cut: int, rest: str) -> None:
+        """Record that ``rest`` is ``block[cut:]``."""
+        start = self.start(block)
+        if start is None:
+            self.root, start = block, 0
+            self.rests.clear()
+        self.rests.appendleft((rest, start + cut))
+
+
+def _hash_header_run(
+    processor: Any, cuts: _HeadingCuts, parent: Any, blocks: list[str]
+) -> None:
+    """``HashHeaderProcessor.run`` that records where the rest starts.
+
+    The same steps as the stock method; the rest put back is recorded in
+    ``cuts`` so the next retests of it need not compare it with the block.
+    Cutting the rest still copies it, as the stock method does, so a block
+    of many headings copies text in the square of its heading count; a
+    copy is far cheaper than the comparisons this removes.
+    """
+    block = blocks.pop(0)
+    m = processor.RE.search(block)
+    if m is None:  # pragma: no cover - test() found a header in this block
+        blocks.insert(0, block)
+        return
+    before = block[: m.start()]
+    after = block[m.end() :]
+    if before:
+        processor.parser.parseBlocks(parent, [before])
+    heading = ET.SubElement(parent, f"h{len(m.group('level'))}")
+    heading.text = m.group("header").strip()
+    if after:
+        if processor.parser.state.isstate("looselist"):
+            after = processor.looseDetab(after)
+        else:
+            cuts.add(block, m.end(), after)
+        blocks.insert(0, after)
 
 
 #: Block processors whose regex reads a whole block, by registry name, and
@@ -514,12 +594,20 @@ def _linear_block_retests(converter: Any) -> None:
     processors = getattr(getattr(converter, "parser", None), "blockprocessors", None)
     if processors is None:
         return
+    cuts = None
+    header = processors["hashheader"] if "hashheader" in processors else None
+    stock_header = getattr(blockprocessors, "HashHeaderProcessor", None)
+    if type(header) is stock_header and _has_parameters(
+        getattr(stock_header, "run", None), ["self", "parent", "blocks"]
+    ):
+        cuts = _HeadingCuts()
+        header.run = functools.partial(_hash_header_run, header, cuts)
     for name, attribute in _BLOCK_SEARCHES.items():
         if name not in processors:
             continue
         compiled = getattr(processors[name], attribute, None)
         if isinstance(compiled, re.Pattern) and "(?<" not in compiled.pattern:
-            setattr(processors[name], attribute, _SuffixSearch(compiled))
+            setattr(processors[name], attribute, _SuffixSearch(compiled, cuts))
     try:
         from markdown.extensions import tables  # type: ignore[import-untyped]
     except ImportError:

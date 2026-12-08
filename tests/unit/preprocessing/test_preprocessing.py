@@ -2125,6 +2125,13 @@ def test_markdown_conversion_after_a_failed_conversion_is_unchanged() -> None:
         + ("# heading\n" * 5)
         + ("- item\n" * 10)
         + "\n> quote line\n> quote continued\n\nfinal paragraph.",
+        # Headings cut from one block, between other lines that a heading's
+        # rest is retested for (paragraph, table, quote, admonition, rule).
+        "a\n# h1\nb\n## h2\n|x|y|\n|-|-|\n### h3\n> q\n# h4\n---\n# h5",
+        "# h\n!!! note\n    body\n# i\n# j",
+        "> a\n# b\n> c\n# d\n",
+        # A heading inside a loose list item: its rest is detabbed (#1443).
+        "- a\n\n    # h\n    b\n    # i\n\n- c\n",
     ],
 )
 def test_markdown_to_html_matches_md2conf(markdown: str) -> None:
