@@ -186,3 +186,24 @@ def test_storage_builder_does_not_mask_internal_factory_typeerror(
         build_oauth_client_storage_from_env()
 
     assert os.getenv(_TYPE_ERROR_FACTORY_CALLS_ENV) == "1"
+
+
+def test_storage_factory_is_not_loaded_without_factory_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The factory path is read only when the operator opts into factory mode."""
+    monkeypatch.delenv(CLIENT_STORAGE_MODE_ENV, raising=False)
+    monkeypatch.setenv(
+        CLIENT_STORAGE_FACTORY_ENV,
+        "tests.unit.servers.test_client_storage:_dummy_storage_factory",
+    )
+    monkeypatch.setenv(CLIENT_STORAGE_CONFIG_JSON_ENV, '{"bucket":"mcp-client"}')
+
+    def _no_import(name: str) -> Any:
+        raise AssertionError(f"unexpected import of {name}")
+
+    monkeypatch.setattr(
+        "mcp_atlassian.servers.client_storage.import_module", _no_import
+    )
+
+    assert build_oauth_client_storage_from_env() is None
