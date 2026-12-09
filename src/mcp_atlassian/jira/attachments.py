@@ -20,6 +20,7 @@ from ..utils.media import (
     read_capped,
 )
 from ..utils.ssrf_adapter import ensure_attachment_origin, loggable_url
+from ..utils.urls import path_segment
 from .client import JiraClient
 from .protocols import AttachmentsOperationsProto
 
@@ -589,7 +590,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
 
             base_url = self.jira.resource_url("issue")
             attachment = self.jira.post(
-                f"{base_url}/{issue_key}/attachments",
+                f"{base_url}/{path_segment(issue_key)}/attachments",
                 headers=self.jira.no_check_headers,
                 files={"file": (filename, content)},
             )

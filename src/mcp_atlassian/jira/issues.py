@@ -1410,7 +1410,7 @@ class IssuesMixin(
                             )
                         )
                     self._put_api3(
-                        f"issue/{issue_key}",
+                        f"issue/{path_segment(issue_key)}",
                         {"fields": update_fields},
                     )
                 else:
@@ -1467,7 +1467,7 @@ class IssuesMixin(
                         f"re-fetching via direct GET"
                     )
                     issue_data = self.jira.get(
-                        self.jira.resource_url("issue/" + issue_key)
+                        self.jira.resource_url("issue/" + path_segment(issue_key))
                     )
             if not isinstance(issue_data, dict):
                 msg = (

@@ -8,6 +8,7 @@ from ..models import JiraWorklog
 from ..models.jira.adf import adf_to_text
 from ..utils import parse_date
 from ..utils.truncation import mark_truncated
+from ..utils.urls import path_segment
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -133,7 +134,7 @@ class WorklogMixin(JiraClient):
             # Step 4: Add the worklog with remaining estimate adjustment
             if isinstance(worklog_data.get("comment"), dict) and self.config.is_cloud:
                 result = self._post_api3(
-                    f"issue/{issue_key}/worklog",
+                    f"issue/{path_segment(issue_key)}/worklog",
                     data=worklog_data,
                     params=params or None,
                 )
