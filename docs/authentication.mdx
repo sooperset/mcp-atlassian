@@ -216,6 +216,32 @@ Registration is rejected with `invalid_redirect_uri` if the two callbacks collid
 preventing a callback loop.
 </Warning>
 
+#### Disabling CIMD for air-gapped / restricted-egress deployments
+
+By default the proxy also advertises and resolves CIMD (Client ID Metadata
+Document) client IDs — `https://` URLs that it fetches to learn a client's
+metadata. On a Data Center/Server instance running inside a private network
+with no outbound internet access, that fetch can never succeed, and FastMCP
+separately refuses to fetch a CIMD URL hosted on a private address, so an
+internally-hosted one won't work either. MCP clients that support CIMD try
+it before DCR, so leaving it advertised there just makes those particular
+clients fail to authorize, even though the local DCR flow would have worked.
+
+```bash
+ATLASSIAN_OAUTH_ENABLE_CIMD=false
+```
+
+With it set to `false`, clients use DCR instead, which works the same way
+either way. Leave it unset (default `true`) for a normal deployment with
+outbound internet access.
+
+<Note>
+A client that already attempted CIMD against this server may have saved its
+URL-based client ID and keep sending it instead of registering via DCR. If
+authorization still fails after the change, clear that client's saved OAuth
+registration (or remove and re-add the MCP server connection) and retry.
+</Note>
+
 ### Bring Your Own Token (BYOT)
 
 If you manage OAuth tokens externally (e.g., through a central identity provider):
