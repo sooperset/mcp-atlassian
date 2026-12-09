@@ -66,6 +66,80 @@ def _raise_for_status_with_body(response: Response) -> None:
         raise HTTPError(msg, response=response) from e
 
 
+#: Media type the draw.io macro looks up its diagram attachment by.
+DRAWIO_MEDIA_TYPE = "application/vnd.jgraph.mxfile"
+
+#: How many leading bytes are read to recognise a draw.io diagram.
+_SNIFF_BYTES = 256
+
+
+def _read_head(file_obj: Any) -> bytes:
+    """Return the first bytes of an upload without moving its read position.
+
+    Args:
+        file_obj: Raw bytes or a seekable file object.
+
+    Returns:
+        Up to ``_SNIFF_BYTES`` leading bytes, or ``b""`` if they cannot be read
+        without consuming the stream.
+    """
+    if isinstance(file_obj, bytes | bytearray | memoryview):
+        return bytes(file_obj[:_SNIFF_BYTES])
+    seekable = getattr(file_obj, "seekable", None)
+    if not callable(seekable) or not hasattr(file_obj, "read"):
+        return b""
+    try:
+        if not seekable():
+            return b""
+        pos = file_obj.tell()
+        head = file_obj.read(_SNIFF_BYTES)
+        file_obj.seek(pos)
+    except (OSError, ValueError):
+        return b""
+    if isinstance(head, str):
+        return head.encode("utf-8", "ignore")
+    return bytes(head) if isinstance(head, bytes | bytearray) else b""
+
+
+def _is_drawio_diagram(head: bytes) -> bool:
+    """Tell whether content starts like a draw.io diagram (``<mxfile``).
+
+    Args:
+        head: Leading bytes of the content.
+
+    Returns:
+        True if the content is a draw.io diagram.
+    """
+    head = head.removeprefix(b"\xef\xbb\xbf").lstrip()
+    if head.startswith(b"<?xml"):
+        head = head.partition(b"?>")[2].lstrip()
+    return head.startswith(b"<mxfile")
+
+
+def _guess_attachment_content_type(filename: str, file_obj: Any) -> str:
+    """Pick the multipart Content-Type for an attachment upload.
+
+    Confluence Server/DC stores the part's type as the attachment's media
+    type. The draw.io macro finds its diagram by
+    ``application/vnd.jgraph.mxfile`` and shows "Error: 404" for one stored as
+    ``application/octet-stream``. draw.io names a diagram attachment after the
+    diagram title, without an extension, so it is recognised by its
+    ``<mxfile`` header before the filename is consulted: a title such as
+    ``Network.com`` must not be taken for an extension.
+
+    Args:
+        filename: Name of the attachment.
+        file_obj: Raw bytes or a seekable file object to upload. A file
+            object's read position is left unchanged.
+
+    Returns:
+        The media type to send, ``application/octet-stream`` if none is known.
+    """
+    if filename.lower().endswith(".drawio") or _is_drawio_diagram(_read_head(file_obj)):
+        return DRAWIO_MEDIA_TYPE
+    return mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+
 #: Key under which ``_send_attachment_request`` reports, on the attachment it
 #: returns, that the file was stored but its comment was not.
 _COMMENT_WARNING_KEY = "mcp_comment_warning"
@@ -885,10 +959,12 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             Attachment metadata dict.
         """
 
+        # Confluence Cloud rejects a file part without a Content-Type (HTTP 415
+        # on /child/attachment/{id}/data), so always send one. Server/DC keeps
+        # it as the attachment's media type, which the draw.io macro relies on.
+        mime_type = _guess_attachment_content_type(filename, file_obj)
+
         def make_files(content: Any, part_comment: str | None) -> dict[str, Any]:
-            # Confluence Cloud rejects a file part without a Content-Type
-            # (HTTP 415 on /child/attachment/{id}/data), so always send one.
-            mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
             files: dict[str, Any] = {"file": (filename, content, mime_type)}
             if part_comment:
                 files["comment"] = (None, part_comment, "text/plain; charset=utf-8")
