@@ -2416,6 +2416,7 @@ class _CannedAdapter(HTTPAdapter):
         super().__init__()
         self._responses = responses
         self.requested: list[str] = []
+        self.sent_headers: list[dict[str, str]] = []
 
     def send(
         self,
@@ -2427,6 +2428,7 @@ class _CannedAdapter(HTTPAdapter):
         proxies: Any = None,
     ) -> requests.Response:
         self.requested.append(request.url)
+        self.sent_headers.append(dict(request.headers))
         response = self._responses.pop(0)
         response.url = request.url
         response.request = request
@@ -2521,3 +2523,38 @@ class TestThroughTheSessionRedirectHook:
             "http://93.184.216.34/secure/attachment/1/a.pdf",
             "http://93.184.216.35/file",
         ]
+
+    def test_basic_auth_is_not_sent_to_the_off_host_hop(self) -> None:
+        fetcher, adapter = self._fetcher(
+            [
+                _canned(303, {"Location": "http://93.184.216.35/file/1?token=signed"}),
+                _canned(200, {"Content-Type": "application/octet-stream"}, b"bin"),
+            ]
+        )
+        fetcher.config.url = "http://93.184.216.34"
+        fetcher.jira.url = "http://93.184.216.34"
+        fetcher.jira._session.auth = ("user", "pw")
+
+        response = fetcher._open_attachment(
+            "http://93.184.216.34/secure/attachment/1/a.pdf"
+        )
+
+        assert b"".join(response.iter_content()) == b"bin"
+        first, second = adapter.sent_headers
+        assert first["Authorization"].startswith("Basic ")
+        assert "Authorization" not in second
+
+    def test_basic_auth_is_sent_on_a_same_origin_redirect(self) -> None:
+        fetcher, adapter = self._fetcher(
+            [
+                _canned(302, {"Location": "/secure/attachment/1/b.pdf"}),
+                _canned(200, {"Content-Type": "application/pdf"}, b"pdf"),
+            ]
+        )
+        fetcher.jira._session.auth = ("user", "pw")
+
+        fetcher._open_attachment("http://10.0.0.5:8080/secure/attachment/1/a.pdf")
+
+        assert all(
+            h["Authorization"].startswith("Basic ") for h in adapter.sent_headers
+        )

@@ -34,7 +34,11 @@ logger = logging.getLogger("mcp-jira")
 
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 _MAX_HOPS = 5
-_LOGIN_ERROR = "Jira refused the attachment download with a login page."
+_LOGIN_ERROR = (
+    "Jira refused the attachment download with a login page. On Jira Server/Data "
+    "Center a personal access token may not be accepted for /secure/attachment "
+    "URLs; Basic authentication has worked for them."
+)
 _OFF_HOST_ERROR = "The attachment host refused the download."
 _SNIFF_BYTES = 8192
 _STRIP_AUTH: dict[str, str | None] = {
@@ -210,6 +214,11 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         }
         if headers is not None:
             kwargs["headers"] = headers
+        if headers is _STRIP_AUTH:
+            # Basic auth lives in the session's ``auth``, which requests applies
+            # again while preparing the request; ``None`` headers do not stop
+            # it. A per-request ``auth`` replaces the session's.
+            kwargs["auth"] = lambda request: request
         return self.jira._session.get(url, **kwargs)
 
     def _via_rest(self, url: str) -> Any:
