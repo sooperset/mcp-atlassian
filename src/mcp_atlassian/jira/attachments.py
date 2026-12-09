@@ -87,10 +87,16 @@ def _is_login_url(url: str) -> bool:
     return path.endswith(("/login.jsp", "/login", "/secure/dashboard.jspa"))
 
 
+_LOGIN_FIELD = re.compile(rb"""name\s*=\s*["']?os_username\b""", re.IGNORECASE)
+
+
 def _is_login_html(data: bytes) -> bool:
-    sample = data[:8192].lower()
-    markers = (b"os_username", b"os_destination", b"login.jsp", b"atlassian-login")
-    return any(marker in sample for marker in markers)
+    """Whether *data* is Jira's login form.
+
+    The form field itself is required. A link to ``/login.jsp`` is not enough:
+    a saved Jira or Confluence page carries one in its header.
+    """
+    return _LOGIN_FIELD.search(data[:_SNIFF_BYTES]) is not None
 
 
 def _rest_content_url(url: str, *, cloud: bool) -> str | None:
@@ -165,6 +171,14 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             files={"file": (filename, content, mime_type)},
         )
 
+    def _own_origins(self) -> set[Any]:
+        origins = {
+            url_origin(self.config.url),
+            url_origin(getattr(self.jira, "url", None)),
+        }
+        origins.discard(None)
+        return origins
+
     def _redirect_hook(self) -> Any:
         """Return the response hook for one attachment request.
 
@@ -174,13 +188,15 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         within the Jira origin pass; every other target still goes through the
         session hook's check.
         """
-        own = url_origin(self.config.url)
+        own = self._own_origins()
         strict = make_ssrf_redirect_hook()
 
         def hook(response: Any, **kwargs: Any) -> Any:
-            if response.is_redirect and own is not None:
+            if response.is_redirect and own:
                 target = urljoin(response.url, response.headers.get("Location", ""))
-                if url_origin(target) == own:
+                # Both ends must be the Jira origin. A redirect that another
+                # host sends to Jira still goes through the strict check.
+                if url_origin(response.url) in own and url_origin(target) in own:
                     return response
             return strict(response, **kwargs)
 
@@ -250,6 +266,9 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 if not recover:
                     raise refusal()
                 return self._via_rest(url)
+            if off_host and url_origin(target) in self._own_origins():
+                # Another host must not aim an authenticated request at Jira.
+                raise OSError(_OFF_HOST_ERROR)
             origin = url_origin(url)
             if origin is not None and origin == url_origin(target) and not off_host:
                 self._ensure_same_origin(target)

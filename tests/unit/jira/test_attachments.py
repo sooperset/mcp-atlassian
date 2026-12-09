@@ -2303,11 +2303,29 @@ class TestPatSecureAttachmentRedirect:
         html = b'<html><form name="os_username" action="/login.jsp"></form></html>'
         fetcher.jira._session.get.side_effect = [
             _http(200, html, {"Content-Type": "text/html"}),
-            _http(404, b"missing"),
         ]
 
         with pytest.raises(MCPAtlassianAuthenticationError, match="login"):
             fetcher.fetch_attachment_content(_URL)
+
+    def test_html_attachment_with_a_login_link_is_kept(self) -> None:
+        fetcher = _pat_fetcher()
+        page = (
+            b'<html><body><a href="/login.jsp?os_destination=%2Fbrowse%2FX-1">'
+            b"Log In</a><p>saved page</p></body></html>"
+        )
+        fetcher.jira._session.get.side_effect = [
+            _http(200, page, {"Content-Type": "text/html"}),
+        ]
+
+        assert fetcher.fetch_attachment_content(_URL) == page
+        assert fetcher.jira._session.get.call_count == 1
+
+    def test_login_form_is_detected_with_single_quotes(self) -> None:
+        from mcp_atlassian.jira.attachments import _is_login_html
+
+        assert _is_login_html(b"<input NAME = 'os_username' type='text'>")
+        assert not _is_login_html(b'<a href="/login.jsp">Log in</a>')
 
     def test_same_origin_redirect_keeps_session_credentials(self) -> None:
         fetcher = _pat_fetcher()
@@ -2399,7 +2417,15 @@ class _CannedAdapter(HTTPAdapter):
         self._responses = responses
         self.requested: list[str] = []
 
-    def send(self, request: Any, **kwargs: Any) -> requests.Response:
+    def send(
+        self,
+        request: Any,
+        stream: bool = False,
+        timeout: Any = None,
+        verify: Any = True,
+        cert: Any = None,
+        proxies: Any = None,
+    ) -> requests.Response:
         self.requested.append(request.url)
         response = self._responses.pop(0)
         response.url = request.url
@@ -2461,3 +2487,37 @@ class TestThroughTheSessionRedirectHook:
         with pytest.raises(ValueError, match="SSRF"):
             fetcher._open_attachment("http://10.0.0.5:8080/secure/attachment/1/a.pdf")
         assert adapter.requested == ["http://10.0.0.5:8080/secure/attachment/1/a.pdf"]
+
+    def test_off_host_hop_cannot_redirect_back_to_a_private_jira(self) -> None:
+        fetcher, adapter = self._fetcher(
+            [
+                _canned(302, {"Location": "http://93.184.216.34/file"}),
+                _canned(302, {"Location": "http://10.0.0.5:8080/rest/api/2/myself"}),
+            ]
+        )
+        fetcher.jira._session.auth = ("user", "pw")
+
+        with pytest.raises(ValueError, match="SSRF"):
+            fetcher._open_attachment("http://10.0.0.5:8080/secure/attachment/1/a.pdf")
+        assert adapter.requested == [
+            "http://10.0.0.5:8080/secure/attachment/1/a.pdf",
+            "http://93.184.216.34/file",
+        ]
+
+    def test_off_host_hop_cannot_redirect_back_to_a_public_jira(self) -> None:
+        fetcher, adapter = self._fetcher(
+            [
+                _canned(302, {"Location": "http://93.184.216.35/file"}),
+                _canned(302, {"Location": "http://93.184.216.34/rest/api/2/myself"}),
+            ]
+        )
+        fetcher.config.url = "http://93.184.216.34"
+        fetcher.jira.url = "http://93.184.216.34"
+        fetcher.jira._session.auth = ("user", "pw")
+
+        with pytest.raises(OSError, match="refused"):
+            fetcher._open_attachment("http://93.184.216.34/secure/attachment/1/a.pdf")
+        assert adapter.requested == [
+            "http://93.184.216.34/secure/attachment/1/a.pdf",
+            "http://93.184.216.35/file",
+        ]
