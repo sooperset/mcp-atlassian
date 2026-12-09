@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, mock_open, patch
 import pytest
 
 from mcp_atlassian.jira import JiraFetcher
-from mcp_atlassian.jira.attachments import AttachmentsMixin
+from mcp_atlassian.jira.attachments import AttachmentsMixin, _attachment_id
 from mcp_atlassian.utils.media import AttachmentTooLargeError
 
 # Test scenarios for AttachmentsMixin
@@ -49,8 +49,42 @@ from mcp_atlassian.utils.media import AttachmentTooLargeError
 #      - No issue key provided
 
 
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        ({"id": "10001"}, "10001"),
+        ([{"id": "10001"}], "10001"),
+        ([], None),
+        (None, None),
+        (["oops"], None),
+        ([{"filename": "no-id.txt"}], None),
+    ],
+)
+def test_attachment_id(response, expected):
+    """The created attachment id is read from the array Jira returns."""
+    assert _attachment_id(response) == expected
+
+
 class TestAttachmentsMixin:
     """Tests for the AttachmentsMixin class."""
+
+    @pytest.mark.security_regression
+    def test_direct_download_rejects_alternate_data_stream(
+        self,
+        attachments_mixin: AttachmentsMixin,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from mcp_atlassian.utils import io as io_mod
+
+        monkeypatch.setattr(io_mod.sys, "platform", "win32")
+        monkeypatch.setenv(io_mod.FILES_DIR_ENV, str(tmp_path))
+        target = tmp_path / "downloads" / "existing.txt:hidden"
+        assert (
+            attachments_mixin.download_attachment("https://test.url/a", str(target))
+            is False
+        )
+        attachments_mixin.jira._session.get.assert_not_called()
 
     @pytest.fixture
     def attachments_mixin(self, jira_fetcher: JiraFetcher) -> AttachmentsMixin:
@@ -65,8 +99,6 @@ class TestAttachmentsMixin:
 
     def test_download_attachment_success(self, attachments_mixin: AttachmentsMixin):
         """Test successful attachment download."""
-        import os
-
         # Mock the response
         mock_response = MagicMock()
         mock_response.iter_content.return_value = [b"test content"]
@@ -74,8 +106,18 @@ class TestAttachmentsMixin:
         attachments_mixin.jira._session.get.return_value = mock_response
 
         # A subdirectory of CWD (downloads may not land in the CWD root itself).
+        # os.path.isabs() on a rooted-but-no-drive-letter path like this one is
+        # version-dependent on Windows: True on 3.10-3.12 (download_attachment
+        # uses it as-is), False on 3.13+ (it gets resolved via get_file_root(),
+        # which lands on the same value os.path.abspath() would produce here).
+        # Mirror that branch instead of hardcoding either form, so this passes
+        # on every supported Python version.
         download_path = "/tmp/downloads/test_file.txt"
-        expected_path = os.path.abspath(download_path)
+        expected_path = (
+            download_path
+            if os.path.isabs(download_path)
+            else os.path.abspath(download_path)
+        )
 
         # Mock file operations
         with (
@@ -123,7 +165,15 @@ class TestAttachmentsMixin:
             patch("os.path.exists") as mock_exists,
             patch("os.path.getsize") as mock_getsize,
             patch("os.makedirs") as mock_makedirs,
-            patch("os.getcwd", return_value="/absolute/path"),
+            # get_file_root() calls os.getcwd() but then resolve()s the
+            # result, which re-adds the real drive letter on Windows and
+            # breaks a hardcoded no-drive-letter expectation below -- patch
+            # get_file_root() itself instead, matching how
+            # confluence/test_attachments.py avoids the same trap.
+            patch(
+                "mcp_atlassian.jira.attachments.get_file_root",
+                return_value=Path("/absolute/path"),
+            ),
             patch("mcp_atlassian.jira.attachments.validate_safe_path"),
         ):
             mock_exists.return_value = True
@@ -307,7 +357,13 @@ class TestAttachmentsMixin:
                 "mcp_atlassian.models.jira.JiraAttachment.from_api_response",
                 return_value=mock_attachment,
             ),
-            patch("os.getcwd", return_value="/absolute/path"),
+            # See test_download_attachment_relative_path: patch get_file_root()
+            # itself rather than os.getcwd(), which resolve() would otherwise
+            # re-resolve to the real drive letter on Windows.
+            patch(
+                "mcp_atlassian.jira.attachments.get_file_root",
+                return_value=Path("/absolute/path"),
+            ),
             patch("mcp_atlassian.jira.attachments.validate_safe_path") as mock_validate,
         ):
             result = attachments_mixin.download_issue_attachments(
@@ -527,6 +583,99 @@ class TestAttachmentsMixin:
             attachments_mixin.jira.add_attachment_object.assert_called_once()
             args = attachments_mixin.jira.add_attachment_object.call_args.args
             assert args[0] == "TEST-123"
+
+    def test_upload_attachment_list_response_keeps_first_id(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """Jira answers with a JSON array; the first entry carries the id."""
+        attachments_mixin.jira.add_attachment_object.return_value = [
+            {"id": "164325", "filename": "test_file.txt", "size": 100}
+        ]
+
+        with (
+            patch("os.getcwd", return_value="/absolute/path"),
+            patch("os.path.exists") as mock_exists,
+            patch("os.path.getsize") as mock_getsize,
+            patch("os.path.isabs") as mock_isabs,
+            patch("os.path.abspath") as mock_abspath,
+            patch("os.path.basename") as mock_basename,
+            patch(
+                "mcp_atlassian.jira.attachments.open_confined",
+                mock_open(read_data=b"test content"),
+            ),
+        ):
+            mock_exists.return_value = True
+            mock_getsize.return_value = 100
+            mock_isabs.return_value = True
+            mock_abspath.return_value = "/absolute/path/test_file.txt"
+            mock_basename.return_value = "test_file.txt"
+
+            result = attachments_mixin.upload_attachment(
+                "TEST-123", "/absolute/path/test_file.txt"
+            )
+
+        assert result["success"] is True
+        assert result["id"] == "164325"
+
+    def test_upload_attachment_empty_list_response_is_failure(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """An empty array means nothing was created, so the call must fail."""
+        attachments_mixin.jira.add_attachment_object.return_value = []
+
+        with (
+            patch("os.getcwd", return_value="/absolute/path"),
+            patch("os.path.exists") as mock_exists,
+            patch("os.path.isabs") as mock_isabs,
+            patch("os.path.abspath") as mock_abspath,
+            patch("os.path.basename") as mock_basename,
+            patch(
+                "mcp_atlassian.jira.attachments.open_confined",
+                mock_open(read_data=b"test content"),
+            ),
+        ):
+            mock_exists.return_value = True
+            mock_isabs.return_value = True
+            mock_abspath.return_value = "/absolute/path/test_file.txt"
+            mock_basename.return_value = "test_file.txt"
+
+            result = attachments_mixin.upload_attachment(
+                "TEST-123", "/absolute/path/test_file.txt"
+            )
+
+        assert result["success"] is False
+        assert "Failed to upload attachment" in result["error"]
+
+    def test_upload_attachments_propagates_id_from_list_response(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """The batch result exposes the id Jira returned for each file."""
+        attachments_mixin.jira.add_attachment_object.return_value = [{"id": "164325"}]
+
+        with (
+            patch("os.getcwd", return_value="/absolute/path"),
+            patch("os.path.exists") as mock_exists,
+            patch("os.path.getsize") as mock_getsize,
+            patch("os.path.isabs") as mock_isabs,
+            patch("os.path.abspath") as mock_abspath,
+            patch("os.path.basename") as mock_basename,
+            patch(
+                "mcp_atlassian.jira.attachments.open_confined",
+                mock_open(read_data=b"test content"),
+            ),
+        ):
+            mock_exists.return_value = True
+            mock_getsize.return_value = 100
+            mock_isabs.return_value = True
+            mock_abspath.return_value = "/absolute/path/test_file.txt"
+            mock_basename.return_value = "test_file.txt"
+
+            result = attachments_mixin.upload_attachments(
+                "TEST-123", ["/absolute/path/test_file.txt"]
+            )
+
+        assert result["success"] is True
+        assert result["uploaded"][0]["id"] == "164325"
 
     def test_upload_attachment_relative_path(
         self, attachments_mixin: AttachmentsMixin, tmp_path: Path
@@ -1596,6 +1745,136 @@ class TestAttachmentsMixin:
         assert result[1].filename == "report.pdf"
         # No download calls should have been made
         attachments_mixin.jira._session.get.assert_not_called()
+
+
+class TestAttachmentFilenameSanitization:
+    """Regression — a colon in an attachment filename must not survive into
+    the on-disk target path.
+
+    On Windows, ``name:stream`` addresses an NTFS alternate data stream on
+    whatever file already has that name, rather than creating a new file —
+    so an attachment named e.g. ``report.pdf:hidden`` would write into a
+    hidden stream of a same-named file already in the confined download
+    directory instead of its own file, invisibly to a normal directory
+    listing. ``Path(filename).name`` alone strips directory components but
+    passes a colon through unchanged.
+    """
+
+    @pytest.fixture
+    def attachments_mixin(self, jira_fetcher: JiraFetcher) -> AttachmentsMixin:
+        mixin = jira_fetcher
+        mixin.jira = MagicMock()
+        mixin.jira._session = MagicMock()
+        mixin.jira.url = "https://test.url"
+        return mixin
+
+    @pytest.mark.security_regression
+    def test_download_issue_attachments_strips_colon_from_filename(
+        self, attachments_mixin: AttachmentsMixin
+    ) -> None:
+        attachments_mixin.jira.issue.return_value = {
+            "fields": {
+                "attachment": [
+                    {
+                        "filename": "report.pdf:hidden-stream",
+                        "content": "https://test.url/attachment",
+                        "size": 100,
+                    }
+                ]
+            }
+        }
+        mock_attachment = MagicMock()
+        mock_attachment.filename = "report.pdf:hidden-stream"
+        mock_attachment.url = "https://test.url/attachment"
+        mock_attachment.size = 100
+
+        with (
+            patch.object(
+                attachments_mixin, "download_attachment", return_value=True
+            ) as mock_download,
+            patch("pathlib.Path.mkdir"),
+            patch(
+                "mcp_atlassian.models.jira.JiraAttachment.from_api_response",
+                return_value=mock_attachment,
+            ),
+            patch("os.getcwd", return_value="/tmp"),
+        ):
+            attachments_mixin.download_issue_attachments("TEST-123", "/tmp/attachments")
+
+        assert mock_download.call_count == 1
+        _, target_path = mock_download.call_args[0]
+        assert ":" not in Path(target_path).name
+        assert Path(target_path).name == "report.pdf_hidden-stream"
+
+    @pytest.mark.security_regression
+    @pytest.mark.parametrize(
+        "first, second, expected",
+        [
+            ("report:2026.pdf", "report_2026.pdf", "report_2026 (2).pdf"),
+            ("Report:2026.pdf", "report_2026.pdf", "report_2026 (2).pdf"),
+            ("report.", "report", "report (2)"),
+            ("report ", "report", "report (2)"),
+            (".env", ".env", ".env (2)"),
+        ],
+    )
+    def test_download_issue_attachments_disambiguates_sanitized_collision(
+        self,
+        attachments_mixin: AttachmentsMixin,
+        first: str,
+        second: str,
+        expected: str,
+    ) -> None:
+        """Two different attachment names that sanitize to the same safe
+        name must not collide onto the same target path -- the second
+        download would otherwise silently overwrite the first while both
+        are reported as successful."""
+        attachments_mixin.jira.issue.return_value = {
+            "fields": {
+                "attachment": [
+                    {
+                        "filename": first,
+                        "content": "https://test.url/a",
+                        "size": 100,
+                    },
+                    {
+                        "filename": second,
+                        "content": "https://test.url/b",
+                        "size": 100,
+                    },
+                ]
+            }
+        }
+        mock_attachment_a = MagicMock()
+        mock_attachment_a.filename = first
+        mock_attachment_a.url = "https://test.url/a"
+        mock_attachment_a.size = 100
+        mock_attachment_b = MagicMock()
+        mock_attachment_b.filename = second
+        mock_attachment_b.url = "https://test.url/b"
+        mock_attachment_b.size = 100
+
+        with (
+            patch.object(
+                attachments_mixin, "download_attachment", return_value=True
+            ) as mock_download,
+            patch("pathlib.Path.mkdir"),
+            patch(
+                "mcp_atlassian.models.jira.JiraAttachment.from_api_response",
+                side_effect=[mock_attachment_a, mock_attachment_b],
+            ),
+            patch("os.getcwd", return_value="/tmp"),
+        ):
+            attachments_mixin.download_issue_attachments("TEST-123", "/tmp/attachments")
+
+        assert mock_download.call_count == 2
+        target_names = [
+            Path(call.args[1]).name for call in mock_download.call_args_list
+        ]
+        assert len({name.casefold() for name in target_names}) == 2, (
+            f"both attachments wrote to the same path: {target_names}"
+        )
+
+        assert target_names[1] == expected
 
 
 class TestUploadPathTraversalRegression:

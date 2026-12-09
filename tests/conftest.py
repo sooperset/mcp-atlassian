@@ -346,6 +346,24 @@ def _isolate_files_dir(tmp_path_factory, monkeypatch):
     io_mod.set_remote_transport(False)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_oauth_token_store(tmp_path_factory, monkeypatch):
+    """Keep OAuth token storage (file fallback and keyring) out of the real home.
+
+    ``OAuthConfig.refresh_access_token`` re-reads the shared token store, so
+    tokens left behind by other tests (or the developer's machine) would make
+    results depend on test order.
+    """
+    from mcp_atlassian.utils import oauth as oauth_mod
+
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(oauth_mod.keyring, "get_password", lambda *a, **k: None)
+    monkeypatch.setattr(oauth_mod.keyring, "set_password", lambda *a, **k: None)
+    monkeypatch.setattr(oauth_mod.keyring, "delete_password", lambda *a, **k: None)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def validate_test_environment():
     """
