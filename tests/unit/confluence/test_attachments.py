@@ -936,6 +936,124 @@ class TestAttachmentsMixin:
             "text/plain",
         )
 
+    def test_upload_attachment_from_content_version_retries_415_as_octet_stream(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """A 415 on the version POST is retried once with application/octet-stream.
+
+        Confluence Cloud answers HTTP 415 for some otherwise correct part types
+        when an upload creates a new version of an existing attachment
+        (CONFCLOUD-85383). The documented workaround is application/octet-stream,
+        so the version POST is retried once with that type and the create POST
+        is left alone.
+        """
+        filename = "notes.md"
+        updated_attachment = {
+            "id": "att12345",
+            "type": "attachment",
+            "title": filename,
+            "extensions": {"mediaType": "text/markdown", "fileSize": 15},
+            "_links": {"download": f"/download/attachments/123/{filename}"},
+            "version": {"number": 2},
+        }
+
+        conflict_response = Mock()
+        conflict_response.status_code = 400
+        conflict_response.text = (
+            f"Attachment with same file name already exists: {filename}"
+        )
+
+        list_response = Mock()
+        list_response.status_code = 200
+        list_response.raise_for_status.return_value = None
+        list_response.json.return_value = {"results": [{"id": "att12345"}]}
+
+        rejected_version = Mock()
+        rejected_version.status_code = 415
+        rejected_version.text = ""
+
+        retried_version = Mock()
+        retried_version.status_code = 200
+        retried_version.raise_for_status.return_value = None
+        retried_version.json.return_value = updated_attachment
+
+        attachments_mixin.confluence._session.post.side_effect = [
+            conflict_response,
+            rejected_version,
+            retried_version,
+        ]
+        attachments_mixin.confluence._session.get.return_value = list_response
+
+        result = attachments_mixin.upload_attachment_from_content(
+            "123456",
+            filename,
+            b"# updated notes",
+        )
+
+        assert result["success"] is True
+        assert result["id"] == "att12345"
+
+        assert attachments_mixin.confluence._session.post.call_count == 3
+        version_calls = attachments_mixin.confluence._session.post.call_args_list[1:]
+        for call in version_calls:
+            assert "/child/attachment/att12345/data" in call[0][0]
+        assert version_calls[0][1]["files"]["file"][2] == "text/markdown"
+        assert version_calls[1][1]["files"]["file"][2] == "application/octet-stream"
+
+    def test_upload_attachment_from_content_version_does_not_retry_415_on_server_dc(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """A 415 on the version POST is raised on Server/DC, with no retry.
+
+        The octet-stream retry is a Cloud workaround (CONFCLOUD-85383). On
+        Server/DC a 415 means something else, so it is surfaced as it is and
+        the file part is never re-sent.
+        """
+        from requests.exceptions import HTTPError
+
+        filename = "notes.md"
+        attachments_mixin.config.url = "https://confluence.example.com"
+        assert attachments_mixin.config.is_cloud is False
+
+        conflict_response = Mock()
+        conflict_response.status_code = 400
+        conflict_response.text = (
+            f"Attachment with same file name already exists: {filename}"
+        )
+
+        list_response = Mock()
+        list_response.status_code = 200
+        list_response.raise_for_status.return_value = None
+        list_response.json.return_value = {"results": [{"id": "att12345"}]}
+
+        rejected_version = Mock()
+        rejected_version.status_code = 415
+        rejected_version.text = ""
+        rejected_version.raise_for_status.side_effect = HTTPError(
+            "415 Client Error", response=rejected_version
+        )
+
+        attachments_mixin.confluence._session.post.side_effect = [
+            conflict_response,
+            rejected_version,
+        ]
+        attachments_mixin.confluence._session.get.return_value = list_response
+
+        with pytest.raises(HTTPError):
+            attachments_mixin._upload_attachment_from_bytes(
+                "123456",
+                filename,
+                b"# updated notes",
+                comment=None,
+                minor_edit=False,
+            )
+
+        # the create POST and exactly one version POST: no octet-stream retry
+        assert attachments_mixin.confluence._session.post.call_count == 2
+        version_call = attachments_mixin.confluence._session.post.call_args_list[1]
+        assert "/child/attachment/att12345/data" in version_call[0][0]
+        assert version_call[1]["files"]["file"][2] == "text/markdown"
+
     # Tests for download_attachment method
 
     def test_download_attachment_success(self, attachments_mixin: AttachmentsMixin):
