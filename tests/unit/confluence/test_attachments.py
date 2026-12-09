@@ -1,5 +1,6 @@
 """Tests for the Confluence attachments module."""
 
+import io
 import json
 import os
 import tempfile
@@ -17,7 +18,9 @@ import pytest
 from mcp.types import EmbeddedResource, TextContent
 
 from mcp_atlassian.confluence.attachments import (
+    DRAWIO_MEDIA_TYPE,
     AttachmentsMixin,
+    _guess_attachment_content_type,
     validate_attachment_id,
 )
 from mcp_atlassian.confluence.config import ConfluenceConfig
@@ -661,6 +664,27 @@ class TestAttachmentsMixin:
             "test_file.txt",
             b"test content",
             "text/plain",
+        )
+
+    def test_upload_drawio_diagram_without_extension_sends_drawio_type(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """A draw.io diagram is named without an extension; Server/DC keeps the
+        part's Content-Type, and the draw.io macro shows 404 unless it is
+        application/vnd.jgraph.mxfile."""
+        self._mock_rest_api_upload(attachments_mixin)
+        diagram = b'<mxfile host="drawio"><diagram name="Page-1"/></mxfile>'
+
+        result = attachments_mixin.upload_attachment_from_content(
+            "123456", "Architecture", diagram
+        )
+
+        assert result["success"] is True
+        call_args = attachments_mixin.confluence._session.post.call_args
+        assert call_args[1]["files"]["file"] == (
+            "Architecture",
+            diagram,
+            DRAWIO_MEDIA_TYPE,
         )
 
     # Attachment comments that contain a comma. Confluence Cloud reads the
@@ -2601,3 +2625,112 @@ def test_download_refuses_directory_swapped_after_validation(
         is False
     )
     assert (outside / "f.bin").read_bytes() == b"ORIGINAL"
+
+
+class TestGuessAttachmentContentType:
+    """Tests for _guess_attachment_content_type."""
+
+    DIAGRAM = b'<mxfile host="drawio"><diagram name="Page-1"/></mxfile>'
+
+    def test_drawio_extension(self) -> None:
+        assert (
+            _guess_attachment_content_type("diagram.drawio", b"anything")
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_drawio_extension_is_case_insensitive(self) -> None:
+        assert (
+            _guess_attachment_content_type("Diagram.DRAWIO", b"anything")
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_known_extension_uses_mimetypes(self) -> None:
+        assert _guess_attachment_content_type("report.pdf", b"%PDF-1.7") == (
+            "application/pdf"
+        )
+
+    def test_extensionless_diagram_bytes(self) -> None:
+        assert (
+            _guess_attachment_content_type("Architecture", self.DIAGRAM)
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    @pytest.mark.parametrize(
+        "prefix", [b"\xef\xbb\xbf", b"\n  ", b"\xef\xbb\xbf\r\n\t"]
+    )
+    def test_extensionless_diagram_after_bom_or_whitespace(self, prefix: bytes) -> None:
+        assert (
+            _guess_attachment_content_type("Architecture", prefix + self.DIAGRAM)
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_diagram_with_xml_declaration(self) -> None:
+        content = b'<?xml version="1.0" encoding="UTF-8"?>\n' + self.DIAGRAM
+
+        assert (
+            _guess_attachment_content_type("Architecture", content) == DRAWIO_MEDIA_TYPE
+        )
+
+    @pytest.mark.parametrize("filename", ["Network.com", "Arch v1.ai", "Flow.md"])
+    def test_diagram_title_with_dot_is_not_taken_for_an_extension(
+        self, filename: str
+    ) -> None:
+        assert (
+            _guess_attachment_content_type(filename, self.DIAGRAM) == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_extensionless_diagram_memoryview(self) -> None:
+        assert (
+            _guess_attachment_content_type("Architecture", memoryview(self.DIAGRAM))
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_non_seekable_stream_is_not_read(self) -> None:
+        stream = Mock()
+        stream.seekable.return_value = False
+
+        assert (
+            _guess_attachment_content_type("Architecture", stream)
+            == "application/octet-stream"
+        )
+        stream.read.assert_not_called()
+
+    def test_extensionless_diagram_file_object_keeps_position(self) -> None:
+        file_obj = io.BytesIO(self.DIAGRAM)
+
+        assert (
+            _guess_attachment_content_type("Architecture", file_obj)
+            == DRAWIO_MEDIA_TYPE
+        )
+        assert file_obj.tell() == 0
+        assert file_obj.read() == self.DIAGRAM
+
+    def test_file_object_read_position_is_restored_mid_stream(self) -> None:
+        file_obj = io.BytesIO(b"xx" + self.DIAGRAM)
+        file_obj.seek(2)
+
+        assert (
+            _guess_attachment_content_type("Architecture", file_obj)
+            == DRAWIO_MEDIA_TYPE
+        )
+        assert file_obj.tell() == 2
+
+    def test_extensionless_non_diagram_bytes(self) -> None:
+        assert (
+            _guess_attachment_content_type("README", b"just some text")
+            == "application/octet-stream"
+        )
+
+    def test_extensionless_non_diagram_file_object(self) -> None:
+        file_obj = io.BytesIO(b"<html><body/></html>")
+
+        assert (
+            _guess_attachment_content_type("page", file_obj)
+            == "application/octet-stream"
+        )
+        assert file_obj.tell() == 0
+
+    def test_extensionless_empty_content(self) -> None:
+        assert (
+            _guess_attachment_content_type("empty", b"") == "application/octet-stream"
+        )
