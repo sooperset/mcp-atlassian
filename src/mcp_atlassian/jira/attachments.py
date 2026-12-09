@@ -3,9 +3,12 @@
 import logging
 import mimetypes
 import os
+import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
+from ..exceptions import MCPAtlassianAuthenticationError
 from ..models.jira import JiraAttachment
 from ..utils.io import (
     deduplicate_filename,
@@ -21,13 +24,99 @@ from ..utils.media import (
     AttachmentTooLargeError,
     read_capped,
 )
-from ..utils.ssrf_adapter import ensure_attachment_origin, loggable_url
-from ..utils.urls import path_segment
+from ..utils.ssrf_adapter import ensure_attachment_origin, loggable_url, url_origin
+from ..utils.urls import make_ssrf_redirect_hook, path_segment
 from .client import JiraClient
 from .protocols import AttachmentsOperationsProto
 
 # Configure logging
 logger = logging.getLogger("mcp-jira")
+
+_REDIRECTS = frozenset({301, 302, 303, 307, 308})
+_MAX_HOPS = 5
+_LOGIN_ERROR = (
+    "Jira refused the attachment download with a login page. On Jira Server/Data "
+    "Center a personal access token may not be accepted for /secure/attachment "
+    "URLs; Basic authentication has worked for them."
+)
+_OFF_HOST_ERROR = "The attachment host refused the download."
+_SNIFF_BYTES = 8192
+_STRIP_AUTH: dict[str, str | None] = {
+    "Authorization": None,
+    "Cookie": None,
+    "Proxy-Authorization": None,
+}
+
+
+class _Peeked:
+    """A streamed body whose first bytes were already read to sniff it.
+
+    Replays those bytes, then streams the rest, so the body is never held in
+    memory in full.
+    """
+
+    def __init__(self, response: Any, chunks: Any, head: bytes) -> None:
+        self._response = response
+        self._chunks = chunks
+        self._head = head
+
+    def iter_content(self, chunk_size: int = 8192) -> Any:
+        if self._head:
+            yield self._head
+        yield from self._chunks
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self._response.close()
+
+
+def _status(response: Any) -> int | None:
+    status = getattr(response, "status_code", None)
+    if isinstance(status, bool) or not isinstance(status, int):
+        return None
+    return status
+
+
+def _header(response: Any, name: str) -> str:
+    headers = getattr(response, "headers", None)
+    getter = getattr(headers, "get", None)
+    value = getter(name) if callable(getter) else ""
+    return value if isinstance(value, str) else ""
+
+
+def _is_login_url(url: str) -> bool:
+    path = urlsplit(url).path.lower().rstrip("/")
+    return path.endswith(("/login.jsp", "/login", "/secure/dashboard.jspa"))
+
+
+_LOGIN_FIELD = re.compile(rb"""name\s*=\s*["']?os_username\b""", re.IGNORECASE)
+
+
+def _is_login_html(data: bytes) -> bool:
+    """Whether *data* is Jira's login form.
+
+    The form field itself is required. A link to ``/login.jsp`` is not enough:
+    a saved Jira or Confluence page carries one in its header.
+    """
+    return _LOGIN_FIELD.search(data[:_SNIFF_BYTES]) is not None
+
+
+def _rest_content_url(url: str, *, cloud: bool) -> str | None:
+    """Return Jira Cloud's REST content URL for a /secure/attachment/ URL.
+
+    Only Cloud documents ``/rest/api/3/attachment/content/{id}``. Jira Server
+    and Data Center list no such endpoint, so there is no fallback there.
+    """
+    if not cloud:
+        return None
+    parsed = urlsplit(url)
+    match = re.match(r"^(.*?)/secure/attachment/([0-9]+)(?:/|$)", parsed.path)
+    if match is None:
+        return None
+    path = f"{match.group(1)}/rest/api/3/attachment/content/{match.group(2)}"
+    return urlunsplit((parsed.scheme, parsed.netloc, path, "redirect=false", ""))
 
 
 def _attachment_id(response: Any) -> str | None:
@@ -86,6 +175,156 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             files={"file": (filename, content, mime_type)},
         )
 
+    def _own_origins(self) -> set[Any]:
+        origins = {
+            url_origin(self.config.url),
+            url_origin(getattr(self.jira, "url", None)),
+        }
+        origins.discard(None)
+        return origins
+
+    def _redirect_hook(self) -> Any:
+        """Return the response hook for one attachment request.
+
+        This code follows redirects itself, so it sees every 3xx. The session's
+        SSRF hook would reject a redirect to this Jira's own host (the login
+        page of a private-network Data Center) before it gets here. Redirects
+        within the Jira origin pass; every other target still goes through the
+        session hook's check.
+        """
+        own = self._own_origins()
+        strict = make_ssrf_redirect_hook()
+
+        def hook(response: Any, **kwargs: Any) -> Any:
+            if response.is_redirect and own:
+                target = urljoin(response.url, response.headers.get("Location", ""))
+                # Both ends must be the Jira origin. A redirect that another
+                # host sends to Jira still goes through the strict check.
+                if url_origin(response.url) in own and url_origin(target) in own:
+                    return response
+            return strict(response, **kwargs)
+
+        return hook
+
+    def _session_get(self, url: str, headers: dict[str, str | None] | None) -> Any:
+        kwargs: dict[str, Any] = {
+            "stream": True,
+            "allow_redirects": False,
+            "hooks": {"response": [self._redirect_hook()]},
+        }
+        if headers is not None:
+            kwargs["headers"] = headers
+        if headers is _STRIP_AUTH:
+            # Basic auth lives in the session's ``auth``, which requests applies
+            # again while preparing the request; ``None`` headers do not stop
+            # it. A per-request ``auth`` replaces the session's.
+            kwargs["auth"] = lambda request: request
+        return self.jira._session.get(url, **kwargs)
+
+    def _via_rest(self, url: str) -> Any:
+        rest = _rest_content_url(url, cloud=bool(self.config.is_cloud))
+        if rest is None:
+            raise MCPAtlassianAuthenticationError(_LOGIN_ERROR)
+        self._ensure_same_origin(rest)
+        return self._open_attachment(rest, recover=False, seen=set())
+
+    def _open_attachment(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str | None] | None = None,
+        recover: bool = True,
+        off_host: bool = False,
+        seen: set[str] | None = None,
+    ) -> Any:
+        """Open an attachment, following redirects one hop at a time.
+
+        Args:
+            url: The attachment URL.
+            headers: Per-request headers; ``None`` values drop a header.
+            recover: Try the REST content endpoint after a login challenge.
+            off_host: *url* is a redirect hop to another host (a CDN). A
+                failure there fails this one file with an ``OSError``; it is
+                not a Jira authentication error that would abort a batch.
+            seen: URLs already requested in this chain.
+
+        Raises:
+            MCPAtlassianAuthenticationError: Jira answered with a login page.
+            OSError: The attachment could not be fetched.
+        """
+        if seen is None:
+            seen = set()
+        if url in seen or len(seen) >= _MAX_HOPS:
+            raise OSError("Too many attachment redirects.")
+        seen.add(url)
+
+        def refusal() -> Exception:
+            if off_host:
+                return OSError(_OFF_HOST_ERROR)
+            return MCPAtlassianAuthenticationError(_LOGIN_ERROR)
+
+        response = self._session_get(url, headers)
+        status = _status(response)
+        if status in _REDIRECTS:
+            location = _header(response, "Location").strip()
+            response.close()
+            if not location:
+                raise OSError("Attachment redirect had no Location header.")
+            target = urljoin(url, location)
+            if _is_login_url(target):
+                if not recover:
+                    raise refusal()
+                return self._via_rest(url)
+            if off_host and url_origin(target) in self._own_origins():
+                # Another host must not aim an authenticated request at Jira.
+                raise OSError(_OFF_HOST_ERROR)
+            origin = url_origin(url)
+            if origin is not None and origin == url_origin(target) and not off_host:
+                self._ensure_same_origin(target)
+                return self._open_attachment(
+                    target, headers=headers, recover=recover, seen=seen
+                )
+            return self._open_attachment(
+                target,
+                headers=_STRIP_AUTH,
+                recover=False,
+                off_host=True,
+                seen=seen,
+            )
+        if status is not None and status >= 400:
+            response.close()
+            if not recover:
+                raise refusal()
+            response.raise_for_status()
+            raise OSError(f"Attachment request failed with HTTP {status}")
+        try:
+            response.raise_for_status()
+        except Exception:
+            response.close()
+            raise
+        if "text/html" not in _header(response, "Content-Type").lower():
+            return response
+        # An HTML body is a login page or a real HTML attachment. Sniff the
+        # first bytes and stream the rest, so a large HTML file is not read
+        # into memory.
+        chunks = iter(response.iter_content(chunk_size=_SNIFF_BYTES))
+        head = b""
+        try:
+            while len(head) < _SNIFF_BYTES:
+                chunk = next(chunks, None)
+                if chunk is None:
+                    break
+                head += chunk
+        except Exception:
+            response.close()
+            raise
+        if _is_login_html(head):
+            response.close()
+            if not recover:
+                raise refusal()
+            return self._via_rest(url)
+        return _Peeked(response, chunks, head)
+
     def download_attachment(self, url: str, target_path: str) -> bool:
         """
         Download a Jira attachment to the specified path.
@@ -131,11 +370,8 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             os.makedirs(os.path.dirname(target_path), exist_ok=True)
 
             self._ensure_same_origin(url)
-            # Use the Jira session to download the file
-            response = self.jira._session.get(url, stream=True)
+            response = self._open_attachment(url)
             try:
-                response.raise_for_status()
-
                 # Write the file to disk. open_confined re-checks the boundary
                 # on the descriptor it opens, so a symlink swapped in since the
                 # validation above cannot redirect the write.
@@ -156,6 +392,8 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 logger.error(f"File was not created at {target_path}")
                 return False
 
+        except MCPAtlassianAuthenticationError:
+            raise
         except Exception as e:
             logger.error(f"Error downloading attachment: {str(e)}")
             return False
@@ -172,6 +410,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
 
         Raises:
             AttachmentTooLargeError: The body passed the inline size limit.
+            MCPAtlassianAuthenticationError: The response was a login page.
         """
         if not url:
             logger.error("No URL provided for attachment fetch")
@@ -180,10 +419,8 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         try:
             self._ensure_same_origin(url)
             logger.info(f"Fetching attachment from {loggable_url(url)}")
-            response = self.jira._session.get(url, stream=True)
+            response = self._open_attachment(url)
             try:
-                response.raise_for_status()
-
                 data = read_capped(response, ATTACHMENT_MAX_BYTES)
                 logger.info(
                     f"Successfully fetched attachment from {loggable_url(url)} "
@@ -198,6 +435,8 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 f"Attachment from {loggable_url(url)} is larger than "
                 f"{ATTACHMENT_MAX_BYTES} bytes; stopped reading"
             )
+            raise
+        except MCPAtlassianAuthenticationError:
             raise
         except Exception as e:
             logger.error(f"Error fetching attachment: {str(e)}")
