@@ -481,7 +481,7 @@ class ScopeMixin(JiraClient):
         if not isinstance(issue_key, str) or not issue_key.strip():
             raise _denied("issue", issue_key)
         try:
-            issue = self.jira.issue(issue_key.strip(), fields="project")
+            issue = self.jira.issue(path_segment(issue_key), fields="project")
             project = ((issue or {}).get("fields") or {}).get("project") or {}
             project_key = project.get("key")
         except Exception as e:  # noqa: BLE001 - any failure denies

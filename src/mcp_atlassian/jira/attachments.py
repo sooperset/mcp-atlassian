@@ -176,7 +176,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             A list of JiraAttachment instances.
         """
         logger.info(f"Fetching attachment metadata for {issue_key}")
-        issue_data = self.jira.issue(issue_key, fields="attachment")
+        issue_data = self.jira.issue(path_segment(issue_key), fields="attachment")
 
         if not isinstance(issue_data, dict):
             msg = f"Unexpected return value type from `jira.issue`: {type(issue_data)}"
@@ -217,7 +217,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         """
         logger.info(f"Fetching attachment contents for {issue_key}")
 
-        issue_data = self.jira.issue(issue_key, fields="attachment")
+        issue_data = self.jira.issue(path_segment(issue_key), fields="attachment")
 
         if not isinstance(issue_data, dict):
             msg = f"Unexpected return value type from `jira.issue`: {type(issue_data)}"
@@ -361,7 +361,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
 
         # Get the issue with attachments
         logger.info(f"Fetching issue {issue_key} with attachments")
-        issue_data = self.jira.issue(issue_key, fields="attachment")
+        issue_data = self.jira.issue(path_segment(issue_key), fields="attachment")
 
         if not isinstance(issue_data, dict):
             msg = f"Unexpected return value type from `jira.issue`: {type(issue_data)}"
@@ -469,7 +469,9 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             # Upload from the verified descriptor; add_attachment(filename=...)
             # would reopen the path after the check.
             with open_confined(file_path, "rb") as file:
-                attachment = self.jira.add_attachment_object(issue_key, file)
+                attachment = self.jira.add_attachment_object(
+                    path_segment(issue_key), file
+                )
 
             if attachment:
                 file_size = os.path.getsize(file_path)

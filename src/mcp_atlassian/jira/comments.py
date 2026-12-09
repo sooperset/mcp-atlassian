@@ -137,7 +137,7 @@ class CommentsMixin(JiraClient):
             Exception: If there is an error getting comments
         """
         try:
-            comments = self.jira.issue_get_comments(issue_key)
+            comments = self.jira.issue_get_comments(path_segment(issue_key))
 
             if not isinstance(comments, dict):
                 msg = f"Unexpected return value type from `jira.issue_get_comments`: {type(comments)}"
@@ -344,7 +344,7 @@ class CommentsMixin(JiraClient):
             f"Comment {comment_id} was not found on issue {issue_key}."
         )
         try:
-            issue = self.jira.issue(issue_key, fields="project")
+            issue = self.jira.issue(path_segment(issue_key), fields="project")
             comment = self.jira.issue_get_comment(
                 path_segment(issue_key), path_segment(comment_id)
             )
@@ -491,7 +491,7 @@ class CommentsMixin(JiraClient):
                 )
             else:
                 result = self.jira.issue_add_comment(
-                    issue_key, jira_formatted_comment, visibility
+                    path_segment(issue_key), jira_formatted_comment, visibility
                 )
             if not isinstance(result, dict):
                 msg = f"Unexpected return value type from `jira.issue_add_comment`: {type(result)}"
