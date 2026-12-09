@@ -421,7 +421,7 @@ class JiraClient:
         if self._project_key_from_issue_key(issue_key) in guarded:
             return issue_key
         try:
-            issue = self.jira.issue(issue_key, fields="project")
+            issue = self.jira.issue(path_segment(issue_key), fields="project")
             project = issue["fields"]["project"]["key"]
             current_key = issue["key"]
             if not isinstance(project, str) or not isinstance(current_key, str):

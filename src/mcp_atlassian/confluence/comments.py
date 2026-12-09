@@ -9,6 +9,7 @@ import requests
 
 from ..models.confluence import ConfluenceComment
 from ..utils.truncation import mark_truncated, merge_truncation
+from ..utils.urls import path_segment
 from .client import ConfluenceClient
 from .scope import allowed_space_keys
 from .v2_adapter import (
@@ -55,7 +56,7 @@ class CommentsMixin(ConfluenceClient):
     ) -> list[dict[str, Any]]:
         """Fetch comment pages from the Confluence v1 API, up to the read limits."""
         response = self.confluence.get_page_comments(
-            content_id=page_id,
+            content_id=path_segment(page_id),
             expand=expand,
             depth="all",
         )
@@ -77,7 +78,7 @@ class CommentsMixin(ConfluenceClient):
             limit = int(response.get("limit", 25))
             pages += 1
             response = self.confluence.get_page_comments(
-                content_id=page_id,
+                content_id=path_segment(page_id),
                 expand=expand,
                 depth="all",
                 start=start,
@@ -161,7 +162,9 @@ class CommentsMixin(ConfluenceClient):
                 raw_comments = [*footer, *inline]
             else:
                 # Get page info to extract space details
-                page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
+                page = self.confluence.get_page_by_id(
+                    page_id=path_segment(page_id), expand="space"
+                )
                 space_key = page.get("space", {}).get("key", "")
 
                 # Get comments with expanded content
@@ -287,7 +290,9 @@ class CommentsMixin(ConfluenceClient):
                 space_key = ""
             else:
                 # Get page info to extract space details (v1 path)
-                page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
+                page = self.confluence.get_page_by_id(
+                    page_id=path_segment(page_id), expand="space"
+                )
                 space_key = page.get("space", {}).get("key", "")
                 response = self.confluence.add_comment(page_id, content)
 
@@ -339,7 +344,9 @@ class CommentsMixin(ConfluenceClient):
                 # v1 API: thread replies under the parent page with ancestors,
                 # not as a direct child of the parent comment.
                 page_id = self._resolve_page_id_for_parent_comment(comment_id)
-                page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
+                page = self.confluence.get_page_by_id(
+                    page_id=path_segment(page_id), expand="space"
+                )
                 space_key = page.get("space", {}).get("key", "")
                 data: dict[str, Any] = {
                     "type": "comment",
@@ -397,7 +404,7 @@ class CommentsMixin(ConfluenceClient):
             ValueError: If the parent response contains no page reference.
         """
         parent = self.confluence.get_page_by_id(
-            page_id=comment_id, expand="container,ancestors"
+            page_id=path_segment(comment_id), expand="container,ancestors"
         )
 
         page_id = self._page_id_from_reference(parent.get("container"))
@@ -434,7 +441,9 @@ class CommentsMixin(ConfluenceClient):
                 space_key = ""
             else:
                 # v1: fetch all child comments then filter by location=inline
-                page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
+                page = self.confluence.get_page_by_id(
+                    page_id=path_segment(page_id), expand="space"
+                )
                 space_key = page.get("space", {}).get("key", "")
                 all_comments = self._get_all_v1_page_comments(
                     page_id,
@@ -582,7 +591,9 @@ class CommentsMixin(ConfluenceClient):
                         },
                     },
                 }
-                page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
+                page = self.confluence.get_page_by_id(
+                    page_id=path_segment(page_id), expand="space"
+                )
                 space_key = page.get("space", {}).get("key", "")
                 response = self.confluence.post("rest/api/content/", data=data)
 
