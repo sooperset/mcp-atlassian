@@ -7,6 +7,7 @@ from typing import Any
 from ..exceptions import MCPAtlassianAuthenticationError
 from ..models.jira import JiraIssue, JiraSearchResult
 from ..utils.pagination import clamp_limit
+from ..utils.urls import path_segment
 from .client import JiraClient
 from .protocols import (
     FieldsOperationsProto,
@@ -342,8 +343,8 @@ class EpicsMixin(
         """
         try:
             # Verify that both issue and epic exist
-            issue = self.jira.get_issue(issue_key)
-            epic = self.jira.get_issue(epic_key)
+            issue = self.jira.get_issue(path_segment(issue_key))
+            epic = self.jira.get_issue(path_segment(epic_key))
             if not isinstance(issue, dict):
                 msg = (
                     f"Unexpected return value type from `jira.get_issue`: {type(issue)}"
@@ -370,7 +371,7 @@ class EpicsMixin(
                 try:
                     fields = {"parent": {"key": epic_key}}
                     self.jira.update_issue(
-                        issue_key=issue_key, update={"fields": fields}
+                        issue_key=path_segment(issue_key), update={"fields": fields}
                     )
                     logger.info(
                         f"Successfully linked {issue_key} to {epic_key} using parent field"
@@ -388,7 +389,8 @@ class EpicsMixin(
                         field_ids["epic_link"]: epic_key
                     }
                     self.jira.update_issue(
-                        issue_key=issue_key, update={"fields": epic_link_fields}
+                        issue_key=path_segment(issue_key),
+                        update={"fields": epic_link_fields},
                     )
                     logger.info(
                         f"Successfully linked {issue_key} to {epic_key} using discovered epic_link field: {field_ids['epic_link']}"
@@ -411,7 +413,7 @@ class EpicsMixin(
             for fields in custom_field_attempts:
                 try:
                     self.jira.update_issue(
-                        issue_key=issue_key, update={"fields": fields}
+                        issue_key=path_segment(issue_key), update={"fields": fields}
                     )
                     field_id = list(fields.keys())[0]
                     logger.info(
@@ -517,7 +519,7 @@ class EpicsMixin(
         """
         try:
             # First, check if the issue is an Epic
-            epic = self.jira.get_issue(epic_key)
+            epic = self.jira.get_issue(path_segment(epic_key))
             if not isinstance(epic, dict):
                 msg = (
                     f"Unexpected return value type from `jira.get_issue`: {type(epic)}"
@@ -1345,7 +1347,9 @@ class EpicsMixin(
                 logger.info(f"Updating Epic {issue_key} with fields: {update_fields}")
                 try:
                     # First try using the generic update_issue method
-                    self.jira.update_issue(issue_key, update={"fields": update_fields})
+                    self.jira.update_issue(
+                        path_segment(issue_key), update={"fields": update_fields}
+                    )
                     logger.info(
                         f"Successfully updated Epic {issue_key} with Epic-specific fields"
                     )
@@ -1360,7 +1364,8 @@ class EpicsMixin(
                     for field_id, field_value in update_fields.items():
                         try:
                             self.jira.update_issue(
-                                issue_key, update={"fields": {field_id: field_value}}
+                                path_segment(issue_key),
+                                update={"fields": {field_id: field_value}},
                             )
                             logger.info(
                                 f"Successfully updated Epic field {field_id} with value {field_value}"
