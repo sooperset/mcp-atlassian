@@ -407,10 +407,12 @@ class TestSsrfEmbeddedIpv4Regression:
     def test_unspecified_and_loopback_stay_blocked(self, ip: str) -> None:
         assert _check_ip_address(ip) is not None
 
-    @pytest.mark.xfail(strict=True, reason="pending fix")
     @pytest.mark.parametrize("ip", ["::ffff:0:a9fe:a9fe", "::ffff:0:7f00:1"])
     def test_translated_embedded_internal_ipv4_is_blocked(self, ip: str) -> None:
         assert _check_ip_address(ip) is not None
+
+    def test_translated_embedded_public_ipv4_is_allowed(self) -> None:
+        assert _check_ip_address("::ffff:0:808:808") is None
 
     @pytest.mark.parametrize(
         "ip", ["224.0.0.1", "239.1.1.1", "ff02::1", "ff0e::1", "::ffff:224.0.0.1"]
