@@ -2176,6 +2176,7 @@ def test_deque_blocks_pop_matches_list(index: int) -> None:
         reference,
     )
 
+
 def test_markdown_to_confluence_storage_two_space_nested_lists(
     preprocessor_with_confluence,
 ) -> None:
@@ -2199,4 +2200,22 @@ def test_markdown_to_confluence_storage_two_space_nested_lists(
     assert four_spaces == (
         '<ul><li><p>outer bullet</p><ol start="1"><li><p>first</p></li>'
         "</ol></li><li><p>next bullet</p></li></ul>"
+    )
+
+    three_levels = preprocessor_with_confluence.markdown_to_confluence_storage(
+        "- level 1\n  - level 2\n    - level 3\n"
+    )
+    assert three_levels == (
+        "<ul><li><p>level 1</p><ul><li><p>level 2</p>"
+        "<ul><li><p>level 3</p></li></ul></li></ul></li></ul>"
+    )
+
+    dedented = preprocessor_with_confluence.markdown_to_confluence_storage(
+        "- level 1\n  - level 2\n    - level 3\n  - level 2 again\n- level 1 again\n"
+    )
+    assert dedented == (
+        "<ul><li><p>level 1</p><ul><li><p>level 2</p>"
+        "<ul><li><p>level 3</p></li></ul></li>"
+        "<li><p>level 2 again</p></li></ul></li>"
+        "<li><p>level 1 again</p></li></ul>"
     )
