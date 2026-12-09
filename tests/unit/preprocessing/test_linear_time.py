@@ -694,10 +694,13 @@ print(best(int(sys.argv[3])), best(2 * int(sys.argv[3])))
 """
 
 #: Linear work takes about twice as long at twice the size, quadratic work
-#: four times as long. Times this short are mostly noise.
+#: four times as long. Times this short are mostly noise. The ratio is the
+#: growth check; the time limit only catches a blow-up past it. The slowest
+#: linear case (headings after pipes) takes about 2 s for its larger input
+#: on a CI runner.
 GROWTH_RATIO_LIMIT = 2.5
 GROWTH_NOISE_SECONDS = 0.1
-GROWTH_MAX_SECONDS = 2.0
+GROWTH_MAX_SECONDS = 3.0
 
 
 @pytest.mark.parametrize(
