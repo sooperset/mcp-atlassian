@@ -10,6 +10,7 @@ from ..models.jira import JiraSearchResult
 from ..utils.decorators import handle_auth_errors
 from ..utils.pagination import clamp_limit
 from ..utils.query_scope import and_scope_clause
+from ..utils.urls import path_segment
 from .client import JiraClient
 from .constants import DEFAULT_READ_JIRA_FIELDS
 from .protocols import IssueOperationsProto
@@ -263,7 +264,7 @@ class SearchMixin(JiraClient, IssueOperationsProto):
                 fields_param = ",".join(sorted(DEFAULT_READ_JIRA_FIELDS))
 
             response = self.jira.get_issues_for_board(
-                board_id=board_id,
+                board_id=path_segment(board_id),
                 jql=jql,
                 fields=fields_param,
                 start=start,

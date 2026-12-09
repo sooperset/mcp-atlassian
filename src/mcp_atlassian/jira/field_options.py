@@ -204,8 +204,8 @@ class FieldOptionsMixin(JiraClient):
 
             while True:
                 meta = self.jira.issue_createmeta_fieldtypes(
-                    project=project_key,
-                    issue_type_id=issue_type_id,
+                    project=path_segment(project_key),
+                    issue_type_id=path_segment(issue_type_id),
                     start=start_at,
                     limit=max_results,
                 )

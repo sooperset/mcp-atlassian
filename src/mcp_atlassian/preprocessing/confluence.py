@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -156,9 +157,10 @@ class _PairScanner:
     stored by distance from the end of the text. When the inline processor
     replaces a match with a placeholder, the text after the placeholder is
     unchanged and its pairs stay valid. Pairs further from the end than
-    ``valid`` may be from an older text and are scanned again. Comparing the
-    texts costs a copy of the tail, so a new text is first scanned for a
-    near close the way stock Python-Markdown would.
+    ``valid`` may be from an older text and are scanned again unless their
+    generation matches the current text. Comparing the texts costs a copy
+    of the tail, so a new text is first scanned for a near close the way
+    stock Python-Markdown would.
     """
 
     def __init__(self, opener: str, closer: str, quotes: str = "") -> None:
@@ -166,8 +168,9 @@ class _PairScanner:
         self.quotes = quotes
         self.pattern = re.compile("[" + re.escape(opener + closer + quotes) + "]")
         self.data = ""
-        self.closes: dict[int, tuple[int | None, bool]] = {}
+        self.closes: dict[int, tuple[int | None, bool, int]] = {}
         self.valid = 0
+        self.generation = 0
 
     def _near(self, data: str, opener: int) -> tuple[int, bool] | None:
         depth = 1
@@ -186,14 +189,24 @@ class _PairScanner:
         tail = len(data) - opener
         if self.closes and self.data.endswith(data[opener:]):
             self.valid = min(self.valid, tail)
+            self.generation += 1
         else:
             self.closes, self.valid = {}, 0
+            self.generation = 0
         self.data = data
 
     def _scan(self, data: str, opener: int) -> None:
         end = len(data)
         quotes = 0
         stack = [(opener, 0)]
+        # Whether any entry already in ``self.closes`` could predate this
+        # call's ``data`` (see ``_sync``, which keeps ``closes`` on a
+        # matching-suffix edit rather than clearing it). If so, a later
+        # opener's own close lying outside the *current* ``valid`` boundary
+        # means this scan does not reach that boundary -- extending `valid`
+        # regardless would also validate whatever stale entries fall in
+        # that gap, between this scan's close and the old boundary.
+        had_prior_entries = bool(self.closes)
         for match in self.pattern.finditer(data, opener + 1):
             char, pos = match.group(), match.start()
             if char in self.quotes:
@@ -202,13 +215,24 @@ class _PairScanner:
                 stack.append((pos, quotes))
             else:
                 start, seen = stack.pop()
-                self.closes[end - start] = (end - pos, quotes != seen)
+                self.closes[end - start] = (
+                    end - pos,
+                    quotes != seen,
+                    self.generation,
+                )
                 if not stack:
-                    if end - pos <= self.valid:
+                    # Every opener between `opener` and `pos` was pushed and
+                    # popped during this pass, so every entry just recorded
+                    # for them is fresh against the current self.data. With
+                    # no older entries to connect to, that alone makes them
+                    # trustworthy up through this span; otherwise only if
+                    # this span reaches the existing valid boundary with no
+                    # gap in between.
+                    if not had_prior_entries or end - pos <= self.valid:
                         self.valid = max(self.valid, end - opener)
                     return
         for start, seen in stack:
-            self.closes[end - start] = (None, quotes != seen)
+            self.closes[end - start] = (None, quotes != seen, self.generation)
         self.valid = max(self.valid, end - opener)
 
     def close(self, data: str, opener: int) -> tuple[int, bool]:
@@ -220,9 +244,10 @@ class _PairScanner:
                 return near
             self._sync(data, opener)
         tail = len(data) - opener
-        if tail > self.valid or tail not in self.closes:
+        entry = self.closes.get(tail)
+        if entry is None or (entry[2] != self.generation and tail > self.valid):
             self._scan(data, opener)
-        close, quoted = self.closes[tail]
+        close, quoted, _ = self.closes[tail]
         return (-1 if close is None else len(data) - close), quoted
 
 
@@ -375,11 +400,30 @@ class _SuffixSearch:
     lookbehind.
     """
 
-    def __init__(self, compiled: re.Pattern[str]) -> None:
+    def __init__(
+        self, compiled: re.Pattern[str], cuts: "_HeadingCuts | None" = None
+    ) -> None:
         self._compiled = compiled
+        self._cuts = cuts
         # Recent (text, start of its first match or -1), latest first: the
         # part of a block before a split is parsed in between.
         self._recent: list[tuple[str, int]] = []
+
+    def _ends_with(self, text: str, string: str) -> bool:
+        """Whether ``text`` ends with ``string``, of no greater length.
+
+        Comparing reads all of ``string``, and each heading of a long block
+        compares the rest again, so rests cut by ``_hash_header_run`` are
+        told apart by where they start instead.
+        """
+        if text is string:
+            return True
+        cuts = self._cuts
+        if cuts is not None:
+            # Both are ends of the same block, and string is no longer.
+            if cuts.start(text) is not None and cuts.start(string) is not None:
+                return True
+        return text.endswith(string)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._compiled, name)
@@ -392,7 +436,7 @@ class _SuffixSearch:
             return compiled.search(string, pos, endpos)
         for index, (text, first) in enumerate(self._recent):
             offset = len(text) - len(string)
-            if offset < 0 or not text.endswith(string):
+            if offset < 0 or not self._ends_with(text, string):
                 continue
             if first < 0 or first > offset:
                 self._recent.insert(0, self._recent.pop(index))
@@ -408,6 +452,67 @@ class _SuffixSearch:
 
 
 _RECENT_TEXTS = 4
+
+
+class _HeadingCuts:
+    """Where the rests that ``_hash_header_run`` put back start in a block.
+
+    Each rest is the end of the first block cut, ``root``; a start counts
+    from the start of ``root``. Only the latest rests are kept, enough for
+    the texts each ``_SuffixSearch`` remembers, so the rests of a long block
+    are not all held at once.
+    """
+
+    def __init__(self) -> None:
+        self.root = ""
+        self.rests: deque[tuple[str, int]] = deque(maxlen=2 * _RECENT_TEXTS)
+
+    def start(self, text: str) -> int | None:
+        """Where ``text`` starts in ``root``, or None if it is not known."""
+        if text is self.root:
+            return 0
+        for rest, start in self.rests:
+            if rest is text:
+                return start
+        return None
+
+    def add(self, block: str, cut: int, rest: str) -> None:
+        """Record that ``rest`` is ``block[cut:]``."""
+        start = self.start(block)
+        if start is None:
+            self.root, start = block, 0
+            self.rests.clear()
+        self.rests.appendleft((rest, start + cut))
+
+
+def _hash_header_run(
+    processor: Any, cuts: _HeadingCuts, parent: Any, blocks: list[str]
+) -> None:
+    """``HashHeaderProcessor.run`` that records where the rest starts.
+
+    The same steps as the stock method; the rest put back is recorded in
+    ``cuts`` so the next retests of it need not compare it with the block.
+    Cutting the rest still copies it, as the stock method does, so a block
+    of many headings copies text in the square of its heading count; a
+    copy is far cheaper than the comparisons this removes.
+    """
+    block = blocks.pop(0)
+    m = processor.RE.search(block)
+    if m is None:  # pragma: no cover - test() found a header in this block
+        blocks.insert(0, block)
+        return
+    before = block[: m.start()]
+    after = block[m.end() :]
+    if before:
+        processor.parser.parseBlocks(parent, [before])
+    heading = ET.SubElement(parent, f"h{len(m.group('level'))}")
+    heading.text = m.group("header").strip()
+    if after:
+        if processor.parser.state.isstate("looselist"):
+            after = processor.looseDetab(after)
+        else:
+            cuts.add(block, m.end(), after)
+        blocks.insert(0, after)
 
 
 #: Block processors whose regex reads a whole block, by registry name, and
@@ -513,12 +618,20 @@ def _linear_block_retests(converter: Any) -> None:
     processors = getattr(getattr(converter, "parser", None), "blockprocessors", None)
     if processors is None:
         return
+    cuts = None
+    header = processors["hashheader"] if "hashheader" in processors else None
+    stock_header = getattr(blockprocessors, "HashHeaderProcessor", None)
+    if type(header) is stock_header and _has_parameters(
+        getattr(stock_header, "run", None), ["self", "parent", "blocks"]
+    ):
+        cuts = _HeadingCuts()
+        header.run = functools.partial(_hash_header_run, header, cuts)
     for name, attribute in _BLOCK_SEARCHES.items():
         if name not in processors:
             continue
         compiled = getattr(processors[name], attribute, None)
         if isinstance(compiled, re.Pattern) and "(?<" not in compiled.pattern:
-            setattr(processors[name], attribute, _SuffixSearch(compiled))
+            setattr(processors[name], attribute, _SuffixSearch(compiled, cuts))
     try:
         from markdown.extensions import tables  # type: ignore[import-untyped]
     except ImportError:
@@ -544,6 +657,96 @@ def _linear_block_retests(converter: Any) -> None:
         getattr(stock_setext, "run", None), ["self", "parent", "blocks"]
     ):
         setext.run = functools.partial(_setext_run, setext)
+
+
+class _DequeBlocks:
+    """A ``BlockParser.parseBlocks`` blocks list whose head ops are O(1).
+
+    Every block processor in Python-Markdown, pymdown-extensions and md2conf
+    that consumes the top-level ``blocks`` list reads, writes, pops or
+    inserts at index 0 only (the "next" block) -- confirmed by grepping all
+    three packages for every ``blocks[...]``, ``blocks.pop`` and
+    ``blocks.insert`` call. A plain list makes each ``pop(0)``/``insert(0,
+    ...)`` pair O(n) in the remaining block count, so parsing a document is
+    O(n^2) in its number of top-level blocks. Paragraphs and ATX headings
+    are each their own block with no further splitting, so a document of
+    many of either hits this ceiling at realistic sizes (see issue #1913).
+    Backing the list with a ``deque`` keeps every operation actually used
+    (including the single ``blocks[0] = ...`` write in pymdownx's
+    ``superfences``) working, with the head ones now O(1).
+    """
+
+    def __init__(self, blocks: list[str]) -> None:
+        self._deque: deque[str] = deque(blocks)
+
+    def __len__(self) -> int:
+        return len(self._deque)
+
+    def __bool__(self) -> bool:
+        return bool(self._deque)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._deque)
+
+    def __getitem__(self, index: int) -> str:
+        return self._deque[index]
+
+    def __setitem__(self, index: int, value: str) -> None:
+        self._deque[index] = value
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({list(self._deque)!r})"
+
+    def pop(self, index: int = -1) -> str:
+        if index in (0, -len(self._deque)):
+            return self._deque.popleft()
+        if index in (-1, len(self._deque) - 1):
+            return self._deque.pop()
+        value = self._deque[index]
+        del self._deque[index]
+        return value
+
+    def insert(self, index: int, value: str) -> None:
+        length = len(self._deque)
+        # list.insert resolves a negative index relative to length (and
+        # clamps either direction) before choosing where to insert; doing
+        # that first keeps insert(-1, ...) and friends correct even though
+        # no call site in the packages above ever uses anything but 0.
+        if index < 0:
+            index = max(0, length + index)
+        else:
+            index = min(index, length)
+        if index == 0:
+            self._deque.appendleft(value)
+        elif index == length:
+            self._deque.append(value)
+        else:
+            self._deque.insert(index, value)
+
+
+def _parse_blocks(
+    original: Callable[[Any, list[str]], None], parent: Any, blocks: list[str]
+) -> None:
+    """``BlockParser.parseBlocks`` given an O(1)-head blocks list.
+
+    Only the outermost call needs converting: every recursive
+    ``parseBlocks``/``parseChunk`` call in the packages above passes a
+    freshly built, small list (usually one block), so wrapping only a
+    plain ``list`` -- never re-wrapping an already-converted one -- keeps
+    those cheap while fixing the one call that can be large: the top-level
+    document split on blank lines.
+    """
+    if type(blocks) is list:
+        blocks = _DequeBlocks(blocks)  # type: ignore[assignment]
+    original(parent, blocks)
+
+
+def _linear_parse_blocks(converter: Any) -> None:
+    """Give ``BlockParser.parseBlocks`` an O(1)-head blocks list."""
+    parser = getattr(converter, "parser", None)
+    stock = getattr(type(parser), "parseBlocks", None)
+    if parser is not None and _has_parameters(stock, ["self", "parent", "blocks"]):
+        parser.parseBlocks = functools.partial(_parse_blocks, parser.parseBlocks)
 
 
 #: Nesting allowed in a list or quote block: leading whitespace (64 levels
@@ -925,6 +1128,7 @@ def markdown_to_html(content: str) -> str:
     _bound_delimiter_search(module._CONVERTER, work)
     _end_footnote_scans(module._CONVERTER)
     _linear_block_retests(module._CONVERTER)
+    _linear_parse_blocks(module._CONVERTER)
     _limit_nesting(module._CONVERTER)
     _linear_start_tags(module._CONVERTER)
     _linear_fence_reassembly(module._CONVERTER)
