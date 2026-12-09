@@ -3941,6 +3941,28 @@ async def test_add_comment_restricted_visibility_with_client_default_false(
 
 
 @pytest.mark.anyio
+async def test_add_comment_empty_visibility_keeps_explicit_false(
+    jira_client, mock_jira_fetcher
+):
+    """An empty visibility object restricts nothing, so it is no reason to
+    drop public=false: dropping it posted an intended-internal note as an
+    ordinary customer-visible comment."""
+    mock_jira_fetcher._is_internal_only_project.return_value = False
+
+    await jira_client.call_tool(
+        "jira_add_comment",
+        {
+            "issue_key": "TEST-123",
+            "body": "Test comment body",
+            "visibility": "{}",
+            "public": False,
+        },
+    )
+
+    assert mock_jira_fetcher.add_comment.call_args.kwargs["public"] is False
+
+
+@pytest.mark.anyio
 async def test_add_comment_forwards_false_for_internal_only_project(
     jira_client, mock_jira_fetcher
 ):

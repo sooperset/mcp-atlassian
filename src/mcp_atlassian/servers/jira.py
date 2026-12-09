@@ -2956,7 +2956,8 @@ async def add_comment(
                 "Jira Task) an ordinary comment is posted; "
                 "false also marks it internal (comment property "
                 "sd.public.comment), so it stays internal if the "
-                "issue later becomes a request. If the issue's "
+                "issue later becomes a request, unless visibility "
+                "is also set, which then applies instead. If the issue's "
                 "project is listed in JIRA_INTERNAL_ONLY_PROJECTS, "
                 "only public=false is accepted on a request — "
                 "public=true or omitting this field is rejected; "
@@ -2999,11 +3000,13 @@ async def add_comment(
     #
     # One compatibility carve-out remains: some MCP clients auto-fill omitted
     # optional booleans as false. When the caller also supplied a real
-    # ``visibility`` restriction, that false cannot be intentional (the two
-    # are mutually exclusive on the ServiceDesk path) — drop it so restricted
-    # ordinary comments keep working.
+    # ``visibility`` restriction, that false is treated as an auto-fill and
+    # dropped, because the two are mutually exclusive on the ServiceDesk path
+    # and restricted ordinary comments must keep working. On a non-request
+    # that also drops the internal-note property. An empty ``{}`` restricts
+    # nothing, so it keeps the false.
     public_value = public
-    if public is False and visibility_dict is not None:
+    if public is False and visibility_dict:
         public_value = None
     result = await run_fetcher_call(
         jira.add_comment, issue_key, body, visibility_dict, public=public_value
