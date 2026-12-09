@@ -1474,11 +1474,8 @@ class TestInternalNoteOnNonRequest:
         server_mixin.jira.post.assert_called_once()
         server_mixin.jira.issue_add_comment.assert_not_called()
 
-    def test_guarded_project_public_false_posts_internal_property(
-        self, jira_config_factory
-    ):
-        """JIRA_INTERNAL_ONLY_PROJECTS: the non-request exemption marks
-        public=False comments internal too."""
+    @pytest.fixture
+    def guarded_mixin(self, jira_config_factory):
         config = jira_config_factory(internal_only_projects=frozenset({"CC"}))
         mixin = CommentsMixin(config=config)
         mixin.jira = Mock()
@@ -1487,12 +1484,49 @@ class TestInternalNoteOnNonRequest:
         mixin.jira.get.side_effect = HTTPError(response=Mock(status_code=404))
         mixin._clean_text = Mock(side_effect=lambda x: x)
         mixin._post_api3 = Mock(return_value=self.ORDINARY_RESPONSE)
+        return mixin
 
-        mixin.add_comment("CC-1", "note", public=False)
+    @pytest.mark.parametrize("public", [False, None])
+    def test_guarded_project_posts_internal_property(self, guarded_mixin, public):
+        """JIRA_INTERNAL_ONLY_PROJECTS: the non-request exemption marks the
+        comment internal when public is False or omitted. The guard treats an
+        omitted public as customer-visible, so it must not post as one."""
+        guarded_mixin.add_comment("CC-1", "note", public=public)
 
-        data = mixin._post_api3.call_args.args[1]
+        data = guarded_mixin._post_api3.call_args.args[1]
         assert data["properties"] == INTERNAL_NOTE_PROPERTIES
-        mixin.jira.post.assert_not_called()
+        guarded_mixin.jira.post.assert_not_called()
+
+    def test_guarded_project_server_omitted_public_posts_internal_property(
+        self, jira_config_factory
+    ):
+        config = jira_config_factory(
+            url="https://jira.example.com",
+            internal_only_projects=frozenset({"CC"}),
+        )
+        mixin = CommentsMixin(config=config)
+        mixin.jira = Mock()
+        mixin.jira.issue.side_effect = _issue_in_own_project
+        mixin.jira.default_headers = {}
+        mixin.jira.get.side_effect = HTTPError(response=Mock(status_code=404))
+        mixin.jira.post.return_value = self.ORDINARY_RESPONSE
+        mixin.jira.issue_add_comment = Mock()
+        mixin.preprocessor = Mock()
+        mixin.preprocessor.markdown_to_jira = Mock(return_value="*formatted*")
+        mixin._clean_text = Mock(side_effect=lambda x: x)
+
+        mixin.add_comment("CC-1", "note")
+
+        assert mixin.jira.post.call_args.kwargs["data"]["properties"] == (
+            INTERNAL_NOTE_PROPERTIES
+        )
+        mixin.jira.issue_add_comment.assert_not_called()
+
+    def test_guarded_project_public_true_sends_no_property(self, guarded_mixin):
+        """An explicit public=True on a non-request is not overridden."""
+        guarded_mixin.add_comment("CC-1", "note", public=True)
+
+        assert "properties" not in guarded_mixin._post_api3.call_args.args[1]
 
 
 class TestServiceDeskErrorStatusDetection:

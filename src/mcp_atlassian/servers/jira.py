@@ -2959,7 +2959,9 @@ async def add_comment(
                 "issue later becomes a request. If the issue's "
                 "project is listed in JIRA_INTERNAL_ONLY_PROJECTS, "
                 "only public=false is accepted on a request — "
-                "public=true or omitting this field is rejected."
+                "public=true or omitting this field is rejected; "
+                "on a non-request there, omitting it also marks "
+                "the comment internal."
             )
         ),
     ] = None,

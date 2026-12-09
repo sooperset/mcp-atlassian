@@ -23,7 +23,8 @@ Internal-only guard (JIRA_INTERNAL_ONLY_PROJECTS) coverage map:
 - Non-request is not "no audience": Jira stores an ordinary comment as
   customer-visible (jsdPublic true), and it shows on the portal if the issue
   later gets a request type. So ``public=False`` on a non-request posts the
-  ordinary comment with the ``sd.public.comment`` internal property.
+  ordinary comment with the ``sd.public.comment`` internal property, and so
+  does an omitted ``public`` in a guarded project.
 """
 
 import logging
@@ -421,9 +422,9 @@ class CommentsMixin(JiraClient):
                 applies as usual); public=False also sets the
                 sd.public.comment property so the comment stays internal
                 if the issue later becomes a request. If issue_key's
-                project is listed in
-                JIRA_INTERNAL_ONLY_PROJECTS, only public=False is accepted
-                on a request.
+                project is listed in JIRA_INTERNAL_ONLY_PROJECTS, only
+                public=False is accepted on a request, and on a
+                non-request an omitted public is marked internal too.
 
         Returns:
             The created comment details
@@ -470,7 +471,9 @@ class CommentsMixin(JiraClient):
                     f"public={public} comment posts through the ordinary Jira "
                     "comment path."
                 )
-            internal_note = public is False
+            # The guard counts an omitted public as customer-visible, so in a
+            # guarded project it must not post as one here either.
+            internal_note = public is False or (guarded and public is None)
             public = None
         else:
             self._enforce_internal_only_add(issue_key, public)
