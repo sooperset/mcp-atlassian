@@ -10,6 +10,12 @@ import sys
 
 import pytest
 
+from tests.unit.preprocessing.test_linear_time import (
+    GROWTH_MAX_SECONDS,
+    GROWTH_NOISE_SECONDS,
+    GROWTH_RATIO_LIMIT,
+)
+
 _GROWTH_SCRIPT = """
 import logging, sys, time
 logging.disable(logging.CRITICAL)
@@ -28,7 +34,7 @@ make = eval("lambda k: " + sys.argv[2])
 def best(k):
     value = make(k)
     times = []
-    for _ in range(2):
+    for _ in range(3):
         start = time.perf_counter()
         call(value)
         times.append(time.perf_counter() - start)
@@ -37,10 +43,6 @@ def best(k):
 print(best(int(sys.argv[3])), best(2 * int(sys.argv[3])))
 """
 
-GROWTH_RATIO_LIMIT = 2.5
-GROWTH_NOISE_SECONDS = 0.1
-GROWTH_MAX_SECONDS = 2.0
-
 
 def _assert_grows_linearly(entry: str, expression: str, k: int) -> None:
     result = subprocess.run(
@@ -48,7 +50,7 @@ def _assert_grows_linearly(entry: str, expression: str, k: int) -> None:
         check=True,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
     )
     small, large = map(float, result.stdout.split())
     assert large < GROWTH_MAX_SECONDS, (small, large)
@@ -59,8 +61,8 @@ def _assert_grows_linearly(entry: str, expression: str, k: int) -> None:
 
 
 _PENDING_GROWTH_CASES = {
-    "md_closed_bracket_runs": ("conf_write", "'[' * k + 'a' * 20 + ']' * k", 800),
-    "md_list_scan_after_blank_lines": ("jira_write", "'\\n' * k + '9' * k", 12000),
+    "md_closed_bracket_runs": ("conf_write", "'[' * k + 'a' * 20 + ']' * k", 32000),
+    "md_list_scan_after_blank_lines": ("jira_write", "'\\n' * k + '9' * k", 120000),
 }
 
 
@@ -76,10 +78,10 @@ def test_pending_conversion_time_grows_linearly(
 
 
 _JIRA_READ_GROWTH_CASES = {
-    "inline_code_openers": ("jira_read", "'{{' * k", 16000),
-    "wiki_link_openers": ("jira_read", "'[a|' * k", 16000),
-    "panel_openers": ("jira_read", "'{panel:' * k", 16000),
-    "color_openers": ("jira_read", "'{color:' * k", 16000),
+    "inline_code_openers": ("jira_read", "'{{' * k", 320000),
+    "wiki_link_openers": ("jira_read", "'[a|' * k", 160000),
+    "panel_openers": ("jira_read", "'{panel:' * k", 320000),
+    "color_openers": ("jira_read", "'{color:' * k", 320000),
 }
 
 
