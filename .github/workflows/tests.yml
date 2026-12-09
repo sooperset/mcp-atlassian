@@ -12,6 +12,9 @@ jobs:
   test:
     name: Run pytest on Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    # A run takes 10 to 16 minutes. Without a limit a hung test keeps the job
+    # going until GitHub's six-hour default.
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -39,4 +42,9 @@ jobs:
       # Add -v for verbose output, helpful in CI
       # Add basic coverage reporting to terminal logs
       # E2E tests (tests/e2e/) are auto-skipped without --dc-e2e flag
-      run: uv run pytest -v --cov=src/mcp_atlassian --cov-report=term-missing
+      # faulthandler_timeout prints the stack of every thread once a single
+      # test has run for ten minutes, so a hang shows where it is stuck. The
+      # slowest test takes about two minutes here; keep the value well above
+      # that, because on Python 3.10 this dump can crash a test whose threads
+      # are still running.
+      run: uv run pytest -v -o faulthandler_timeout=600 --cov=src/mcp_atlassian --cov-report=term-missing
