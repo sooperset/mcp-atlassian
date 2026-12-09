@@ -712,7 +712,11 @@ class IssuesMixin(
                     assignee_identifier = self._get_account_id(assignee)
                     self._add_assignee_to_fields(fields, assignee_identifier)
                 except ValueError as e:
-                    logger.warning(f"Could not resolve assignee: {str(e)}")
+                    # Same rule as update_issue: an explicit assignee that cannot
+                    # be resolved must fail loudly. Creating the issue anyway
+                    # leaves it unassigned while the call reports success.
+                    msg = f"Could not resolve assignee: {e}"
+                    raise ValueError(msg) from e
 
             # Add components if provided
             if components:
