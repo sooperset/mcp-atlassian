@@ -7,6 +7,7 @@ from requests.exceptions import HTTPError
 
 from ..models import JiraIssue, JiraTransition
 from ..utils.decorators import handle_auth_errors
+from ..utils.urls import path_segment
 from .protocols import IssueOperationsProto, UsersOperationsProto
 from .scope import ScopeMixin
 
@@ -214,10 +215,10 @@ class TransitionsMixin(ScopeMixin, IssueOperationsProto, UsersOperationsProto):
         """
         if expand_fields:
             response = self.jira.get_issue_transitions_full(
-                issue_key, expand="transitions.fields"
+                path_segment(issue_key), expand="transitions.fields"
             )
         else:
-            response = self.jira.get_issue_transitions_full(issue_key)
+            response = self.jira.get_issue_transitions_full(path_segment(issue_key))
         if isinstance(response, dict):
             transitions = response.get("transitions", [])
             if isinstance(transitions, list):
@@ -356,11 +357,11 @@ class TransitionsMixin(ScopeMixin, IssueOperationsProto, UsersOperationsProto):
 
             if self.config.is_cloud:
                 # Cloud comments are ADF and require the REST v3 endpoint.
-                self._post_api3(f"issue/{issue_key}/transitions", payload)
+                self._post_api3(f"issue/{path_segment(issue_key)}/transitions", payload)
             else:
                 # Server/DC comments use wiki markup on REST v2.
                 base_url = self.jira.resource_url("issue")
-                url = f"{base_url}/{issue_key}/transitions"
+                url = f"{base_url}/{path_segment(issue_key)}/transitions"
                 self.jira.post(url, data=payload)
 
             # Return the updated issue
