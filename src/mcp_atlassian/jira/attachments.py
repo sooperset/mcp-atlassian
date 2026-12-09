@@ -8,9 +8,11 @@ from typing import Any
 
 from ..models.jira import JiraAttachment
 from ..utils.io import (
+    deduplicate_filename,
     get_file_root,
     is_in_cwd_root,
     open_confined,
+    sanitize_attachment_filename,
     validate_safe_path,
 )
 from ..utils.media import (
@@ -20,11 +22,26 @@ from ..utils.media import (
     read_capped,
 )
 from ..utils.ssrf_adapter import ensure_attachment_origin, loggable_url
+from ..utils.urls import path_segment
 from .client import JiraClient
 from .protocols import AttachmentsOperationsProto
 
 # Configure logging
 logger = logging.getLogger("mcp-jira")
+
+
+def _attachment_id(response: Any) -> str | None:
+    """Return the created attachment's id from Jira's response.
+
+    The attachment endpoint answers with a JSON array of created attachments
+    (one entry per uploaded file); a single object is also accepted defensively.
+    """
+    if isinstance(response, dict):
+        return response.get("id")
+    if isinstance(response, list) and response:
+        first = response[0]
+        return first.get("id") if isinstance(first, dict) else None
+    return None
 
 
 class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
@@ -175,7 +192,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             A list of JiraAttachment instances.
         """
         logger.info(f"Fetching attachment metadata for {issue_key}")
-        issue_data = self.jira.issue(issue_key, fields="attachment")
+        issue_data = self.jira.issue(path_segment(issue_key), fields="attachment")
 
         if not isinstance(issue_data, dict):
             msg = f"Unexpected return value type from `jira.issue`: {type(issue_data)}"
@@ -216,7 +233,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         """
         logger.info(f"Fetching attachment contents for {issue_key}")
 
-        issue_data = self.jira.issue(issue_key, fields="attachment")
+        issue_data = self.jira.issue(path_segment(issue_key), fields="attachment")
 
         if not isinstance(issue_data, dict):
             msg = f"Unexpected return value type from `jira.issue`: {type(issue_data)}"
@@ -360,7 +377,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
 
         # Get the issue with attachments
         logger.info(f"Fetching issue {issue_key} with attachments")
-        issue_data = self.jira.issue(issue_key, fields="attachment")
+        issue_data = self.jira.issue(path_segment(issue_key), fields="attachment")
 
         if not isinstance(issue_data, dict):
             msg = f"Unexpected return value type from `jira.issue`: {type(issue_data)}"
@@ -394,6 +411,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         # Download each attachment
         downloaded = []
         failed = []
+        used_filenames: set[str] = set()
 
         for attachment in attachments:
             if not attachment.url:
@@ -403,8 +421,13 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 )
                 continue
 
-            # Create a safe filename
-            safe_filename = Path(attachment.filename).name
+            # Create a safe filename, disambiguating two different attachment
+            # names that happen to sanitize to the same one (e.g. a literal
+            # colon vs. an underscore in otherwise-identical names) so the
+            # second download doesn't silently overwrite the first.
+            safe_filename = deduplicate_filename(
+                sanitize_attachment_filename(attachment.filename), used_filenames
+            )
             file_path = target_path / safe_filename
 
             # Download the attachment
@@ -468,7 +491,9 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             # Upload from the verified descriptor; add_attachment(filename=...)
             # would reopen the path after the check.
             with open_confined(file_path, "rb") as file:
-                attachment = self.jira.add_attachment_object(issue_key, file)
+                attachment = self.jira.add_attachment_object(
+                    path_segment(issue_key), file
+                )
 
             if attachment:
                 file_size = os.path.getsize(file_path)
@@ -480,9 +505,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                     "issue_key": issue_key,
                     "filename": filename,
                     "size": file_size,
-                    "id": attachment.get("id")
-                    if isinstance(attachment, dict)
-                    else None,
+                    "id": _attachment_id(attachment),
                 }
             else:
                 logger.error(f"Failed to upload attachment {filename} to {issue_key}")
@@ -589,7 +612,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
 
             base_url = self.jira.resource_url("issue")
             attachment = self.jira.post(
-                f"{base_url}/{issue_key}/attachments",
+                f"{base_url}/{path_segment(issue_key)}/attachments",
                 headers=self.jira.no_check_headers,
                 files={"file": (filename, content)},
             )
@@ -609,9 +632,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                     "issue_key": issue_key,
                     "filename": filename,
                     "size": len(content),
-                    "id": attachment.get("id")
-                    if isinstance(attachment, dict)
-                    else None,
+                    "id": _attachment_id(attachment),
                 }
 
             logger.error(f"Failed to upload attachment {filename} to {issue_key}")

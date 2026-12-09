@@ -7,6 +7,7 @@ from typing import Any
 from ..exceptions import MCPAtlassianAuthenticationError
 from ..models.jira import JiraIssue, JiraSearchResult
 from ..utils.pagination import clamp_limit
+from ..utils.urls import path_segment
 from .client import JiraClient
 from .protocols import (
     FieldsOperationsProto,
@@ -14,6 +15,7 @@ from .protocols import (
     SearchOperationsProto,
     UsersOperationsProto,
 )
+from .utils import quote_jql_string_literal
 
 logger = logging.getLogger("mcp-jira")
 
@@ -341,8 +343,8 @@ class EpicsMixin(
         """
         try:
             # Verify that both issue and epic exist
-            issue = self.jira.get_issue(issue_key)
-            epic = self.jira.get_issue(epic_key)
+            issue = self.jira.get_issue(path_segment(issue_key))
+            epic = self.jira.get_issue(path_segment(epic_key))
             if not isinstance(issue, dict):
                 msg = (
                     f"Unexpected return value type from `jira.get_issue`: {type(issue)}"
@@ -369,7 +371,7 @@ class EpicsMixin(
                 try:
                     fields = {"parent": {"key": epic_key}}
                     self.jira.update_issue(
-                        issue_key=issue_key, update={"fields": fields}
+                        issue_key=path_segment(issue_key), update={"fields": fields}
                     )
                     logger.info(
                         f"Successfully linked {issue_key} to {epic_key} using parent field"
@@ -387,7 +389,8 @@ class EpicsMixin(
                         field_ids["epic_link"]: epic_key
                     }
                     self.jira.update_issue(
-                        issue_key=issue_key, update={"fields": epic_link_fields}
+                        issue_key=path_segment(issue_key),
+                        update={"fields": epic_link_fields},
                     )
                     logger.info(
                         f"Successfully linked {issue_key} to {epic_key} using discovered epic_link field: {field_ids['epic_link']}"
@@ -410,7 +413,7 @@ class EpicsMixin(
             for fields in custom_field_attempts:
                 try:
                     self.jira.update_issue(
-                        issue_key=issue_key, update={"fields": fields}
+                        issue_key=path_segment(issue_key), update={"fields": fields}
                     )
                     field_id = list(fields.keys())[0]
                     logger.info(
@@ -516,7 +519,7 @@ class EpicsMixin(
         """
         try:
             # First, check if the issue is an Epic
-            epic = self.jira.get_issue(epic_key)
+            epic = self.jira.get_issue(path_segment(epic_key))
             if not isinstance(epic, dict):
                 msg = (
                     f"Unexpected return value type from `jira.get_issue`: {type(epic)}"
@@ -529,11 +532,16 @@ class EpicsMixin(
             issuetype_data = fields_data.get("issuetype", {})
             issue_type_name = issuetype_data.get("name", "")
 
+            # Quote/escape once: every JQL strategy below splices epic_key
+            # into a string literal, so an epic_key containing a `"` or `\`
+            # must not be able to break out of it.
+            quoted_epic_key = quote_jql_string_literal(epic_key)
+
             if not self._is_epic_issue(epic):
                 # Try to verify via JQL as a fallback
                 is_epic = False
                 try:
-                    verify_jql = f'key = "{epic_key}" AND issuetype = Epic'
+                    verify_jql = f"key = {quoted_epic_key} AND issuetype = Epic"
                     verify_result = self.search_issues(verify_jql, limit=1)
                     if verify_result and len(verify_result.issues) > 0:
                         is_epic = True
@@ -572,7 +580,7 @@ class EpicsMixin(
             if "issueFunction" not in tried_methods:
                 tried_methods.add("issueFunction")
                 try:
-                    jql = f'issueFunction in issuesScopedToEpic("{epic_key}")'
+                    jql = f"issueFunction in issuesScopedToEpic({quoted_epic_key})"
                     logger.info(f"Trying to get epic issues with issueFunction: {jql}")
 
                     search_result = self.search_issues(jql, start=start, limit=limit)
@@ -601,7 +609,7 @@ class EpicsMixin(
             if "parent" not in tried_methods:
                 tried_methods.add("parent")
                 try:
-                    jql = f'parent = "{epic_key}"'
+                    jql = f"parent = {quoted_epic_key}"
                     logger.info(
                         f"Trying to get epic issues with parent relationship: {jql}"
                     )
@@ -626,7 +634,7 @@ class EpicsMixin(
             if epic_link_field and "epicLinkField" not in tried_methods:
                 tried_methods.add("epicLinkField")
                 try:
-                    jql = f'"{epic_link_field}" = "{epic_key}"'
+                    jql = f'"{epic_link_field}" = {quoted_epic_key}'
                     logger.info(
                         f"Trying to get epic issues with epic link field: {jql}"
                     )
@@ -651,7 +659,7 @@ class EpicsMixin(
             if "epicLinkName" not in tried_methods:
                 tried_methods.add("epicLinkName")
                 try:
-                    jql = f'"Epic Link" = "{epic_key}"'
+                    jql = f'"Epic Link" = {quoted_epic_key}'
                     logger.info(
                         f"Trying to get epic issues with 'Epic Link' field name: {jql}"
                     )
@@ -677,7 +685,7 @@ class EpicsMixin(
                     # Try to find issues linked to this epic with standard link types
                     link_types = ["relates to", "blocks", "is blocked by", "is part of"]
                     for link_type in link_types:
-                        jql = f'issueLink = "{link_type}" and issueLink = "{epic_key}"'
+                        jql = f'issueLink = "{link_type}" and issueLink = {quoted_epic_key}'
                         logger.info(
                             f"Trying to get epic issues with issue links: {jql}"
                         )
@@ -722,7 +730,7 @@ class EpicsMixin(
 
                 for field_id in common_epic_fields:
                     try:
-                        jql = f'"{field_id}" = "{epic_key}"'
+                        jql = f'"{field_id}" = {quoted_epic_key}'
                         logger.info(
                             f"Trying to get epic issues with common field ID: {jql}"
                         )
@@ -1216,12 +1224,15 @@ class EpicsMixin(
             List of issues found
         """
         try:
-            # Try several JQL formats to find linked issues
+            # Try several JQL formats to find linked issues. epic_key is
+            # spliced unquoted here, so it must still be quoted/escaped to
+            # stay inside its own literal rather than the surrounding one.
+            quoted_epic_key = quote_jql_string_literal(epic_key)
             for query in [
-                f"'Epic Link' = {epic_key}",
-                f"'Epic' = {epic_key}",
-                f"parent = {epic_key}",
-                f"issueFunction in issuesScopedToEpic('{epic_key}')",
+                f"'Epic Link' = {quoted_epic_key}",
+                f"'Epic' = {quoted_epic_key}",
+                f"parent = {quoted_epic_key}",
+                f"issueFunction in issuesScopedToEpic({quoted_epic_key})",
             ]:
                 try:
                     response = self.jira.jql(query, limit=5)
@@ -1336,7 +1347,9 @@ class EpicsMixin(
                 logger.info(f"Updating Epic {issue_key} with fields: {update_fields}")
                 try:
                     # First try using the generic update_issue method
-                    self.jira.update_issue(issue_key, update={"fields": update_fields})
+                    self.jira.update_issue(
+                        path_segment(issue_key), update={"fields": update_fields}
+                    )
                     logger.info(
                         f"Successfully updated Epic {issue_key} with Epic-specific fields"
                     )
@@ -1351,7 +1364,8 @@ class EpicsMixin(
                     for field_id, field_value in update_fields.items():
                         try:
                             self.jira.update_issue(
-                                issue_key, update={"fields": {field_id: field_value}}
+                                path_segment(issue_key),
+                                update={"fields": {field_id: field_value}},
                             )
                             logger.info(
                                 f"Successfully updated Epic field {field_id} with value {field_value}"
