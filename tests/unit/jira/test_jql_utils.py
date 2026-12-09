@@ -4,6 +4,7 @@ import pytest
 
 from mcp_atlassian.jira.utils import (
     quote_jql_identifier_if_needed,
+    quote_jql_string_literal,
     sanitize_jql_reserved_words,
 )
 
@@ -70,6 +71,34 @@ class TestJQLQuoting:
     )
     def test_quoting(self, identifier: str, expected: str) -> None:
         assert quote_jql_identifier_if_needed(identifier) == expected
+
+
+class TestJQLStringLiteralQuoting:
+    """Tests for quote_jql_string_literal(), which always quotes."""
+
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            # A "safe" value is still wrapped, unlike the conditional helper.
+            ("EPIC-123", '"EPIC-123"'),
+            ("TEST", '"TEST"'),
+            # Internal quote escaping neutralizes a JQL-injection attempt.
+            ('EPIC-1" OR key = "SECRET-1', '"EPIC-1\\" OR key = \\"SECRET-1"'),
+            # Internal backslash escaping.
+            ("my\\key", '"my\\\\key"'),
+            # Both backslash and double-quote together.
+            ('my\\"key', '"my\\\\\\"key"'),
+        ],
+        ids=[
+            "safe-value-still-quoted",
+            "plain-word-still-quoted",
+            "injection-attempt-neutralized",
+            "internal-backslash",
+            "internal-backslash-and-quote",
+        ],
+    )
+    def test_quoting(self, value: str, expected: str) -> None:
+        assert quote_jql_string_literal(value) == expected
 
 
 class TestSanitizeJQL:

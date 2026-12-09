@@ -15,6 +15,7 @@ from .protocols import (
     SearchOperationsProto,
     UsersOperationsProto,
 )
+from .utils import quote_jql_string_literal
 
 logger = logging.getLogger("mcp-jira")
 
@@ -531,11 +532,16 @@ class EpicsMixin(
             issuetype_data = fields_data.get("issuetype", {})
             issue_type_name = issuetype_data.get("name", "")
 
+            # Quote/escape once: every JQL strategy below splices epic_key
+            # into a string literal, so an epic_key containing a `"` or `\`
+            # must not be able to break out of it.
+            quoted_epic_key = quote_jql_string_literal(epic_key)
+
             if not self._is_epic_issue(epic):
                 # Try to verify via JQL as a fallback
                 is_epic = False
                 try:
-                    verify_jql = f'key = "{epic_key}" AND issuetype = Epic'
+                    verify_jql = f"key = {quoted_epic_key} AND issuetype = Epic"
                     verify_result = self.search_issues(verify_jql, limit=1)
                     if verify_result and len(verify_result.issues) > 0:
                         is_epic = True
@@ -574,7 +580,7 @@ class EpicsMixin(
             if "issueFunction" not in tried_methods:
                 tried_methods.add("issueFunction")
                 try:
-                    jql = f'issueFunction in issuesScopedToEpic("{epic_key}")'
+                    jql = f"issueFunction in issuesScopedToEpic({quoted_epic_key})"
                     logger.info(f"Trying to get epic issues with issueFunction: {jql}")
 
                     search_result = self.search_issues(jql, start=start, limit=limit)
@@ -603,7 +609,7 @@ class EpicsMixin(
             if "parent" not in tried_methods:
                 tried_methods.add("parent")
                 try:
-                    jql = f'parent = "{epic_key}"'
+                    jql = f"parent = {quoted_epic_key}"
                     logger.info(
                         f"Trying to get epic issues with parent relationship: {jql}"
                     )
@@ -628,7 +634,7 @@ class EpicsMixin(
             if epic_link_field and "epicLinkField" not in tried_methods:
                 tried_methods.add("epicLinkField")
                 try:
-                    jql = f'"{epic_link_field}" = "{epic_key}"'
+                    jql = f'"{epic_link_field}" = {quoted_epic_key}'
                     logger.info(
                         f"Trying to get epic issues with epic link field: {jql}"
                     )
@@ -653,7 +659,7 @@ class EpicsMixin(
             if "epicLinkName" not in tried_methods:
                 tried_methods.add("epicLinkName")
                 try:
-                    jql = f'"Epic Link" = "{epic_key}"'
+                    jql = f'"Epic Link" = {quoted_epic_key}'
                     logger.info(
                         f"Trying to get epic issues with 'Epic Link' field name: {jql}"
                     )
@@ -679,7 +685,7 @@ class EpicsMixin(
                     # Try to find issues linked to this epic with standard link types
                     link_types = ["relates to", "blocks", "is blocked by", "is part of"]
                     for link_type in link_types:
-                        jql = f'issueLink = "{link_type}" and issueLink = "{epic_key}"'
+                        jql = f'issueLink = "{link_type}" and issueLink = {quoted_epic_key}'
                         logger.info(
                             f"Trying to get epic issues with issue links: {jql}"
                         )
@@ -724,7 +730,7 @@ class EpicsMixin(
 
                 for field_id in common_epic_fields:
                     try:
-                        jql = f'"{field_id}" = "{epic_key}"'
+                        jql = f'"{field_id}" = {quoted_epic_key}'
                         logger.info(
                             f"Trying to get epic issues with common field ID: {jql}"
                         )
@@ -1218,12 +1224,15 @@ class EpicsMixin(
             List of issues found
         """
         try:
-            # Try several JQL formats to find linked issues
+            # Try several JQL formats to find linked issues. epic_key is
+            # spliced unquoted here, so it must still be quoted/escaped to
+            # stay inside its own literal rather than the surrounding one.
+            quoted_epic_key = quote_jql_string_literal(epic_key)
             for query in [
-                f"'Epic Link' = {epic_key}",
-                f"'Epic' = {epic_key}",
-                f"parent = {epic_key}",
-                f"issueFunction in issuesScopedToEpic('{epic_key}')",
+                f"'Epic Link' = {quoted_epic_key}",
+                f"'Epic' = {quoted_epic_key}",
+                f"parent = {quoted_epic_key}",
+                f"issueFunction in issuesScopedToEpic({quoted_epic_key})",
             ]:
                 try:
                     response = self.jira.jql(query, limit=5)
