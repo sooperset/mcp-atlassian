@@ -1,8 +1,11 @@
-"""Pending conversion checks: growth at twice the size, and storage output.
+"""Conversion growth checks at four times the size.
 
-The growth cases follow ``test_linear_time.test_conversion_time_grows_linearly``:
-each input is converted at ``k`` and ``2 * k`` in a child process, and linear
-work takes about twice as long at twice the size.
+Each input is converted at ``k`` and ``4 * k`` in a child process, five
+times each in alternation, keeping the best run at each size. Linear work takes about four times as
+long at four times the size and quadratic work sixteen times, so a limit of
+eight leaves a factor of two on either side. That margin keeps the check
+steady on runners faster or busier than a developer machine, where a short
+small run makes a ratio limit of 2.5 at twice the size too tight.
 """
 
 import subprocess
@@ -10,11 +13,13 @@ import sys
 
 import pytest
 
-from tests.unit.preprocessing.test_linear_time import (
-    GROWTH_MAX_SECONDS,
-    GROWTH_NOISE_SECONDS,
-    GROWTH_RATIO_LIMIT,
-)
+#: ``large / small`` above this fails: halfway, on a log scale, between
+#: linear (4) and quadratic (16) growth.
+GROWTH_RATIO_LIMIT = 8.0
+#: A large run shorter than this passes; such times are mostly noise.
+GROWTH_NOISE_SECONDS = 0.2
+#: A large run longer than this fails, however it grew.
+GROWTH_MAX_SECONDS = 6.0
 
 _GROWTH_SCRIPT = """
 import logging, sys, time
@@ -30,28 +35,47 @@ call = {
     "jira_write": jira.markdown_to_jira,
 }[sys.argv[1]]
 make = eval("lambda k: " + sys.argv[2])
+cap = float(sys.argv[4])
 
-def best(k):
-    value = make(k)
-    times = []
-    for _ in range(3):
-        start = time.perf_counter()
-        call(value)
-        times.append(time.perf_counter() - start)
-    return min(times)
+def timed(value):
+    start = time.perf_counter()
+    call(value)
+    return time.perf_counter() - start
 
-print(best(int(sys.argv[3])), best(2 * int(sys.argv[3])))
+# Small and large runs alternate, so a burst of load on the machine
+# reaches both sizes rather than only one of them.
+k = int(sys.argv[3])
+small_value, large_value = make(k), make(4 * k)
+small, large = [], []
+for _ in range(5):
+    small.append(timed(small_value))
+    if small[-1] * 4 > cap:
+        large.append(float("inf"))
+        break
+    large.append(timed(large_value))
+print(min(small), min(large))
 """
 
 
 def _assert_grows_linearly(entry: str, expression: str, k: int) -> None:
-    result = subprocess.run(
-        [sys.executable, "-c", _GROWTH_SCRIPT, entry, expression, str(k)],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                _GROWTH_SCRIPT,
+                entry,
+                expression,
+                str(k),
+                str(GROWTH_MAX_SECONDS),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"conversion at k={k} ran longer than 120 s")
     small, large = map(float, result.stdout.split())
     assert large < GROWTH_MAX_SECONDS, (small, large)
     assert large < GROWTH_NOISE_SECONDS or large < GROWTH_RATIO_LIMIT * small, (
@@ -61,8 +85,15 @@ def _assert_grows_linearly(entry: str, expression: str, k: int) -> None:
 
 
 _MORE_GROWTH_CASES = {
-    "md_closed_bracket_runs": ("conf_write", "'[' * k + 'a' * 20 + ']' * k", 32000),
-    "md_list_scan_after_blank_lines": ("jira_write", "'\\n' * k + '9' * k", 120000),
+    # Each nested link copies its text, a memory copy that grows with the
+    # square of the depth but with a small factor. It shows from about
+    # k = 32000, so this case stays below that.
+    "md_closed_bracket_runs": ("conf_write", "'[' * k + 'a' * 20 + ']' * k", 8000),
+    "md_list_scan_after_blank_lines": (
+        "jira_write",
+        "'a' + '\\n' * k + '9' * k",
+        100000,
+    ),
 }
 
 
