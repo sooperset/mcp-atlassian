@@ -1329,3 +1329,232 @@ def test_cursor_read_marks_only_real_truncation(
     assert len(results) == min(count, 200)
     assert is_truncated(results) is truncated
     assert more_certainly_exist(results) is certain
+
+
+def _response(status_code: int = 200, json_data: dict | None = None) -> Mock:
+    """Build a mock HTTP response whose raise_for_status mirrors requests."""
+    response = Mock()
+    response.status_code = status_code
+    response.json.return_value = json_data or {}
+    response.text = ""
+    if status_code >= 400:
+        response.raise_for_status.side_effect = HTTPError(
+            f"{status_code} error", response=response
+        )
+    return response
+
+
+class TestConfluenceV2AdapterPageProperties:
+    """Tests for v2 page content property handling (page width, emoji)."""
+
+    BASE = "https://example.atlassian.net/wiki/api/v2/pages/123/properties"
+
+    @pytest.fixture
+    def mock_session(self):
+        return MagicMock(spec=requests.Session)
+
+    @pytest.fixture
+    def v2_adapter(self, mock_session):
+        return ConfluenceV2Adapter(
+            session=mock_session, base_url="https://example.atlassian.net/wiki"
+        )
+
+    @staticmethod
+    def _prop(key: str, value: object, version: int, prop_id: str = "900") -> dict:
+        return {
+            "id": prop_id,
+            "key": key,
+            "value": value,
+            "version": {"number": version},
+        }
+
+    def test_get_property_looks_up_by_key_query(self, v2_adapter, mock_session):
+        """The single-property path takes a numeric ID, so lookup filters by key."""
+        prop = self._prop("content-appearance-published", "full-width", 1)
+        mock_session.get.return_value = _response(200, {"results": [prop]})
+
+        assert v2_adapter._get_property("123", "content-appearance-published") == prop
+        mock_session.get.assert_called_once_with(
+            self.BASE, params={"key": "content-appearance-published"}
+        )
+
+    def test_set_page_width_creates_missing_properties(self, v2_adapter, mock_session):
+        """Missing width properties are created with POST and a plain string value."""
+        mock_session.get.return_value = _response(200, {"results": []})
+        mock_session.post.return_value = _response(200)
+
+        assert v2_adapter.set_page_width("123", "full-width") is True
+
+        assert mock_session.post.call_args_list == [
+            call(
+                self.BASE,
+                json={"key": "content-appearance-published", "value": "full-width"},
+            ),
+            call(
+                self.BASE,
+                json={"key": "content-appearance-draft", "value": "full-width"},
+            ),
+        ]
+        mock_session.put.assert_not_called()
+
+    def test_set_page_width_updates_existing_property_by_id(
+        self, v2_adapter, mock_session
+    ):
+        """Existing properties are updated via PUT on their ID with version + 1."""
+        published = self._prop("content-appearance-published", "default", 3, "11")
+        draft = self._prop("content-appearance-draft", "default", 5, "12")
+        mock_session.get.side_effect = [
+            _response(200, {"results": [published]}),
+            _response(200, {"results": [draft]}),
+        ]
+        mock_session.put.return_value = _response(200)
+
+        assert v2_adapter.set_page_width("123", "full-width") is True
+
+        assert mock_session.put.call_args_list == [
+            call(
+                f"{self.BASE}/11",
+                json={
+                    "key": "content-appearance-published",
+                    "value": "full-width",
+                    "version": {"number": 4},
+                },
+            ),
+            call(
+                f"{self.BASE}/12",
+                json={
+                    "key": "content-appearance-draft",
+                    "value": "full-width",
+                    "version": {"number": 6},
+                },
+            ),
+        ]
+        mock_session.post.assert_not_called()
+
+    def test_set_page_property_conflict_retries_as_update(
+        self, v2_adapter, mock_session
+    ):
+        """A 409 on create re-reads the property and updates it instead."""
+        existing = self._prop("content-appearance-published", "default", 1, "77")
+        mock_session.get.side_effect = [
+            _response(200, {"results": []}),
+            _response(200, {"results": [existing]}),
+        ]
+        mock_session.post.return_value = _response(409)
+        mock_session.put.return_value = _response(200)
+
+        result = v2_adapter._set_page_property(
+            "123", "content-appearance-published", "full-width"
+        )
+
+        assert result is True
+        mock_session.put.assert_called_once_with(
+            f"{self.BASE}/77",
+            json={
+                "key": "content-appearance-published",
+                "value": "full-width",
+                "version": {"number": 2},
+            },
+        )
+
+    def test_set_page_property_conflict_without_property_fails(
+        self, v2_adapter, mock_session
+    ):
+        """A 409 that cannot be resolved by re-reading is reported as failure."""
+        mock_session.get.return_value = _response(200, {"results": []})
+        mock_session.post.return_value = _response(409)
+
+        result = v2_adapter._set_page_property(
+            "123", "content-appearance-published", "full-width"
+        )
+
+        assert result is False
+        mock_session.put.assert_not_called()
+
+    def test_set_page_property_lookup_error_does_not_create(
+        self, v2_adapter, mock_session
+    ):
+        """A failed lookup must not be mistaken for a missing property."""
+        mock_session.get.return_value = _response(500)
+
+        result = v2_adapter._set_page_property(
+            "123", "content-appearance-published", "full-width"
+        )
+
+        assert result is False
+        mock_session.post.assert_not_called()
+        mock_session.put.assert_not_called()
+
+    def test_set_page_width_remove_deletes_by_id(self, v2_adapter, mock_session):
+        """Removing the width deletes existing properties by ID, skips absent ones."""
+        published = self._prop("content-appearance-published", "full-width", 2, "31")
+        mock_session.get.side_effect = [
+            _response(200, {"results": [published]}),
+            _response(200, {"results": []}),
+        ]
+        mock_session.delete.return_value = _response(204)
+
+        assert v2_adapter.set_page_width("123", None) is True
+
+        mock_session.delete.assert_called_once_with(f"{self.BASE}/31")
+
+    def test_set_page_width_remove_reports_denied_delete(
+        self, v2_adapter, mock_session
+    ):
+        """A delete that is refused is reported as failure."""
+        published = self._prop("content-appearance-published", "full-width", 2, "31")
+        mock_session.get.return_value = _response(200, {"results": [published]})
+        mock_session.delete.return_value = _response(403)
+
+        assert v2_adapter.set_page_width("123", None) is False
+
+    @pytest.mark.parametrize(
+        ("published", "draft", "expected"),
+        [
+            ("full-width", None, "full-width"),
+            ({"value": "max"}, None, "max"),
+            (None, "default", "default"),
+            (None, None, None),
+        ],
+    )
+    def test_get_page_width(self, v2_adapter, mock_session, published, draft, expected):
+        """Width is read from the published property, falling back to draft."""
+
+        def fake_get(url, params):
+            value = {
+                "content-appearance-published": published,
+                "content-appearance-draft": draft,
+            }[params["key"]]
+            if value is None:
+                return _response(200, {"results": []})
+            return _response(200, {"results": [self._prop(params["key"], value, 1)]})
+
+        mock_session.get.side_effect = fake_get
+
+        assert v2_adapter.get_page_width("123") == expected
+
+    def test_get_page_width_error_returns_none(self, v2_adapter, mock_session):
+        """Lookup errors are swallowed and reported as no width."""
+        mock_session.get.return_value = _response(500)
+
+        assert v2_adapter.get_page_width("123") is None
+
+    def test_set_page_emoji_updates_existing_property_by_id(
+        self, v2_adapter, mock_session
+    ):
+        """Emoji properties share the same lookup/update path."""
+        existing = self._prop("emoji-title-published", "1f600", 4, "41")
+        mock_session.get.side_effect = [
+            _response(200, {"results": [existing]}),
+            _response(200, {"results": []}),
+        ]
+        mock_session.put.return_value = _response(200)
+        mock_session.post.return_value = _response(200)
+
+        assert v2_adapter.set_page_emoji("123", "🚀") is True
+
+        put_url = mock_session.put.call_args.args[0]
+        put_body = mock_session.put.call_args.kwargs["json"]
+        assert put_url == f"{self.BASE}/41"
+        assert put_body["version"] == {"number": 5}
+        mock_session.post.assert_called_once()
