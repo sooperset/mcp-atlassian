@@ -481,7 +481,7 @@ class ScopeMixin(JiraClient):
         if not isinstance(issue_key, str) or not issue_key.strip():
             raise _denied("issue", issue_key)
         try:
-            issue = self.jira.issue(issue_key.strip(), fields="project")
+            issue = self.jira.issue(path_segment(issue_key), fields="project")
             project = ((issue or {}).get("fields") or {}).get("project") or {}
             project_key = project.get("key")
         except Exception as e:  # noqa: BLE001 - any failure denies
@@ -512,6 +512,9 @@ class ScopeMixin(JiraClient):
         outside the allowlist, so every named issue must be allowed. Clearing
         a parent or epic link (``None``) is allowed.
 
+        ``fields.project`` and a ``project`` operation name the project the
+        issue belongs to, so that project must be allowed as well.
+
         Args:
             fields: The ``fields`` payload sent to Jira.
             update: The ``update`` payload sent to Jira, if any.
@@ -524,6 +527,8 @@ class ScopeMixin(JiraClient):
         if any(k.startswith("customfield_") for k in (*fields, *update)):
             epic_link = self._epic_link_field_id()
 
+        if "project" in fields:
+            self._ensure_project_value_allowed(fields["project"])
         refs: list[object] = []
         for name in ("parent", epic_link):
             if name and name in fields:
@@ -537,7 +542,9 @@ class ScopeMixin(JiraClient):
                     if verb not in op:
                         continue
                     value = op[verb]
-                    if name in ("parent", epic_link):
+                    if name == "project":
+                        self._ensure_project_value_allowed(value)
+                    elif name in ("parent", epic_link):
                         refs.append(_issue_reference(value))
                     elif name == "issuelinks" and isinstance(value, dict):
                         refs.extend(
@@ -548,6 +555,21 @@ class ScopeMixin(JiraClient):
         for ref in refs:
             if ref is not None:
                 self.ensure_issue_allowed(ref)
+
+    def _ensure_project_value_allowed(self, value: object) -> None:
+        """Check a ``project`` field value given as a key, ID or dict.
+
+        A dict is checked by its ``key`` and by its numeric ``id``, each
+        that is present; anything that names no project is denied.
+        """
+        if isinstance(value, dict):
+            key, project_id = value.get("key"), value.get("id")
+            if project_id is not None:
+                self.ensure_project_id_allowed(project_id)
+                if key is None:
+                    return
+            value = key
+        self.ensure_project_allowed(value)
 
     def ensure_issues_allowed(self, issue_keys: object) -> None:
         """Check every issue in a list or comma-separated string."""
