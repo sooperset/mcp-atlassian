@@ -8,6 +8,7 @@ from ..models import JiraWorklog
 from ..models.jira.adf import adf_to_text
 from ..utils import parse_date
 from ..utils.truncation import mark_truncated
+from ..utils.urls import path_segment
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -105,7 +106,9 @@ class WorklogMixin(JiraClient):
             if original_estimate:
                 try:
                     fields = {"timetracking": {"originalEstimate": original_estimate}}
-                    self.jira.edit_issue(issue_id_or_key=issue_key, fields=fields)
+                    self.jira.edit_issue(
+                        issue_id_or_key=path_segment(issue_key), fields=fields
+                    )
                     original_estimate_updated = True
                     logger.info(f"Updated original estimate for issue {issue_key}")
                 except Exception as e:  # noqa: BLE001 - Intentional fallback with logging
@@ -133,13 +136,13 @@ class WorklogMixin(JiraClient):
             # Step 4: Add the worklog with remaining estimate adjustment
             if isinstance(worklog_data.get("comment"), dict) and self.config.is_cloud:
                 result = self._post_api3(
-                    f"issue/{issue_key}/worklog",
+                    f"issue/{path_segment(issue_key)}/worklog",
                     data=worklog_data,
                     params=params or None,
                 )
             else:
                 base_url = self.jira.resource_url("issue")
-                url = f"{base_url}/{issue_key}/worklog"
+                url = f"{base_url}/{path_segment(issue_key)}/worklog"
                 result = self.jira.post(url, data=worklog_data, params=params)
             if not isinstance(result, dict):
                 msg = f"Unexpected return value type from `jira.post`: {type(result)}"
@@ -223,7 +226,7 @@ class WorklogMixin(JiraClient):
             # pagination parameters, so Jira returns at most 20 entries by default.
             # We paginate explicitly to retrieve all worklogs regardless of count.
             base_url = self.jira.resource_url("issue")
-            url = f"{base_url}/{issue_key}/worklog"
+            url = f"{base_url}/{path_segment(issue_key)}/worklog"
             page_size = 100
             start_at = 0
             worklogs = []
