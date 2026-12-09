@@ -13,6 +13,7 @@ from ..models.jira.metrics import (
     StatusTimeSummary,
 )
 from ..utils import parse_date
+from ..utils.urls import path_segment
 from .client import JiraClient
 from .protocols import IssueOperationsProto
 
@@ -69,7 +70,7 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
                 expand = "changelog"
 
             issue = self.jira.get_issue(
-                issue_key,
+                path_segment(issue_key),
                 expand=expand,
                 fields=",".join(fields_needed),
             )
