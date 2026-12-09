@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -546,6 +547,96 @@ def _linear_block_retests(converter: Any) -> None:
         setext.run = functools.partial(_setext_run, setext)
 
 
+class _DequeBlocks:
+    """A ``BlockParser.parseBlocks`` blocks list whose head ops are O(1).
+
+    Every block processor in Python-Markdown, pymdown-extensions and md2conf
+    that consumes the top-level ``blocks`` list reads, writes, pops or
+    inserts at index 0 only (the "next" block) -- confirmed by grepping all
+    three packages for every ``blocks[...]``, ``blocks.pop`` and
+    ``blocks.insert`` call. A plain list makes each ``pop(0)``/``insert(0,
+    ...)`` pair O(n) in the remaining block count, so parsing a document is
+    O(n^2) in its number of top-level blocks. Paragraphs and ATX headings
+    are each their own block with no further splitting, so a document of
+    many of either hits this ceiling at realistic sizes (see issue #1913).
+    Backing the list with a ``deque`` keeps every operation actually used
+    (including the single ``blocks[0] = ...`` write in pymdownx's
+    ``superfences``) working, with the head ones now O(1).
+    """
+
+    def __init__(self, blocks: list[str]) -> None:
+        self._deque: deque[str] = deque(blocks)
+
+    def __len__(self) -> int:
+        return len(self._deque)
+
+    def __bool__(self) -> bool:
+        return bool(self._deque)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._deque)
+
+    def __getitem__(self, index: int) -> str:
+        return self._deque[index]
+
+    def __setitem__(self, index: int, value: str) -> None:
+        self._deque[index] = value
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({list(self._deque)!r})"
+
+    def pop(self, index: int = -1) -> str:
+        if index in (0, -len(self._deque)):
+            return self._deque.popleft()
+        if index in (-1, len(self._deque) - 1):
+            return self._deque.pop()
+        value = self._deque[index]
+        del self._deque[index]
+        return value
+
+    def insert(self, index: int, value: str) -> None:
+        length = len(self._deque)
+        # list.insert resolves a negative index relative to length (and
+        # clamps either direction) before choosing where to insert; doing
+        # that first keeps insert(-1, ...) and friends correct even though
+        # no call site in the packages above ever uses anything but 0.
+        if index < 0:
+            index = max(0, length + index)
+        else:
+            index = min(index, length)
+        if index == 0:
+            self._deque.appendleft(value)
+        elif index == length:
+            self._deque.append(value)
+        else:
+            self._deque.insert(index, value)
+
+
+def _parse_blocks(
+    original: Callable[[Any, list[str]], None], parent: Any, blocks: list[str]
+) -> None:
+    """``BlockParser.parseBlocks`` given an O(1)-head blocks list.
+
+    Only the outermost call needs converting: every recursive
+    ``parseBlocks``/``parseChunk`` call in the packages above passes a
+    freshly built, small list (usually one block), so wrapping only a
+    plain ``list`` -- never re-wrapping an already-converted one -- keeps
+    those cheap while fixing the one call that can be large: the top-level
+    document split on blank lines.
+    """
+    if type(blocks) is list:
+        blocks = _DequeBlocks(blocks)  # type: ignore[assignment]
+    original(parent, blocks)
+
+
+def _linear_parse_blocks(converter: Any) -> None:
+    """Give ``BlockParser.parseBlocks`` an O(1)-head blocks list."""
+    parser = getattr(converter, "parser", None)
+    stock = getattr(type(parser), "parseBlocks", None)
+    if parser is not None and _has_parameters(stock, ["self", "parent", "blocks"]):
+        parser.parseBlocks = functools.partial(_parse_blocks, parser.parseBlocks)
+
+
 #: Nesting allowed in a list or quote block: leading whitespace (64 levels
 #: of four-space nesting) and list or quote markers on one line. Python-
 #: Markdown re-reads a block at every nesting level and recurses once per
@@ -925,6 +1016,7 @@ def markdown_to_html(content: str) -> str:
     _bound_delimiter_search(module._CONVERTER, work)
     _end_footnote_scans(module._CONVERTER)
     _linear_block_retests(module._CONVERTER)
+    _linear_parse_blocks(module._CONVERTER)
     _limit_nesting(module._CONVERTER)
     _linear_start_tags(module._CONVERTER)
     _linear_fence_reassembly(module._CONVERTER)
