@@ -124,6 +124,7 @@ oauthProxy:
   requireConsent: true
   allowedClientRedirectUris: "https://chatgpt.com/connector_platform_oauth_redirect,http://localhost:*"
   allowedGrantTypes: "authorization_code,refresh_token"
+  enableCimd: true
 ```
 
 This sets:
@@ -132,6 +133,13 @@ This sets:
 - `ATLASSIAN_OAUTH_REQUIRE_CONSENT`
 - `ATLASSIAN_OAUTH_ALLOWED_CLIENT_REDIRECT_URIS`
 - `ATLASSIAN_OAUTH_ALLOWED_GRANT_TYPES`
+- `ATLASSIAN_OAUTH_ENABLE_CIMD`
+
+Set `oauthProxy.enableCimd: false` for air-gapped or restricted-egress
+deployments: the server can't fetch a client's CIMD (Client ID Metadata
+Document) URL there, and FastMCP also blocks fetching one hosted on a
+private address, so advertising CIMD support only breaks MCP clients that
+try it before falling back to DCR. DCR itself is unaffected.
 
 ### Custom OAuth Client Storage (factory mode)
 

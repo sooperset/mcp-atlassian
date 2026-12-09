@@ -117,13 +117,17 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
                     histories = changelog_data.get("histories", [])
                     changelogs = [JiraChangelog.from_api_response(h) for h in histories]
 
+                    # The summary is built from the transitions, so parse them
+                    # even when the history itself is not requested
+                    transitions = self._parse_changelog_to_status_changes(
+                        issue_key, changelogs, created
+                    )
+
                     if include_status_changes:
-                        status_changes = self._parse_changelog_to_status_changes(
-                            issue_key, changelogs, created
-                        )
+                        status_changes = transitions
 
                     if include_status_summary:
-                        status_summary = self._aggregate_status_times(status_changes)
+                        status_summary = self._aggregate_status_times(transitions)
 
             return IssueDatesResponse(
                 issue_key=issue_key,

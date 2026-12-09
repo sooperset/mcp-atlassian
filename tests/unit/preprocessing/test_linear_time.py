@@ -608,65 +608,69 @@ def test_magic_link_pattern_matches_like_stock() -> None:
             ), text
 
 
-# --- Growth at twice the size, in a child process -------------------------
+# --- Growth at four times the size, in a child process ------------------
 
 #: Inputs whose time grew with the square of their size (or that raised
 #: RecursionError) on 62e2953. Each entry is (entry point, input built from
-#: ``k``, ``k``); ``k`` and ``2 * k`` make complete documents of about 64
+#: ``k``, ``k``); ``k`` and ``4 * k`` make complete documents of about 32
 #: and 128 KiB, or nesting depths, that took seconds or minutes before.
+#: Links, inline HTML, code spans, emphases and paragraphs grew only a
+#: little faster than linear before, so they use a larger ``k`` where that
+#: growth is clear; their larger inputs pass the converter's work limits
+#: and fall back quickly now.
 _GROWTH_CASES = {
-    "md_open_brackets": ("conf_write", "'[' * k", 32768),
+    "md_open_brackets": ("conf_write", "'[' * k", 16384),
     # Unlike md_open_brackets (never closes, so _PairScanner's unmatched-tail
     # path runs), this closes every bracket, which used to re-scan the whole
     # span from each opener instead of reusing the one pass's cached pairs.
     "md_balanced_nested_brackets": (
         "conf_write",
         "'[' * k + 'a' * 20 + ']' * k",
-        20000,
+        10000,
     ),
     # Disjoint groups leave fresh pairs beyond the trusted suffix boundary.
     "md_disjoint_nested_brackets": (
         "conf_write",
         "'![' * k + 'a' * 20 + ']' * k + ' ' + '[' * k + ']' * k",
-        12000,
+        6000,
     ),
-    "md_open_bracket_before_link": ("conf_write", "'[ [a](b) ' * k", 7000),
-    "md_links": ("conf_write", "'[a](b) ' * k", 4500),
-    "md_open_link_targets": ("conf_write", "'[a](' * k", 8192),
-    "md_tilde_after_punctuation": ("conf_write", "'.~a ' * k", 8192),
-    "md_open_footnote_refs": ("conf_write", "'[^a ' * k", 8192),
-    "md_heading_lines": ("conf_write", "'# a\\n' * k", 16384),
-    "md_rule_lines": ("conf_write", "'---\\n' * k", 16384),
-    "md_fenced_blocks": ("conf_write", "'```\\nx\\n```\\n' * k", 5461),
-    "md_open_tags": ("conf_write", "'<a b' * k", 16384),
-    "md_inline_html": ("conf_write", "'<b>' * k", 21845),
-    "md_code_spans": ("conf_write", "'`c` ' * k", 16384),
-    "md_emphases": ("conf_write", "'*e* ' * k", 16384),
-    "md_quoted_headings": ("conf_write", "'> a\\n# b\\n' * k", 8192),
-    "md_headings_after_pipes": ("conf_write", "'|a\\n# h\\n' * k", 9362),
-    "md_admonitions": ("conf_write", "'!!! note\\n# h\\n' * k", 4681),
+    "md_open_bracket_before_link": ("conf_write", "'[ [a](b) ' * k", 3500),
+    "md_links": ("conf_write", "'[a](b) ' * k", 36000),
+    "md_open_link_targets": ("conf_write", "'[a](' * k", 4096),
+    "md_tilde_after_punctuation": ("conf_write", "'.~a ' * k", 4096),
+    "md_open_footnote_refs": ("conf_write", "'[^a ' * k", 4096),
+    "md_heading_lines": ("conf_write", "'# a\\n' * k", 8192),
+    "md_rule_lines": ("conf_write", "'---\\n' * k", 8192),
+    "md_fenced_blocks": ("conf_write", "'```\\nx\\n```\\n' * k", 2730),
+    "md_open_tags": ("conf_write", "'<a b' * k", 8192),
+    "md_inline_html": ("conf_write", "'<b>' * k", 43688),
+    "md_code_spans": ("conf_write", "'`c` ' * k", 32768),
+    "md_emphases": ("conf_write", "'*e* ' * k", 32768),
+    "md_quoted_headings": ("conf_write", "'> a\\n# b\\n' * k", 4096),
+    "md_headings_after_pipes": ("conf_write", "'|a\\n# h\\n' * k", 4681),
+    "md_admonitions": ("conf_write", "'!!! note\\n# h\\n' * k", 2340),
     "md_deep_indentation": (
         "conf_write",
         "''.join('  ' * i + '- a\\n' for i in range(k))",
-        256,
+        128,
     ),
-    "md_paragraphs": ("conf_write", "'a\\n\\n' * k", 10900),
-    "jira_fence_runs": ("jira_read", "'```' * k", 21000),
-    "jira_unclosed_fences": ("jira_read", "'x```\\n' * k", 13000),
-    "adf_open_brackets": ("adf_write", "'[' * k", 65536),
-    "adf_open_display_mentions": ("adf_write", "'@[' * k", 32768),
-    "adf_open_link_targets": ("adf_write", "'[a](' * k", 16384),
-    "adf_open_statuses": ("adf_write", "'{status:title=' * k", 4600),
-    "adf_open_wiki_mentions": ("adf_write", "'[~accountid:' * k", 5400),
+    "md_paragraphs": ("conf_write", "'a\\n\\n' * k", 21800),
+    "jira_fence_runs": ("jira_read", "'```' * k", 10500),
+    "jira_unclosed_fences": ("jira_read", "'x```\\n' * k", 6500),
+    "adf_open_brackets": ("adf_write", "'[' * k", 32768),
+    "adf_open_display_mentions": ("adf_write", "'@[' * k", 16384),
+    "adf_open_link_targets": ("adf_write", "'[a](' * k", 8192),
+    "adf_open_statuses": ("adf_write", "'{status:title=' * k", 2300),
+    "adf_open_wiki_mentions": ("adf_write", "'[~accountid:' * k", 2700),
     "adf_nested_expands": (
         "adf_write",
         "'{expand:x}\\n' * k + 'a\\n' + '{expand}\\n' * k",
-        3000,
+        1500,
     ),
     "adf_nested_panels": (
         "adf_write",
         "':::info\\n' * k + 'a\\n' + ':::\\n' * k",
-        3000,
+        1500,
     ),
     "adf_read_nested_lists": (
         "adf_read",
@@ -674,7 +678,7 @@ _GROWTH_CASES = {
         "{'type': 'bulletList', 'content': [{'type': 'listItem', 'content': "
         "[{'type': 'paragraph', 'content': [{'type': 'text', 'text': 'b' * 32}]}, "
         "node]}]}, range(k), {'type': 'text', 'text': 'a'})]}",
-        2000,
+        1000,
     ),
 }
 
@@ -690,31 +694,80 @@ jira = JiraPreprocessor(base_url="https://jira.example.invalid")
 call = {
     "conf_write": confluence.markdown_to_confluence_storage,
     "jira_read": jira.clean_jira_text,
+    "jira_write": jira.markdown_to_jira,
     "adf_write": lambda text: markdown_to_adf(text, "https://jira.example.invalid"),
     "adf_read": adf_to_text,
 }[sys.argv[1]]
 make = eval("lambda k: " + sys.argv[2])
+cap = float(sys.argv[4])
 
-def best(k):
-    value = make(k)
-    times = []
-    for _ in range(3):
-        start = time.perf_counter()
-        call(value)
-        times.append(time.perf_counter() - start)
-    return min(times)
+def timed(value):
+    start = time.perf_counter()
+    call(value)
+    return time.perf_counter() - start
 
-print(best(int(sys.argv[3])), best(2 * int(sys.argv[3])))
+# Small and large runs alternate, so a burst of load on the machine
+# reaches both sizes rather than only one of them.
+k = int(sys.argv[3])
+small_value, large_value = make(k), make(4 * k)
+small, large = [], []
+for _ in range(5):
+    small.append(timed(small_value))
+    if small[-1] * 4 > cap:
+        large.append(float("inf"))
+        break
+    large.append(timed(large_value))
+print(min(small), min(large))
 """
 
-#: Linear work takes about twice as long at twice the size, quadratic work
-#: four times as long. Times this short are mostly noise. The ratio is the
-#: growth check; the time limit only catches a blow-up past it. The slowest
-#: linear case (headings after pipes) takes about 2 s for its larger input
-#: on a CI runner.
-GROWTH_RATIO_LIMIT = 2.5
-GROWTH_NOISE_SECONDS = 0.1
-GROWTH_MAX_SECONDS = 3.0
+#: Each input is converted at ``k`` and ``4 * k``, five times each in
+#: alternation, keeping the best run at each size. Linear work takes about
+#: four times as long at four times the size and quadratic work sixteen
+#: times, so ``large / small`` above this fails: halfway between them on a
+#: log scale, with a factor of two on either side. A limit of 2.5 at twice
+#: the size left too little room on runners where the small run is short.
+GROWTH_RATIO_LIMIT = 8.0
+#: A large run shorter than this passes; such times are mostly noise.
+GROWTH_NOISE_SECONDS = 0.2
+#: A large run longer than this fails, however it grew. The slowest linear
+#: case (headings after pipes) takes about 2 s for its larger input on a CI
+#: runner.
+GROWTH_MAX_SECONDS = 6.0
+
+
+def assert_grows_linearly(entry: str, expression: str, k: int) -> None:
+    """Fail when converting ``expression`` at ``4 * k`` grows past linear.
+
+    Runs in a child process: no signal interrupts a long regex call, the
+    Confluence converter's fallback would run a slow conversion again, and
+    a coverage tracer would slow the pure-Python scans unevenly.
+    """
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                _GROWTH_SCRIPT,
+                entry,
+                expression,
+                str(k),
+                str(GROWTH_MAX_SECONDS),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"conversion at k={k} ran longer than 120 s")
+    small, large = map(float, result.stdout.split())
+    assert large < GROWTH_MAX_SECONDS, (small, large)
+    assert large < GROWTH_NOISE_SECONDS or large < GROWTH_RATIO_LIMIT * small, (
+        small,
+        large,
+    )
 
 
 @pytest.mark.parametrize(
@@ -723,24 +776,7 @@ GROWTH_MAX_SECONDS = 3.0
     ids=list(_GROWTH_CASES),
 )
 def test_conversion_time_grows_linearly(entry: str, expression: str, k: int) -> None:
-    # A child process: no signal interrupts a long regex call, the Confluence
-    # converter's fallback would run a slow conversion again, and a coverage
-    # tracer would slow the pure-Python scans unevenly.
-    import subprocess
-
-    result = subprocess.run(
-        [sys.executable, "-c", _GROWTH_SCRIPT, entry, expression, str(k)],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    small, large = map(float, result.stdout.split())
-    assert large < GROWTH_MAX_SECONDS, (small, large)
-    assert large < GROWTH_NOISE_SECONDS or large < GROWTH_RATIO_LIMIT * small, (
-        small,
-        large,
-    )
+    assert_grows_linearly(entry, expression, k)
 
 
 # --- Link text scan (Confluence Markdown) ---------------------------------
