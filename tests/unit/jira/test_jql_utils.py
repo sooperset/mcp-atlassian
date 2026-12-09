@@ -180,3 +180,17 @@ class TestSanitizeJQL:
     )
     def test_sanitize(self, input_jql: str | None, expected_jql: str | None) -> None:
         assert sanitize_jql_reserved_words(input_jql) == expected_jql
+
+    @pytest.mark.parametrize(
+        "jql",
+        [
+            "project != EMPTY ORDER BY created DESC",
+            "project = empty",
+            "project = NULL",
+            "project != null AND status = Open",
+            "project IN (TEST, EMPTY)",
+            "project NOT IN (null)",
+        ],
+    )
+    def test_empty_and_null_keywords_stay_bare(self, jql: str) -> None:
+        assert sanitize_jql_reserved_words(jql) == jql
