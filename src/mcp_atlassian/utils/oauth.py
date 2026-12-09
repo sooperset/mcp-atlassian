@@ -306,26 +306,33 @@ class OAuthConfig:
         Returns:
             True if the stored access token is still valid and was adopted.
         """
+        stored: dict[str, Any] = {}
         try:
-            stored = self.load_tokens(self.client_id)
+            token_json = keyring.get_password(
+                KEYRING_SERVICE_NAME, self._get_keyring_username()
+            )
+            if token_json:
+                stored = json.loads(token_json)
         except Exception as e:
-            logger.debug(f"Could not re-read stored OAuth tokens: {e}")
-            return False
-        if not stored:
+            logger.debug(f"Could not re-read OAuth tokens from keyring: {e}")
+        stored = stored or self._load_tokens_from_file(self.client_id)
+
+        # The token file and the unscoped key are shared by every site
+        if stored.get("base_url") != self.base_url or (
+            not self.is_data_center and stored.get("cloud_id") != self.cloud_id
+        ):
             return False
 
-        stored_refresh = stored.get("refresh_token")
-        if stored_refresh:
-            self.refresh_token = stored_refresh
+        # An older entry (e.g. after a failed save) holds a dead refresh token
+        stored_expires = stored.get("expires_at")
+        if not stored_expires or stored_expires <= (self.expires_at or 0):
+            return False
+
+        if stored.get("refresh_token"):
+            self.refresh_token = stored["refresh_token"]
 
         stored_access = stored.get("access_token")
-        stored_expires = stored.get("expires_at")
-        if (
-            stored_access
-            and stored_expires
-            and stored_access != self.access_token
-            and time.time() + TOKEN_EXPIRY_MARGIN < stored_expires
-        ):
+        if stored_access and time.time() + TOKEN_EXPIRY_MARGIN < stored_expires:
             self.access_token = stored_access
             self.expires_at = stored_expires
             logger.debug("Adopted OAuth tokens refreshed by another instance")

@@ -259,7 +259,7 @@ class TestOAuthConfig:
             refresh_token="stale-refresh",
             expires_at=time.time() - 10,
         )
-        with patch.object(OAuthConfig, "load_tokens", return_value=stored):
+        with patch("keyring.get_password", return_value=json.dumps(stored)):
             assert config.refresh_access_token() is True
 
         mock_post.assert_not_called()
@@ -288,16 +288,87 @@ class TestOAuthConfig:
             redirect_uri="https://example.com/callback",
             scope="read:jira-work",
             refresh_token="stale-refresh",
-            expires_at=time.time() - 10,
+            expires_at=time.time() - 7200,
         )
         with (
-            patch.object(OAuthConfig, "load_tokens", return_value=stored),
+            patch("keyring.get_password", return_value=json.dumps(stored)),
             patch.object(OAuthConfig, "_save_tokens"),
         ):
             assert config.refresh_access_token() is True
 
         assert mock_post.call_args.kwargs["data"]["refresh_token"] == "stored-refresh"
         assert config.refresh_token == "new-refresh"
+
+    @patch("requests.post")
+    @pytest.mark.parametrize(
+        "stored_key, stored_base_url, stored_age",
+        [
+            # Newer entry of another Data Center instance, under the unscoped key
+            ("unscoped", "https://other.example.com", 3600),
+            # Same instance, but older than memory (the last save failed)
+            ("scoped", "https://jira.example.com", -7200),
+        ],
+    )
+    def test_refresh_ignores_foreign_or_older_stored_tokens(
+        self, mock_post, stored_key, stored_base_url, stored_age
+    ):
+        """Only a newer entry for this same instance replaces the refresh token."""
+        mock_post.return_value.json.return_value = {"access_token": "new-access"}
+        config = OAuthConfig(
+            client_id="test-client-id",
+            client_secret="test-client-secret",
+            redirect_uri="https://example.com/callback",
+            scope="WRITE",
+            base_url="https://jira.example.com",
+            refresh_token="own-refresh",
+            expires_at=time.time() - 10,
+        )
+        keys = ["oauth-test-client-id"]
+        if stored_key == "scoped":
+            keys.append(config._get_keyring_username())
+        entry = json.dumps(
+            {
+                "access_token": "stored-access",
+                "refresh_token": "stored-refresh",
+                "expires_at": time.time() + stored_age,
+                "base_url": stored_base_url,
+            }
+        )
+        entries = dict.fromkeys(keys, entry)
+        with (
+            patch("keyring.get_password", side_effect=lambda _, u: entries.get(u)),
+            patch.object(OAuthConfig, "_save_tokens"),
+        ):
+            assert config.refresh_access_token() is True
+
+        assert mock_post.call_args.kwargs["data"]["refresh_token"] == "own-refresh"
+
+    @patch("requests.post")
+    def test_refresh_ignores_token_file_of_another_site(self, mock_post):
+        """The file fallback is not scoped by name, so its site must match."""
+        mock_post.return_value.json.return_value = {"access_token": "new-access"}
+        config = OAuthConfig(
+            client_id="test-client-id",
+            client_secret="test-client-secret",
+            redirect_uri="https://example.com/callback",
+            scope="read:jira-work",
+            cloud_id="own-site",
+            refresh_token="own-refresh",
+            expires_at=time.time() - 10,
+        )
+        other = {
+            "access_token": "other-access",
+            "refresh_token": "other-refresh",
+            "expires_at": time.time() + 3600,
+            "cloud_id": "other-site",
+        }
+        with (
+            patch.object(OAuthConfig, "_load_tokens_from_file", return_value=other),
+            patch.object(OAuthConfig, "_save_tokens"),
+        ):
+            assert config.refresh_access_token() is True
+
+        assert mock_post.call_args.kwargs["data"]["refresh_token"] == "own-refresh"
 
     @patch("requests.post")
     def test_refresh_access_token_success(self, mock_post):
