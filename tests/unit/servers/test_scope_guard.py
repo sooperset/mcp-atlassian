@@ -579,7 +579,6 @@ def _sent_update_fields(fetcher: JiraFetcher) -> list[dict[str, Any]]:
 
 
 @pytest.mark.anyio
-@pytest.mark.xfail(strict=True, reason="pending fix")
 async def test_update_issue_fields_cannot_set_project() -> None:
     fetcher = _allowed_update_fetcher()
     with patch(
