@@ -26,6 +26,7 @@ from mcp_atlassian.utils.env import get_regex_env
 from mcp_atlassian.utils.media import (
     ATTACHMENT_MAX_BYTES,
     AttachmentBudget,
+    decode_text_attachment,
     fetch_and_encode_attachment,
     is_image_attachment,
 )
@@ -1475,25 +1476,32 @@ async def download_attachments(
             pattern=ISSUE_KEY_PATTERN,
         ),
     ],
+    decode_text: Annotated[
+        bool,
+        Field(
+            description=(
+                "Set to true to return UTF-8 or ASCII text attachments as readable "
+                "text with a filename header. Defaults to false (Base64)."
+            ),
+        ),
+    ] = False,
 ) -> list[TextContent | EmbeddedResource]:
     """Download attachments from a Jira issue.
 
-    Returns attachment contents as base64-encoded content so that they are
-    available over the MCP protocol without requiring filesystem access on
-    the server. Image attachments are returned as ``EmbeddedResource`` blobs;
-    all other attachments (documents, archives, etc.) are returned as
-    ``TextContent`` carrying a base64 payload, since many MCP clients only
-    forward ``EmbeddedResource`` blobs for recognized image MIME types and
-    otherwise drop the attachment (#1419).
+    Set ``decode_text`` to true to read UTF-8 or ASCII attachments such as
+    Markdown or CSV directly. Decoded attachments start with a filename header
+    followed by a blank line and the file contents. By default, images are
+    returned as ``EmbeddedResource`` blobs and other files as base64 in JSON
+    ``TextContent``. Binary files and files that cannot be decoded keep those
+    formats when decoding is enabled.
 
     Args:
         ctx: The FastMCP context.
         issue_key: Jira issue key.
+        decode_text: Return readable text for supported text attachments.
 
     Returns:
-        A list containing a text summary, one EmbeddedResource per
-        downloaded image attachment, and one TextContent (base64 payload)
-        per downloaded non-image attachment.
+        A text summary followed by one content block per downloaded attachment.
     """
     jira = await get_jira_fetcher(ctx)
     result = await run_fetcher_call(
@@ -1516,7 +1524,7 @@ async def download_attachments(
     downloaded = 0
 
     for attachment in attachments:
-        # Taken out of the result so each raw body is freed once encoded.
+        # Release each raw body from the result as its content block is built.
         data_bytes: bytes = attachment.pop("data")
         filename = attachment["filename"]
 
@@ -1533,11 +1541,19 @@ async def download_attachments(
             )
             continue
 
-        encoded = base64.b64encode(data_bytes).decode("ascii")
         mime_type = attachment.get("content_type", "application/octet-stream")
         downloaded += 1
 
         is_image, resolved_mime_type = is_image_attachment(mime_type, filename)
+        if decode_text and not is_image:
+            text = decode_text_attachment(data_bytes, mime_type, filename)
+            if text is not None:
+                contents.append(
+                    TextContent(type="text", text=f"Attachment: {filename}\n\n{text}")
+                )
+                continue
+
+        encoded = base64.b64encode(data_bytes).decode("ascii")
         if is_image:
             contents.append(
                 EmbeddedResource(
