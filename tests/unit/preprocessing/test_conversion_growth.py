@@ -60,7 +60,7 @@ def _assert_grows_linearly(entry: str, expression: str, k: int) -> None:
     )
 
 
-_PENDING_GROWTH_CASES = {
+_MORE_GROWTH_CASES = {
     "md_closed_bracket_runs": ("conf_write", "'[' * k + 'a' * 20 + ']' * k", 32000),
     "md_list_scan_after_blank_lines": ("jira_write", "'\\n' * k + '9' * k", 120000),
 }
@@ -68,10 +68,10 @@ _PENDING_GROWTH_CASES = {
 
 @pytest.mark.parametrize(
     ("entry", "expression", "k"),
-    list(_PENDING_GROWTH_CASES.values()),
-    ids=list(_PENDING_GROWTH_CASES),
+    list(_MORE_GROWTH_CASES.values()),
+    ids=list(_MORE_GROWTH_CASES),
 )
-def test_pending_conversion_time_grows_linearly(
+def test_more_conversion_time_grows_linearly(
     entry: str, expression: str, k: int
 ) -> None:
     _assert_grows_linearly(entry, expression, k)
