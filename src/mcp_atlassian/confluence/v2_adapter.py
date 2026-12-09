@@ -260,6 +260,7 @@ class ConfluenceV2Adapter:
         representation: str = "storage",
         version_comment: str = "",
         status: str = "current",
+        parent_id: str | None = None,
     ) -> dict[str, Any]:
         """Update a page using the v2 API.
 
@@ -270,6 +271,8 @@ class ConfluenceV2Adapter:
             representation: Content representation format (default: "storage")
             version_comment: Optional comment for this version
             status: Page status (default: "current")
+            parent_id: Optional new parent page ID (moves the page within
+                its space)
 
         Returns:
             The updated page data from the API response
@@ -299,6 +302,9 @@ class ConfluenceV2Adapter:
             # Add version comment if provided
             if version_comment:
                 data["version"]["message"] = version_comment
+
+            if parent_id:
+                data["parentId"] = parent_id
 
             # Make the v2 API call
             url = f"{self.base_url}/api/v2/pages/{path_segment(page_id)}"
