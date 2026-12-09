@@ -229,7 +229,9 @@ def _merge_named_create_fields(
 
 # Parameter names of JiraFetcher.update_issue, which receives the update
 # fields as **kwargs; a field with one of these names cannot be passed on.
-_RESERVED_ISSUE_UPDATE_KEYS = frozenset({"issue_key", "fields", "return_fields"})
+_RESERVED_ISSUE_UPDATE_KEYS = frozenset(
+    {"self", "issue_key", "fields", "return_fields"}
+)
 
 
 def _parse_additional_fields(

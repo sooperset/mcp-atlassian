@@ -588,6 +588,7 @@ def test_update_issue_allows_clearing_parent() -> None:
         ({"project": "SECRET"}, {}),
         ({"project": {"id": "99"}}, {}),
         ({"project": {"name": "x"}}, {}),
+        ({"project": {"key": "ALLOWED", "id": "99"}}, {}),
         ({"project": {"key": "SECRET"}}, {"status": "Done"}),
     ],
 )

@@ -559,14 +559,15 @@ class ScopeMixin(JiraClient):
     def _ensure_project_value_allowed(self, value: object) -> None:
         """Check a ``project`` field value given as a key, ID or dict.
 
-        A dict yields its ``key``, else its numeric ``id``; anything that
-        names no project is denied.
+        A dict is checked by its ``key`` and by its numeric ``id``, each
+        that is present; anything that names no project is denied.
         """
         if isinstance(value, dict):
-            key = value.get("key")
-            if key is None and value.get("id") is not None:
-                self.ensure_project_id_allowed(value["id"])
-                return
+            key, project_id = value.get("key"), value.get("id")
+            if project_id is not None:
+                self.ensure_project_id_allowed(project_id)
+                if key is None:
+                    return
             value = key
         self.ensure_project_allowed(value)
 

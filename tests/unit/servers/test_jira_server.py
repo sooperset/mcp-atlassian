@@ -2784,7 +2784,9 @@ async def test_update_issue_additional_fields_non_dict_json(jira_client):
     assert "not a JSON object" in str(excinfo.value)
 
 
-@pytest.mark.parametrize("reserved_key", ["fields", "return_fields", "issue_key"])
+@pytest.mark.parametrize(
+    "reserved_key", ["self", "fields", "return_fields", "issue_key"]
+)
 @pytest.mark.anyio
 async def test_update_issue_additional_fields_rejects_reserved_keys(
     jira_client, reserved_key
