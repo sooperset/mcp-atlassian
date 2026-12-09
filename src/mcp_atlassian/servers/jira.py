@@ -2960,8 +2960,8 @@ async def add_comment(
                 "project is listed in JIRA_INTERNAL_ONLY_PROJECTS, "
                 "only public=false is accepted on a request — "
                 "public=true or omitting this field is rejected; "
-                "on a non-request there, omitting it also marks "
-                "the comment internal."
+                "on a non-request there, public=true is rejected "
+                "too and omitting it marks the comment internal."
             )
         ),
     ] = None,
@@ -2977,7 +2977,8 @@ async def add_comment(
             False = internal/agent-only. Uses ServiceDesk API; on an
             issue that is not a JSM customer request the ordinary
             comment path is used, with an internal-note property for
-            False.
+            False (and for an omitted value in an internal-only project,
+            where True is refused).
 
     Returns:
         JSON string representing the added comment object.

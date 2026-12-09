@@ -1065,9 +1065,9 @@ class TestInternalOnlyNonRequestIssues:
 
     JIRA_INTERNAL_ONLY_PROJECTS names a project, but only a customer
     request has a portal view. An agent-created Task or Sub-task in the
-    same project has no portal audience, and the ServiceDesk comment API
-    does not exist for it — so enforcing the guard there left no way to
-    comment on it at all.
+    same project has none while it stays a non-request, and the ServiceDesk
+    comment API does not exist for it — so enforcing the guard there left
+    no way to comment on it at all.
     """
 
     @pytest.fixture
@@ -1099,15 +1099,15 @@ class TestInternalOnlyNonRequestIssues:
         """Make the request lookup answer 404 (definitely not a request)."""
         guarded_mixin.jira.get.side_effect = HTTPError(response=Mock(status_code=404))
 
-    @pytest.mark.parametrize("public", [None, True, False])
+    @pytest.mark.parametrize("public", [None, False])
     def test_non_request_issue_posts_via_ordinary_path(self, guarded_mixin, public):
-        """A non-request issue accepts a comment whatever `public` says.
+        """A non-request issue takes an internal note through the ordinary path.
 
-        There is no portal audience to leak to, so the guard does not apply
-        and the ordinary comment path is used. Before this, public=True and
-        an omitted public were rejected outright, while public=False failed
-        against a ServiceDesk endpoint that does not exist for the issue —
-        leaving no way in.
+        The ServiceDesk comment API does not exist for a non-request, so the
+        comment posts as an ordinary one carrying the internal-note property
+        (see TestInternalNoteOnNonRequest). Before the exemption an omitted
+        public was rejected outright, while public=False failed against the
+        missing ServiceDesk endpoint — leaving no way in.
         """
         self._not_a_request(guarded_mixin)
         result = guarded_mixin.add_comment("CC-1", "note", public=public)
@@ -1115,17 +1115,26 @@ class TestInternalOnlyNonRequestIssues:
         guarded_mixin.jira.post.assert_not_called()
         assert result["id"] == "1"
 
+    def test_non_request_public_true_is_rejected(self, guarded_mixin):
+        """public=True asks for a customer-visible comment, which the project
+        forbids; failing is clearer than posting it internal or public."""
+        self._not_a_request(guarded_mixin)
+        with pytest.raises(ValueError, match="internal-only"):
+            guarded_mixin.add_comment("CC-1", "note", public=True)
+        guarded_mixin._post_api3.assert_not_called()
+        guarded_mixin.jira.post.assert_not_called()
+
     def test_restricted(self, guarded_mixin):
         """A non-request issue can use ordinary Jira visibility restrictions."""
         self._not_a_request(guarded_mixin)
         visibility = {"type": "group", "value": "jira-users"}
 
-        result = guarded_mixin.add_comment(
-            "CC-1", "note", visibility=visibility, public=True
-        )
+        result = guarded_mixin.add_comment("CC-1", "note", visibility=visibility)
 
         guarded_mixin._post_api3.assert_called_once()
-        assert guarded_mixin._post_api3.call_args.args[1]["visibility"] == visibility
+        data = guarded_mixin._post_api3.call_args.args[1]
+        assert data["visibility"] == visibility
+        assert data["properties"] == INTERNAL_NOTE_PROPERTIES
         guarded_mixin.jira.post.assert_not_called()
         assert result["id"] == "1"
 
@@ -1205,9 +1214,10 @@ class TestPublicOnUnlistedProjects:
 
     Since #1748 an explicit `public` always routed to the ServiceDesk API,
     so on an issue that is not a JSM customer request the call errored where
-    it used to post an ordinary comment. A definite non-request has no
-    portal audience, so `public` is ignored there; anything else keeps the
-    ServiceDesk path with no fallback.
+    it used to post an ordinary comment. A definite non-request takes the
+    ordinary path (public=False adds the internal-note property, see
+    TestInternalNoteOnNonRequest); anything else keeps the ServiceDesk path
+    with no fallback.
     """
 
     ORDINARY_RESPONSE = {
@@ -1365,7 +1375,7 @@ INTERNAL_NOTE_PROPERTIES = [{"key": "sd.public.comment", "value": {"internal": T
 
 
 class TestInternalNoteOnNonRequest:
-    """`public=False` on an issue that is not a JSM customer request.
+    """Which comments on a non-request carry the internal-note property.
 
     Jira stores an ordinary comment with jsdPublic true, so in a JSM project
     it shows on the portal once the issue gets a request type. The
@@ -1425,7 +1435,7 @@ class TestInternalNoteOnNonRequest:
 
     @pytest.mark.parametrize("public", [None, True])
     def test_public_true_or_omitted_sends_no_property(self, mixin, public):
-        """Only an explicit public=False marks the comment internal."""
+        """Outside a guarded project, only public=False marks it internal."""
         mixin.add_comment("TEST-1", "note", public=public)
 
         assert "properties" not in mixin._post_api3.call_args.args[1]
@@ -1473,6 +1483,16 @@ class TestInternalNoteOnNonRequest:
 
         server_mixin.jira.post.assert_called_once()
         server_mixin.jira.issue_add_comment.assert_not_called()
+        server_mixin._post_api3.assert_not_called()
+
+    def test_server_public_false_keeps_visibility(self, server_mixin):
+        visibility = {"type": "role", "value": "Developers"}
+
+        server_mixin.add_comment("TEST-1", "note", visibility=visibility, public=False)
+
+        data = server_mixin.jira.post.call_args.kwargs["data"]
+        assert data["visibility"] == visibility
+        assert data["properties"] == INTERNAL_NOTE_PROPERTIES
 
     @pytest.fixture
     def guarded_mixin(self, jira_config_factory):
@@ -1522,11 +1542,13 @@ class TestInternalNoteOnNonRequest:
         )
         mixin.jira.issue_add_comment.assert_not_called()
 
-    def test_guarded_project_public_true_sends_no_property(self, guarded_mixin):
-        """An explicit public=True on a non-request is not overridden."""
-        guarded_mixin.add_comment("CC-1", "note", public=True)
+    def test_guarded_project_public_true_is_rejected(self, guarded_mixin):
+        """An explicit public=True gets the same refusal as on a request."""
+        with pytest.raises(ValueError, match="internal-only"):
+            guarded_mixin.add_comment("CC-1", "note", public=True)
 
-        assert "properties" not in guarded_mixin._post_api3.call_args.args[1]
+        guarded_mixin._post_api3.assert_not_called()
+        guarded_mixin.jira.post.assert_not_called()
 
 
 class TestServiceDeskErrorStatusDetection:
