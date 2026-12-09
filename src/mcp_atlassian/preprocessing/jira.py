@@ -475,7 +475,7 @@ def _sub_list_items(text: str, marker: re.Pattern[str], bullet: str) -> str:
             copied = line_end
             line_start = line_end + 1
             continue
-        newline = text.find("\n", line_start)
+        newline = text.find("\n", content)
         if newline == -1:
             break
         line_start = newline + 1

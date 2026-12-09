@@ -228,6 +228,13 @@ def _merge_named_create_fields(
     return merged or None
 
 
+# Parameter names of JiraFetcher.update_issue, which receives the update
+# fields as **kwargs; a field with one of these names cannot be passed on.
+_RESERVED_ISSUE_UPDATE_KEYS = frozenset(
+    {"self", "issue_key", "fields", "return_fields"}
+)
+
+
 def _parse_additional_fields(
     additional_fields: dict[str, Any] | str | None,
     param_name: str = "additional_fields",
@@ -2517,6 +2524,15 @@ async def update_issue(
     # competing status changes.
     if transition:
         all_updates.pop("status", None)
+
+    # These names are update_issue's own parameters; refuse them up front.
+    reserved_update_keys = _RESERVED_ISSUE_UPDATE_KEYS & all_updates.keys()
+    if reserved_update_keys:
+        raise ValueError(
+            "fields/additional_fields cannot set "
+            f"{sorted(reserved_update_keys)}: reserved for this tool's own "
+            "parameters, not Jira field names."
+        )
 
     visibility = _parse_visibility(comment_visibility) if comment else None
     operations_performed: list[str] = []
