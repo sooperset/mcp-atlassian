@@ -275,7 +275,6 @@ def test_confluence_client_sends_plain_content_id(
     assert any(m == method and p.startswith(prefix) for m, p in wire), wire
 
 
-@pytest.mark.xfail(strict=True, reason="pending fix")
 @pytest.mark.parametrize(("make", "call", "method", "expected"), _CASES)
 def test_confluence_client_encodes_content_id(
     wire: Sent,
@@ -304,7 +303,6 @@ async def _call_tool(
                 pass  # The canned body may not parse; only the wire path matters.
 
 
-@pytest.mark.xfail(strict=True, reason="pending fix")
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("make", "tool", "args", "method", "expected"),
@@ -371,7 +369,6 @@ def test_confluence_library_call_sends_plain_content_id(
     assert any(m == method and p.startswith(prefix) for m, p in wire), wire
 
 
-@pytest.mark.xfail(strict=True, reason="pending fix")
 @pytest.mark.parametrize(("call", "method", "expected"), _LIBRARY_CASES)
 def test_confluence_library_call_encodes_content_id(
     wire: Sent, call: Call, method: str, expected: str
