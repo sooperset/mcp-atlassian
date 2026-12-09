@@ -582,8 +582,59 @@ def test_update_issue_allows_clearing_parent() -> None:
 
 
 @pytest.mark.parametrize(
+    ("fields", "kwargs"),
+    [
+        ({"project": {"key": "SECRET"}}, {}),
+        ({"project": "SECRET"}, {}),
+        ({"project": {"id": "99"}}, {}),
+        ({"project": {"name": "x"}}, {}),
+        ({"project": {"key": "SECRET"}}, {"status": "Done"}),
+    ],
+)
+def test_update_issue_refuses_project_outside_allowlist(
+    fields: dict[str, Any], kwargs: dict[str, Any]
+) -> None:
+    fetcher = _epic_fetcher()
+    fetcher.jira.get.return_value = {"id": "99", "key": "SECRET"}
+    fetcher.jira.get_issue.return_value = _issue("ALLOWED")
+
+    with pytest.raises(ScopeViolationError, match="JIRA_PROJECTS_FILTER"):
+        fetcher.update_issue("ALLOWED-1", fields=fields, **kwargs)
+
+    fetcher.jira.update_issue.assert_not_called()
+    fetcher.jira.put.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "project",
+    [{"key": "allowed"}, "ALLOWED", {"id": "10"}],
+)
+def test_update_issue_accepts_project_inside_allowlist(project: object) -> None:
+    fetcher = _epic_fetcher()
+    fetcher.jira.get.return_value = {"id": "10", "key": "ALLOWED"}
+    fetcher.jira.get_issue.return_value = _issue("ALLOWED")
+
+    fetcher.update_issue("ALLOWED-1", fields={"project": project})
+
+    sent = fetcher.jira.update_issue.call_args.kwargs["update"]["fields"]
+    assert sent["project"] == project
+
+
+def test_update_issue_project_unchecked_without_allowlist() -> None:
+    fetcher = _epic_fetcher(projects_filter=None)
+    fetcher.jira.get_issue.return_value = _issue("ALLOWED")
+
+    fetcher.update_issue("ALLOWED-1", fields={"project": {"key": "SECRET"}})
+
+    sent = fetcher.jira.update_issue.call_args.kwargs["update"]["fields"]
+    assert sent["project"] == {"key": "SECRET"}
+
+
+@pytest.mark.parametrize(
     ("fields", "update_data"),
     [
+        ({"project": {"key": "SECRET"}}, None),
+        (None, {"project": [{"set": {"key": "SECRET"}}]}),
         ({"parent": {"key": "SECRET-1"}}, None),
         ({"customfield_10014": "SECRET-1"}, None),
         (None, {"parent": [{"set": {"key": "SECRET-1"}}]}),
