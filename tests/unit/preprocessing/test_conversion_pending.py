@@ -62,13 +62,23 @@ _PENDING_GROWTH_CASES = {
     "md_closed_bracket_runs": ("conf_write", "'[' * k + 'a' * 20 + ']' * k", 800),
     "md_list_scan_after_blank_lines": ("jira_write", "'\\n' * k + '9' * k", 12000),
 }
+_PENDING_GROWTH_XFAIL = {"md_list_scan_after_blank_lines"}
 
 
-@pytest.mark.xfail(strict=True, reason="pending fix")
 @pytest.mark.parametrize(
     ("entry", "expression", "k"),
-    list(_PENDING_GROWTH_CASES.values()),
-    ids=list(_PENDING_GROWTH_CASES),
+    [
+        pytest.param(
+            *case,
+            id=name,
+            marks=(
+                [pytest.mark.xfail(strict=True, reason="pending fix")]
+                if name in _PENDING_GROWTH_XFAIL
+                else []
+            ),
+        )
+        for name, case in _PENDING_GROWTH_CASES.items()
+    ],
 )
 def test_pending_conversion_time_grows_linearly(
     entry: str, expression: str, k: int
