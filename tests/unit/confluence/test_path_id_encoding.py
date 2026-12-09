@@ -57,6 +57,16 @@ def wire() -> Iterator[Sent]:
         yield sent
 
 
+def _sent(wire: Sent, method: str, expected: str) -> bool:
+    """Return whether ``method`` went to exactly the ``expected`` path.
+
+    The query string is ignored; the path itself must match in full, so an id
+    that reaches the client changed (``123`` as ``1234``) does not count.
+    """
+    path = expected.split("?", 1)[0]
+    return any(m == method and p.split("?", 1)[0] == path for m, p in wire)
+
+
 def _cloud_basic() -> ConfluenceFetcher:
     return ConfluenceFetcher(
         config=ConfluenceConfig(
@@ -272,7 +282,7 @@ def test_confluence_client_sends_plain_content_id(
 ) -> None:
     _run(make, call, "123")
     prefix = expected.format(id="123")
-    assert any(m == method and p.startswith(prefix) for m, p in wire), wire
+    assert _sent(wire, method, prefix), wire
 
 
 @pytest.mark.parametrize(("make", "call", "method", "expected"), _CASES)
@@ -285,7 +295,7 @@ def test_confluence_client_encodes_content_id(
 ) -> None:
     _run(make, call, _ID)
     prefix = expected.format(id=_ENC)
-    assert any(m == method and p.startswith(prefix) for m, p in wire), wire
+    assert _sent(wire, method, prefix), wire
     assert not any("/zz" in p for _, p in wire), wire
 
 
@@ -334,7 +344,7 @@ async def test_confluence_tool_encodes_content_id(
     expected: str,
 ) -> None:
     await _call_tool(make, tool, args)
-    assert any(m == method and p.startswith(expected) for m, p in wire), wire
+    assert _sent(wire, method, expected), wire
     assert not any("/zz" in p for _, p in wire), wire
 
 
@@ -366,7 +376,7 @@ def test_confluence_library_call_sends_plain_content_id(
 ) -> None:
     _run(_cloud_basic, call, "123")
     prefix = expected.format(id="123")
-    assert any(m == method and p.startswith(prefix) for m, p in wire), wire
+    assert _sent(wire, method, prefix), wire
 
 
 @pytest.mark.parametrize(("call", "method", "expected"), _LIBRARY_CASES)
@@ -375,5 +385,5 @@ def test_confluence_library_call_encodes_content_id(
 ) -> None:
     _run(_cloud_basic, call, _ID)
     prefix = expected.format(id=_ENC)
-    assert any(m == method and p.startswith(prefix) for m, p in wire), wire
+    assert _sent(wire, method, prefix), wire
     assert not any("/zz" in p for _, p in wire), wire
