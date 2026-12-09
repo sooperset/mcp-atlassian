@@ -172,3 +172,8 @@ vcs = "git"
 style = "pep440"
 bump = true
 fallback-version = "0.0.0"
+
+[tool.uv]
+# Keep the lock past known advisories where the newer release dropped
+# Python 3.10, which otherwise holds the whole lock on the old release.
+constraint-dependencies = ["filelock>=4.3.3; python_version >= '3.11'"]
