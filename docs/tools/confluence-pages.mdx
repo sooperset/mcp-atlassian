@@ -105,6 +105,34 @@ Exactly one of `content` or `content_file` must be provided.
 
 ---
 
+### Get Page Status
+
+Get the published status and optionally available statuses for a Cloud page.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `page_id` | `string` | Yes | Page ID, full page URL, or tiny link |
+| `include_available` | `boolean` | No | Include available statuses (default: false); requires page edit permission |
+
+---
+
+### Set Page Status
+
+Set an existing status on a published Confluence Cloud page.
+
+<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `page_id` | `string` | Yes | Page ID, full page URL, or tiny link |
+| `status` | `string` | Yes | Name of an available status, such as Ready for review |
+
+---
+
 ### Delete Page
 
 Delete an existing Confluence page.

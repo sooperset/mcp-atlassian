@@ -393,6 +393,81 @@ class PagesMixin(ConfluenceClient):
             logger.debug("Full exception details:", exc_info=True)
             return []
 
+    def _page_status_url(self, page_id: str) -> str:
+        if not self.config.is_cloud:
+            raise ValueError("Page statuses are only supported on Confluence Cloud.")
+        return (
+            f"{self._v1_rest_base_url()}/rest/api/content/{path_segment(page_id)}/state"
+        )
+
+    @handle_auth_errors("Confluence API")
+    def get_page_status(
+        self, page_id: str, *, include_available: bool = False
+    ) -> dict[str, Any]:
+        """Get the published status and optionally the available statuses.
+
+        Args:
+            page_id: The ID of the page.
+            include_available: Include statuses available to the caller. This
+                requires permission to edit the page.
+
+        Returns:
+            The current status (or None), plus available statuses if requested.
+        """
+        url = self._page_status_url(page_id)
+        current = self.confluence.get(url, params={"status": "current"}, absolute=True)
+        result = {"current_status": current.get("contentState") or None}
+        if include_available:
+            available = self.confluence.get(f"{url}/available", absolute=True)
+            result["available_statuses"] = available.get(
+                "spaceContentStates", []
+            ) + available.get("customContentStates", [])
+        return result
+
+    @handle_auth_errors("Confluence API")
+    def set_page_status(self, page_id: str, status: str) -> dict[str, Any]:
+        """Set an existing status on a published page by its name.
+
+        Args:
+            page_id: The ID of the page.
+            status: The case-insensitive name of an available status.
+
+        Returns:
+            The resulting status and whether it was changed.
+
+        Raises:
+            ValueError: If the status name is unavailable or ambiguous.
+        """
+        page_status = self.get_page_status(page_id, include_available=True)
+        available = page_status["available_statuses"]
+        normalized_status = status.strip().casefold()
+        matches = {
+            entry["id"]: entry
+            for entry in available
+            if entry["name"].casefold() == normalized_status
+        }
+        if len(matches) != 1:
+            reason = "ambiguous" if matches else "unavailable"
+            options = (
+                ", ".join(sorted({entry["name"] for entry in available})) or "none"
+            )
+            raise ValueError(
+                f"Page status {status!r} is {reason}. Available statuses: {options}."
+            )
+
+        status_id = next(iter(matches))
+        current = page_status["current_status"]
+        if current and current["id"] == status_id:
+            return {"current_status": current, "changed": False}
+
+        updated = self.confluence.put(
+            self._page_status_url(page_id),
+            params={"status": "current"},
+            data={"id": status_id},
+            absolute=True,
+        )
+        return {"current_status": updated["contentState"], "changed": True}
+
     def _get_page_emoji(self, page_id: str) -> str | None:
         """Get the page title emoji from content properties.
 
