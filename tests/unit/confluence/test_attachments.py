@@ -1,5 +1,6 @@
 """Tests for the Confluence attachments module."""
 
+import io
 import json
 import os
 import tempfile
@@ -17,7 +18,9 @@ import pytest
 from mcp.types import EmbeddedResource, TextContent
 
 from mcp_atlassian.confluence.attachments import (
+    DRAWIO_MEDIA_TYPE,
     AttachmentsMixin,
+    _guess_attachment_content_type,
     validate_attachment_id,
 )
 from mcp_atlassian.confluence.config import ConfluenceConfig
@@ -663,6 +666,27 @@ class TestAttachmentsMixin:
             "text/plain",
         )
 
+    def test_upload_drawio_diagram_without_extension_sends_drawio_type(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """A draw.io diagram is named without an extension; Server/DC keeps the
+        part's Content-Type, and the draw.io macro shows 404 unless it is
+        application/vnd.jgraph.mxfile."""
+        self._mock_rest_api_upload(attachments_mixin)
+        diagram = b'<mxfile host="drawio"><diagram name="Page-1"/></mxfile>'
+
+        result = attachments_mixin.upload_attachment_from_content(
+            "123456", "Architecture", diagram
+        )
+
+        assert result["success"] is True
+        call_args = attachments_mixin.confluence._session.post.call_args
+        assert call_args[1]["files"]["file"] == (
+            "Architecture",
+            diagram,
+            DRAWIO_MEDIA_TYPE,
+        )
+
     # Attachment comments that contain a comma. Confluence Cloud reads the
     # create endpoint's comment field as a comma-separated list, one entry per
     # file, and answers HTTP 400 when the counts differ.
@@ -911,6 +935,124 @@ class TestAttachmentsMixin:
             b"updated content",
             "text/plain",
         )
+
+    def test_upload_attachment_from_content_version_retries_415_as_octet_stream(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """A 415 on the version POST is retried once with application/octet-stream.
+
+        Confluence Cloud answers HTTP 415 for some otherwise correct part types
+        when an upload creates a new version of an existing attachment
+        (CONFCLOUD-85383). The documented workaround is application/octet-stream,
+        so the version POST is retried once with that type and the create POST
+        is left alone.
+        """
+        filename = "notes.md"
+        updated_attachment = {
+            "id": "att12345",
+            "type": "attachment",
+            "title": filename,
+            "extensions": {"mediaType": "text/markdown", "fileSize": 15},
+            "_links": {"download": f"/download/attachments/123/{filename}"},
+            "version": {"number": 2},
+        }
+
+        conflict_response = Mock()
+        conflict_response.status_code = 400
+        conflict_response.text = (
+            f"Attachment with same file name already exists: {filename}"
+        )
+
+        list_response = Mock()
+        list_response.status_code = 200
+        list_response.raise_for_status.return_value = None
+        list_response.json.return_value = {"results": [{"id": "att12345"}]}
+
+        rejected_version = Mock()
+        rejected_version.status_code = 415
+        rejected_version.text = ""
+
+        retried_version = Mock()
+        retried_version.status_code = 200
+        retried_version.raise_for_status.return_value = None
+        retried_version.json.return_value = updated_attachment
+
+        attachments_mixin.confluence._session.post.side_effect = [
+            conflict_response,
+            rejected_version,
+            retried_version,
+        ]
+        attachments_mixin.confluence._session.get.return_value = list_response
+
+        result = attachments_mixin.upload_attachment_from_content(
+            "123456",
+            filename,
+            b"# updated notes",
+        )
+
+        assert result["success"] is True
+        assert result["id"] == "att12345"
+
+        assert attachments_mixin.confluence._session.post.call_count == 3
+        version_calls = attachments_mixin.confluence._session.post.call_args_list[1:]
+        for call in version_calls:
+            assert "/child/attachment/att12345/data" in call[0][0]
+        assert version_calls[0][1]["files"]["file"][2] == "text/markdown"
+        assert version_calls[1][1]["files"]["file"][2] == "application/octet-stream"
+
+    def test_upload_attachment_from_content_version_does_not_retry_415_on_server_dc(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """A 415 on the version POST is raised on Server/DC, with no retry.
+
+        The octet-stream retry is a Cloud workaround (CONFCLOUD-85383). On
+        Server/DC a 415 means something else, so it is surfaced as it is and
+        the file part is never re-sent.
+        """
+        from requests.exceptions import HTTPError
+
+        filename = "notes.md"
+        attachments_mixin.config.url = "https://confluence.example.com"
+        assert attachments_mixin.config.is_cloud is False
+
+        conflict_response = Mock()
+        conflict_response.status_code = 400
+        conflict_response.text = (
+            f"Attachment with same file name already exists: {filename}"
+        )
+
+        list_response = Mock()
+        list_response.status_code = 200
+        list_response.raise_for_status.return_value = None
+        list_response.json.return_value = {"results": [{"id": "att12345"}]}
+
+        rejected_version = Mock()
+        rejected_version.status_code = 415
+        rejected_version.text = ""
+        rejected_version.raise_for_status.side_effect = HTTPError(
+            "415 Client Error", response=rejected_version
+        )
+
+        attachments_mixin.confluence._session.post.side_effect = [
+            conflict_response,
+            rejected_version,
+        ]
+        attachments_mixin.confluence._session.get.return_value = list_response
+
+        with pytest.raises(HTTPError):
+            attachments_mixin._upload_attachment_from_bytes(
+                "123456",
+                filename,
+                b"# updated notes",
+                comment=None,
+                minor_edit=False,
+            )
+
+        # the create POST and exactly one version POST: no octet-stream retry
+        assert attachments_mixin.confluence._session.post.call_count == 2
+        version_call = attachments_mixin.confluence._session.post.call_args_list[1]
+        assert "/child/attachment/att12345/data" in version_call[0][0]
+        assert version_call[1]["files"]["file"][2] == "text/markdown"
 
     # Tests for download_attachment method
 
@@ -2601,3 +2743,112 @@ def test_download_refuses_directory_swapped_after_validation(
         is False
     )
     assert (outside / "f.bin").read_bytes() == b"ORIGINAL"
+
+
+class TestGuessAttachmentContentType:
+    """Tests for _guess_attachment_content_type."""
+
+    DIAGRAM = b'<mxfile host="drawio"><diagram name="Page-1"/></mxfile>'
+
+    def test_drawio_extension(self) -> None:
+        assert (
+            _guess_attachment_content_type("diagram.drawio", b"anything")
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_drawio_extension_is_case_insensitive(self) -> None:
+        assert (
+            _guess_attachment_content_type("Diagram.DRAWIO", b"anything")
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_known_extension_uses_mimetypes(self) -> None:
+        assert _guess_attachment_content_type("report.pdf", b"%PDF-1.7") == (
+            "application/pdf"
+        )
+
+    def test_extensionless_diagram_bytes(self) -> None:
+        assert (
+            _guess_attachment_content_type("Architecture", self.DIAGRAM)
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    @pytest.mark.parametrize(
+        "prefix", [b"\xef\xbb\xbf", b"\n  ", b"\xef\xbb\xbf\r\n\t"]
+    )
+    def test_extensionless_diagram_after_bom_or_whitespace(self, prefix: bytes) -> None:
+        assert (
+            _guess_attachment_content_type("Architecture", prefix + self.DIAGRAM)
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_diagram_with_xml_declaration(self) -> None:
+        content = b'<?xml version="1.0" encoding="UTF-8"?>\n' + self.DIAGRAM
+
+        assert (
+            _guess_attachment_content_type("Architecture", content) == DRAWIO_MEDIA_TYPE
+        )
+
+    @pytest.mark.parametrize("filename", ["Network.com", "Arch v1.ai", "Flow.md"])
+    def test_diagram_title_with_dot_is_not_taken_for_an_extension(
+        self, filename: str
+    ) -> None:
+        assert (
+            _guess_attachment_content_type(filename, self.DIAGRAM) == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_extensionless_diagram_memoryview(self) -> None:
+        assert (
+            _guess_attachment_content_type("Architecture", memoryview(self.DIAGRAM))
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_non_seekable_stream_is_not_read(self) -> None:
+        stream = Mock()
+        stream.seekable.return_value = False
+
+        assert (
+            _guess_attachment_content_type("Architecture", stream)
+            == "application/octet-stream"
+        )
+        stream.read.assert_not_called()
+
+    def test_extensionless_diagram_file_object_keeps_position(self) -> None:
+        file_obj = io.BytesIO(self.DIAGRAM)
+
+        assert (
+            _guess_attachment_content_type("Architecture", file_obj)
+            == DRAWIO_MEDIA_TYPE
+        )
+        assert file_obj.tell() == 0
+        assert file_obj.read() == self.DIAGRAM
+
+    def test_file_object_read_position_is_restored_mid_stream(self) -> None:
+        file_obj = io.BytesIO(b"xx" + self.DIAGRAM)
+        file_obj.seek(2)
+
+        assert (
+            _guess_attachment_content_type("Architecture", file_obj)
+            == DRAWIO_MEDIA_TYPE
+        )
+        assert file_obj.tell() == 2
+
+    def test_extensionless_non_diagram_bytes(self) -> None:
+        assert (
+            _guess_attachment_content_type("README", b"just some text")
+            == "application/octet-stream"
+        )
+
+    def test_extensionless_non_diagram_file_object(self) -> None:
+        file_obj = io.BytesIO(b"<html><body/></html>")
+
+        assert (
+            _guess_attachment_content_type("page", file_obj)
+            == "application/octet-stream"
+        )
+        assert file_obj.tell() == 0
+
+    def test_extensionless_empty_content(self) -> None:
+        assert (
+            _guess_attachment_content_type("empty", b"") == "application/octet-stream"
+        )

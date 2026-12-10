@@ -23,7 +23,9 @@ Internal-only guard (JIRA_INTERNAL_ONLY_PROJECTS) coverage map:
 - Non-request is not "no audience": Jira stores an ordinary comment as
   customer-visible (jsdPublic true), and it shows on the portal if the issue
   later gets a request type. So ``public=False`` on a non-request posts the
-  ordinary comment with the ``sd.public.comment`` internal property.
+  ordinary comment with the ``sd.public.comment`` internal property. In a
+  guarded project an omitted ``public`` does too, and ``public=True`` is
+  refused there as it is on a request.
 """
 
 import logging
@@ -421,17 +423,19 @@ class CommentsMixin(JiraClient):
                 applies as usual); public=False also sets the
                 sd.public.comment property so the comment stays internal
                 if the issue later becomes a request. If issue_key's
-                project is listed in
-                JIRA_INTERNAL_ONLY_PROJECTS, only public=False is accepted
-                on a request.
+                project is listed in JIRA_INTERNAL_ONLY_PROJECTS, only
+                public=False is accepted on a request; on a non-request
+                public=True is refused and an omitted public is marked
+                internal too.
 
         Returns:
             The created comment details
 
         Raises:
             ValueError: If both public and visibility are set on a JSM
-                request, or if issue_key's project is internal-only, the
-                issue is a request, and public is not exactly False
+                request, or if issue_key's project is internal-only and
+                either the issue is a request and public is not exactly
+                False, or public is True
             Exception: If there is an error adding the comment
         """
         # One classification step decides whether the issue is a JSM customer
@@ -442,7 +446,10 @@ class CommentsMixin(JiraClient):
         # exist for a non-request, so the ordinary comment path is the only
         # one that works there. That comment is still stored as
         # customer-visible and reaches the portal if the issue later becomes a
-        # request, so public=False carries the internal-note property.
+        # request, so public=False carries the internal-note property. In a
+        # guarded project every comment there does: the guard counts an
+        # omitted public as customer-visible, and refuses public=True as it
+        # does on a request.
         # _is_servicedesk_request fails closed: anything short of a definite
         # 404 keeps `public` routing to the ServiceDesk API and keeps the
         # guard in force. A plain comment (public None) on an unlisted
@@ -464,13 +471,15 @@ class CommentsMixin(JiraClient):
             and self._is_canonical_issue_key(issue_key)
             and not self._is_servicedesk_request(issue_key)
         ):
+            if guarded and public is True:
+                self._enforce_internal_only_add(issue_key, public)
             if public is not None:
                 logger.info(
                     f"{issue_key} is not a JSM customer request, so the "
                     f"public={public} comment posts through the ordinary Jira "
                     "comment path."
                 )
-            internal_note = public is False
+            internal_note = public is False or guarded
             public = None
         else:
             self._enforce_internal_only_add(issue_key, public)
@@ -518,7 +527,9 @@ class CommentsMixin(JiraClient):
                     path_segment(issue_key), jira_formatted_comment, visibility
                 )
             if not isinstance(result, dict):
-                msg = f"Unexpected return value type from `jira.issue_add_comment`: {type(result)}"
+                msg = (
+                    f"Unexpected return value type from the comment API: {type(result)}"
+                )
                 logger.error(msg)
                 raise TypeError(msg)
 

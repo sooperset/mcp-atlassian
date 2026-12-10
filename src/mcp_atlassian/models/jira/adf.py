@@ -409,6 +409,93 @@ def _make_list_item(text: str, jira_base_url: str = "") -> dict[str, Any]:
     return {"type": "listItem", "content": [_make_paragraph(text, jira_base_url)]}
 
 
+# A list marker is "- ", "* " or "<digits>. ", possibly preceded by spaces
+# or tabs. Tabs are normalized to four spaces before the indent is measured.
+_LIST_LINE_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<marker>[-*]|\d+\.)\s+(?P<text>.*)$")
+
+
+def _list_marker(line: str) -> tuple[int, str, str] | None:
+    """Parse a markdown list line into (indent_columns, list_type, item_text).
+
+    Returns None if the line is not a list item. ``indent_columns`` measures
+    leading whitespace with tabs counted as four columns, matching the
+    CommonMark convention closely enough for nesting decisions.
+    """
+    m = _LIST_LINE_RE.match(line)
+    if m is None:
+        return None
+    indent_text = m.group("indent").replace("\t", "    ")
+    list_type = "orderedList" if m.group("marker").endswith(".") else "bulletList"
+    return len(indent_text), list_type, m.group("text")
+
+
+def _parse_list_block(
+    lines: list[str],
+    start: int,
+    end: int,
+    jira_base_url: str = "",
+) -> tuple[dict[str, Any], int]:
+    """Parse a top-level list block (and any nested sublists) within ``[start, end)``.
+
+    Uses an explicit stack instead of recursion so deeply nested lists
+    cannot exceed Python's recursion limit, and scans blank lines at most
+    once per gap so parsing stays linear-time.
+
+    Blank lines between items are tolerated as long as the next non-blank
+    line within ``end`` continues the list, keeping loose bullet and
+    ordered lists as single ADF list nodes. Sibling child items whose
+    indentation drifts inconsistently under the same parent are merged into
+    one list node when they share the same list type.
+
+    Returns the root ADF list node and the index of the first line after
+    the list block.
+    """
+    first = _list_marker(lines[start])
+    if first is None:
+        return {"type": "bulletList", "content": []}, start
+    _, root_type, root_text = first
+    root_node: dict[str, Any] = {
+        "type": root_type,
+        "content": [_make_list_item(root_text, jira_base_url)],
+    }
+    stack: list[tuple[int, dict[str, Any]]] = [(0, root_node)]
+    i = start + 1
+    while i < end:
+        j = i
+        if not lines[j].strip():
+            while j < end and not lines[j].strip():
+                j += 1
+            if j >= end:
+                break
+        marker = _list_marker(lines[j])
+        if marker is None:
+            break
+        indent, list_type, item_text = marker
+        if indent == 0 and list_type != root_type:
+            break
+        i = j + 1
+        item = _make_list_item(item_text, jira_base_url)
+        while len(stack) > 1 and stack[-1][0] > indent:
+            stack.pop()
+        top_indent, top_node = stack[-1]
+        if top_indent == indent and top_node["type"] == list_type:
+            top_node["content"].append(item)
+            continue
+        if top_indent == indent:
+            # Different list type at the same non-zero indent: pop so the
+            # new sibling list attaches to the enclosing parent item.
+            stack.pop()
+        parent_content: list[dict[str, Any]] = stack[-1][1]["content"][-1]["content"]
+        if parent_content[-1]["type"] == list_type:
+            child_list = parent_content[-1]
+            child_list["content"].append(item)
+        else:
+            child_list = {"type": list_type, "content": [item]}
+            parent_content.append(child_list)
+        stack.append((indent, child_list))
+    return root_node, i
+
+
 def _make_task_item(
     text: str,
     checked: bool,
@@ -640,33 +727,13 @@ def _parse_blocks(
                 )
                 return frame.open_container(inner, i, scan.panel_close)
 
-        # --- Unordered list ---
-        if re.match(r"^[-*]\s+", line):
-            items: list[dict[str, Any]] = []
-            while i < end and re.match(r"^[-*]\s+", lines[i]):
-                item_text = re.sub(r"^[-*]\s+", "", lines[i])
-                items.append(_make_list_item(item_text, jira_base_url))
-                i += 1
-            content.append({"type": "bulletList", "content": items})
-            continue
-
-        # --- Ordered list ---
-        if re.match(r"^\d+\.\s+", line):
-            items_ol: list[dict[str, Any]] = []
-            while i < end:
-                if re.match(r"^\d+\.\s+", lines[i]):
-                    item_text = re.sub(r"^\d+\.\s+", "", lines[i])
-                    items_ol.append(_make_list_item(item_text, jira_base_url))
-                    i += 1
-                elif (
-                    not lines[i].strip()
-                    and i + 1 < end
-                    and re.match(r"^\d+\.\s+", lines[i + 1])
-                ):
-                    i += 1
-                else:
-                    break
-            content.append({"type": "orderedList", "content": items_ol})
+        # --- List (ordered or unordered; nests and tolerates blank lines
+        # between sibling items so loose lists don't fragment into one
+        # list node per item) ---
+        top_marker = _list_marker(line)
+        if top_marker is not None and top_marker[0] == 0:
+            list_node, i = _parse_list_block(lines, i, end, jira_base_url)
+            content.append(list_node)
             continue
 
         # --- Table ---
