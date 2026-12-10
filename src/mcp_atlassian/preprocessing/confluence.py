@@ -1136,6 +1136,47 @@ def markdown_to_html(content: str) -> str:
     return str(module.markdown_to_html(content))
 
 
+_LIST_ITEM_INDENT = re.compile(r"^(?P<indent> *)(?P<marker>(?:[-*+]|\d{1,9}[.)]))\s")
+
+
+def _normalize_nested_list_indent(markdown_content: str) -> str:
+    """Indent nested list items by 4 spaces per nesting level.
+
+    Python-Markdown, which md2conf builds the Confluence converter with, uses
+    ``tab_length=4``: a list item indented by the 2 spaces CommonMark accepts
+    is treated as lazy continuation text of the parent item, so the nesting is
+    silently lost. Map raw indents through a stack of parent indents so each
+    level becomes 4 spaces without collapsing deeper 2-space nesting (0, 2, 4
+    and 6 spaces must become 0, 4, 8 and 12). Only list-item lines are
+    re-indented, and fenced code blocks are left untouched, so code that starts
+    with spaces keeps its indentation.
+    """
+    lines = markdown_content.splitlines(keepends=True)
+    fence: str | None = None
+    indents: list[int] = []
+    for index, line in enumerate(lines):
+        stripped = line.lstrip(" ")
+        if fence is not None:
+            if stripped.startswith(fence):
+                fence = None
+            continue
+        if stripped.startswith(("```", "~~~")):
+            fence = stripped[:3]
+            continue
+        match = _LIST_ITEM_INDENT.match(line)
+        if match is None:
+            continue
+        indent = len(match.group("indent"))
+        while indents and indent < indents[-1]:
+            indents.pop()
+        if not indents or indent > indents[-1]:
+            indents.append(indent)
+        rounded = (len(indents) - 1) * 4
+        if rounded != indent:
+            lines[index] = " " * rounded + line[indent:]
+    return "".join(lines)
+
+
 class ConfluencePreprocessor(BasePreprocessor):
     """Handles text preprocessing for Confluence content."""
 
@@ -1192,6 +1233,7 @@ class ConfluencePreprocessor(BasePreprocessor):
             Confluence storage format (XHTML) string
         """
         try:
+            markdown_content = _normalize_nested_list_indent(markdown_content)
             # First convert markdown to HTML
             html_content = self._fix_attachment_images(
                 markdown_to_html(markdown_content)
