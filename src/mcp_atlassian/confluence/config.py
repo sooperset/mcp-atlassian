@@ -49,7 +49,8 @@ class ConfluenceConfig:
     socks_proxy: str | None = None  # SOCKS proxy URL (optional)
     proxy_wpad_enable: bool = False  # Whether to load PAC/WPAD configuration
     proxy_wpad_url: str | None = None  # PAC URL used when WPAD is enabled
-    custom_headers: dict[str, str] | None = None  # Custom HTTP headers
+    # Custom HTTP headers; can carry a token (e.g. Authorization).
+    custom_headers: dict[str, str] | None = field(default=None, repr=False)
     passthrough_headers: list[str] | None = None  # Request headers to pass through
     client_cert: str | None = None  # Client certificate file path (.pem)
     client_key: str | None = None  # Client private key file path (.pem)

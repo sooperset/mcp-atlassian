@@ -466,6 +466,7 @@ def test_repr_does_not_leak_secrets():
         api_token="confluence-api-token-SECRET",
         personal_token="confluence-personal-token-SECRET",
         client_key_password="confluence-key-password-SECRET",
+        custom_headers={"Authorization": "Bearer confluence-header-SECRET"},
         oauth_config=oauth_config,
     )
 
@@ -477,3 +478,4 @@ def test_repr_does_not_leak_secrets():
     assert "oauth-client-secret-SECRET" not in rendered
     assert "oauth-refresh-token-SECRET" not in rendered
     assert "oauth-access-token-SECRET" not in rendered
+    assert "confluence-header-SECRET" not in rendered
