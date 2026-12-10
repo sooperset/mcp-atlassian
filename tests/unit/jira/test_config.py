@@ -747,6 +747,7 @@ def test_repr_does_not_leak_secrets():
         api_token="jira-api-token-SECRET",
         personal_token="jira-personal-token-SECRET",
         client_key_password="jira-key-password-SECRET",
+        custom_headers={"Authorization": "Bearer jira-header-SECRET"},
     )
 
     rendered = repr(config)
@@ -754,3 +755,4 @@ def test_repr_does_not_leak_secrets():
     assert "jira-api-token-SECRET" not in rendered
     assert "jira-personal-token-SECRET" not in rendered
     assert "jira-key-password-SECRET" not in rendered
+    assert "jira-header-SECRET" not in rendered
