@@ -29,6 +29,69 @@ class TestPagesMixin:
             mixin.preprocessor = confluence_client.preprocessor
             return mixin
 
+    def test_get_page_status_without_options(self, pages_mixin: PagesMixin) -> None:
+        """A viewer can read an unset status without requesting edit options."""
+        pages_mixin.confluence.get.return_value = {"contentState": {}}
+
+        assert pages_mixin.get_page_status("123") == {"current_status": None}
+        pages_mixin.confluence.get.assert_called_once_with(
+            "https://example.atlassian.net/wiki/rest/api/content/123/state",
+            params={"status": "current"},
+            absolute=True,
+        )
+
+    @pytest.mark.parametrize("already_set", [False, True])
+    def test_set_page_status(self, pages_mixin: PagesMixin, already_set: bool) -> None:
+        """Set Verified by ID, skipping writes if that ID is already set."""
+        verified = {"id": 42, "name": "Verified", "color": "#1d7afc"}
+        pages_mixin.confluence.get.side_effect = [
+            {"contentState": verified if already_set else None},
+            {"spaceContentStates": [verified], "customContentStates": []},
+        ]
+        pages_mixin.confluence.put.return_value = {"contentState": verified}
+
+        assert pages_mixin.set_page_status("123", " verified ") == {
+            "current_status": verified,
+            "changed": not already_set,
+        }
+        url = "https://example.atlassian.net/wiki/rest/api/content/123/state"
+        pages_mixin.confluence.get.assert_called_with(f"{url}/available", absolute=True)
+        if already_set:
+            pages_mixin.confluence.put.assert_not_called()
+        else:
+            pages_mixin.confluence.put.assert_called_once_with(
+                url, params={"status": "current"}, data={"id": 42}, absolute=True
+            )
+
+    @pytest.mark.parametrize(
+        ("custom_statuses", "status", "reason"),
+        [
+            ([], "Missing", "unavailable"),
+            ([{"id": 2, "name": "verified"}], "Verified", "ambiguous"),
+        ],
+    )
+    def test_set_page_status_requires_unique_match(
+        self,
+        pages_mixin: PagesMixin,
+        custom_statuses: list[dict[str, int | str]],
+        status: str,
+        reason: str,
+    ) -> None:
+        """An unknown or ambiguous name never creates or selects a custom status."""
+        pages_mixin.confluence.get.side_effect = [
+            {"contentState": None},
+            {
+                "spaceContentStates": [{"id": 1, "name": "Verified"}],
+                "customContentStates": custom_statuses,
+            },
+        ]
+
+        with pytest.raises(
+            ValueError, match=rf"{reason}.*Available statuses: Verified"
+        ):
+            pages_mixin.set_page_status("123", status)
+        pages_mixin.confluence.put.assert_not_called()
+
     def test_get_page_content(self, pages_mixin):
         """Test getting page content by ID."""
         # Arrange

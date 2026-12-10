@@ -3,15 +3,18 @@
 import json
 import logging
 import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
-from fastmcp import Context
+from fastmcp import Client, Context
+from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.tools import Tool as FastMCPTool
 from mcp.types import Tool as MCPTool
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
@@ -214,6 +217,129 @@ class TestMCPProtocolIntegration:
         assert listed_tool_names & expected_cloud_only_tools == (
             expected_cloud_only_tools if is_cloud else set()
         )
+
+    @pytest.mark.parametrize(
+        ("configured_cloud", "header_url", "read_only", "expected"),
+        [
+            (True, None, False, {"get", "set"}),
+            (True, None, True, {"get"}),
+            (False, None, False, set()),
+            (False, "https://example.atlassian.net/wiki", False, {"get", "set"}),
+            (True, "https://confluence.example.com", False, set()),
+        ],
+    )
+    async def test_page_status_tool_visibility(
+        self,
+        configured_cloud: bool,
+        header_url: str | None,
+        read_only: bool,
+        expected: set[str],
+    ) -> None:
+        """Only Cloud connections advertise status tools; writes need write mode."""
+        confluence_config = MagicMock(spec=ConfluenceConfig)
+        confluence_config.is_cloud = configured_cloud
+        app_context = MainAppContext(
+            full_confluence_config=confluence_config, read_only=read_only
+        )
+        request_context = MagicMock()
+        request_context.request = None
+        request_context.lifespan_context = {"app_lifespan_context": app_context}
+        if header_url:
+            request = Request({"type": "http"})
+            request.state.user_atlassian_auth_type = "pat"
+            request.state.atlassian_service_headers = {
+                "X-Atlassian-Confluence-Url": header_url,
+                "X-Atlassian-Confluence-Personal-Token": "test-token",
+            }
+            request_context.request = request
+
+        with patch.object(main_mcp, "_mcp_server") as mcp_server:
+            mcp_server.request_context = request_context
+            names = {tool.name for tool in await main_mcp._list_tools_mcp()}
+
+        assert "confluence_get_page" in names
+        assert {
+            action
+            for action in ("get", "set")
+            if f"confluence_{action}_page_status" in names
+        } == expected
+
+    @pytest.mark.parametrize("read_only", [False, True])
+    async def test_page_status_tools_with_per_request_cloud_oauth(
+        self, read_only: bool
+    ) -> None:
+        """A request's Cloud ID enables status tools on a URL-less OAuth server."""
+        env = {
+            "ATLASSIAN_OAUTH_ENABLE": "true",
+            "CONFLUENCE_SPACES_FILTER": "TEST",
+            "READ_ONLY_MODE": str(read_only).lower(),
+            "TOOLSETS": "all",
+        }
+        fetcher = MagicMock(spec=ConfluenceFetcher)
+        fetcher.config = ConfluenceConfig(
+            url="https://example.atlassian.net/wiki",
+            auth_type="oauth",
+            spaces_filter="TEST",
+        )
+        verified = {"id": 42, "name": "Verified"}
+        fetcher.get_page_status.return_value = {"current_status": verified}
+        fetcher.set_page_status.return_value = {
+            "current_status": verified,
+            "changed": True,
+        }
+
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch(
+                "mcp_atlassian.servers.confluence.get_confluence_fetcher",
+                AsyncMock(return_value=fetcher),
+            ),
+        ):
+            app = main_mcp.http_app(stateless_http=True)
+            transport = StreamableHttpTransport(
+                "http://localhost/mcp",
+                headers={
+                    "Authorization": "Bearer test-token",
+                    "X-Atlassian-Cloud-Id": "test-cloud-id",
+                },
+                httpx_client_factory=lambda **kwargs: httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), **kwargs
+                ),
+            )
+            async with app.router.lifespan_context(app), Client(transport) as client:
+                names = {tool.name for tool in await client.list_tools()}
+                assert "confluence_get_page_status" in names
+                assert ("confluence_set_page_status" in names) is not read_only
+
+                result = await client.call_tool(
+                    "confluence_get_page_status",
+                    {"page_id": "https://example.atlassian.net/wiki/x/N4CIO"},
+                )
+                assert json.loads(result.content[0].text) == {
+                    "current_status": verified
+                }
+                fetcher.ensure_content_allowed.assert_called_once_with("948469815")
+                fetcher.get_page_status.assert_called_once_with(
+                    "948469815", include_available=False
+                )
+                fetcher.ensure_content_allowed.reset_mock()
+
+                result = await client.call_tool(
+                    "confluence_set_page_status",
+                    {
+                        "page_id": "https://example.atlassian.net/wiki/spaces/TEST/pages/948469815/Title",
+                        "status": "Verified",
+                    },
+                    raise_on_error=False,
+                )
+                assert result.is_error is read_only
+
+        if read_only:
+            fetcher.ensure_content_allowed.assert_not_called()
+            fetcher.set_page_status.assert_not_called()
+        else:
+            fetcher.ensure_content_allowed.assert_called_once_with("948469815")
+            fetcher.set_page_status.assert_called_once_with("948469815", "Verified")
 
     async def test_tool_filtering_uses_header_based_jira_deployment(
         self, atlassian_mcp_server

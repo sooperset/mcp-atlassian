@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from fastmcp import Context
 from mcp.types import BlobResourceContents, EmbeddedResource, ImageContent, TextContent
-from pydantic import BeforeValidator, Field
+from pydantic import AfterValidator, BeforeValidator, Field
 
 from mcp_atlassian.confluence import ConfluenceFetcher
 from mcp_atlassian.confluence.attachments import (
@@ -2999,6 +2999,82 @@ async def create_page_from_template(
     except Exception as e:
         logger.error(f"Error creating page from template {template_id}: {e}")
         raise
+
+
+@confluence_mcp.tool(
+    tags={"confluence", "read", "cloud_only", "toolset:confluence_pages"},
+    annotations={"title": "Get Page Status", "readOnlyHint": True},
+)
+async def get_page_status(
+    ctx: Context,
+    page_id: Annotated[
+        str,
+        Field(description="Page ID, full page URL, or tiny link"),
+        AfterValidator(_resolve_page_id),
+    ],
+    include_available: Annotated[
+        bool,
+        Field(
+            description="Include available statuses (default: false); "
+            "requires page edit permission"
+        ),
+    ] = False,
+) -> str:
+    """Get the published status and optionally available statuses for a Cloud page.
+
+    Args:
+        ctx: The FastMCP context.
+        page_id: The page ID, full page URL, or tiny link.
+        include_available: Whether to include statuses available to the caller.
+
+    Returns:
+        JSON string with the current status (null if unset) and requested options.
+    """
+    fetcher = await get_confluence_fetcher(ctx)
+    result = await run_fetcher_call(
+        fetcher.get_page_status,
+        page_id,
+        include_available=include_available,
+    )
+    return json.dumps(result, indent=2, ensure_ascii=False)
+
+
+@confluence_mcp.tool(
+    tags={"confluence", "write", "cloud_only", "toolset:confluence_pages"},
+    annotations={
+        "title": "Set Page Status",
+        "destructiveHint": False,
+        "idempotentHint": True,
+    },
+)
+@check_write_access
+async def set_page_status(
+    ctx: Context,
+    page_id: Annotated[
+        str,
+        Field(description="Page ID, full page URL, or tiny link"),
+        AfterValidator(_resolve_page_id),
+    ],
+    status: Annotated[
+        str, Field(description="Name of an available status, such as Ready for review")
+    ],
+) -> str:
+    """Set an existing status on a published Confluence Cloud page.
+
+    A status change publishes a new page version without changing the body.
+    Confluence enforces permissions for protected statuses such as Verified.
+
+    Args:
+        ctx: The FastMCP context.
+        page_id: The page ID, full page URL, or tiny link.
+        status: The case-insensitive name of an available status.
+
+    Returns:
+        JSON string with the resulting status and whether it changed.
+    """
+    fetcher = await get_confluence_fetcher(ctx)
+    result = await run_fetcher_call(fetcher.set_page_status, page_id, status)
+    return json.dumps(result, indent=2, ensure_ascii=False)
 
 
 @confluence_mcp.tool(
