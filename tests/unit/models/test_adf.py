@@ -6,6 +6,8 @@ including handling of various inline and block node types,
 and the reverse conversion from Markdown to ADF.
 """
 
+import re
+import time
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -439,6 +441,83 @@ class TestMarkdownToAdf:
         link_mark = next(m for m in link_nodes[0]["marks"] if m["type"] == "link")
         assert link_mark["attrs"]["href"] == "https://example.com"
 
+    def test_link_title(self) -> None:
+        """An optional title follows the URL and is not part of it."""
+        for markdown, href, title in (
+            (
+                '[docs](https://example.com/p "Docs home")',
+                "https://example.com/p",
+                "Docs home",
+            ),
+            (
+                "[docs](https://example.com/p 'Docs home')",
+                "https://example.com/p",
+                "Docs home",
+            ),
+            (
+                "[docs](https://example.com/p (Docs home))",
+                "https://example.com/p",
+                "Docs home",
+            ),
+            # CommonMark allows whitespace between the title and the paren.
+            (
+                '[docs](https://example.com/p "Docs home" )',
+                "https://example.com/p",
+                "Docs home",
+            ),
+            (
+                "[docs](https://example.com/p 'Docs home' )",
+                "https://example.com/p",
+                "Docs home",
+            ),
+            (
+                "[docs](https://example.com/p (Docs home) )",
+                "https://example.com/p",
+                "Docs home",
+            ),
+            # A quoted title may hold the paren that would end the link.
+            (
+                '[docs](https://example.com/p "Docs (home)")',
+                "https://example.com/p",
+                "Docs (home)",
+            ),
+        ):
+            para = markdown_to_adf(markdown)["content"][0]
+            nodes = [n for n in para["content"] if n["type"] == "text"]
+            mark = next(m for m in nodes[0]["marks"] if m["type"] == "link")
+            assert mark["attrs"]["href"] == href, markdown
+            assert mark["attrs"]["title"] == title, markdown
+            # The paren form used to leave a stray ")" behind.
+            assert len(nodes) == 1, markdown
+
+    def test_link_without_title(self) -> None:
+        """A URL containing a space still resolves as one href."""
+        para = markdown_to_adf("[docs](https://example.com/a b)")["content"][0]
+        mark = next(
+            m
+            for n in para["content"]
+            if n["type"] == "text"
+            for m in n.get("marks", [])
+            if m["type"] == "link"
+        )
+        assert mark["attrs"]["href"] == "https://example.com/a b"
+        assert "title" not in mark["attrs"]
+
+    @pytest.mark.parametrize(
+        "markdown",
+        [
+            "[a](x" + " " * 30000 + "y",
+            "[a](x" + " " * 30000 + '"y)',
+            "[a](x" + (" " * 300 + "a") * 100 + " ()",
+        ],
+        ids=["unclosed", "unclosed-title", "spaced-href"],
+    )
+    def test_long_link_bodies_convert_quickly(self, markdown: str) -> None:
+        """Long link bodies, closed or not, convert without backtracking."""
+        start = time.perf_counter()
+        markdown_to_adf(markdown)
+        assert time.perf_counter() - start < 1.0
+
     # -- Mentions -----------------------------------------------------------
 
     def test_mention_modern_account_id(self):
@@ -629,6 +708,162 @@ class TestMarkdownToAdf:
 
         assert len(ordered_lists) == 1
         assert len(ordered_lists[0]["content"]) == 3
+
+    @pytest.mark.parametrize(
+        "md",
+        [
+            "- alpha\n\n- beta\n\n- gamma",
+            "* alpha\n\n* beta\n\n* gamma",
+        ],
+    )
+    def test_bullet_list_with_blank_lines(self, md: str) -> None:
+        """Blank lines between items keep one loose bullet list (mirrors
+        the ordered-list case above -- previously each item became its own
+        single-item bulletList, e.g. GitHub #1695)."""
+        result = markdown_to_adf(md)
+        bullet_lists = [
+            node for node in result["content"] if node["type"] == "bulletList"
+        ]
+        assert len(bullet_lists) == 1
+        assert len(bullet_lists[0]["content"]) == 3
+
+    def test_nested_bullet_list(self) -> None:
+        """Indented bullet items nest under the preceding item instead of
+        falling through to literal paragraph text (GitHub #1129)."""
+        md = "* Fruits\n  * Apples\n  * Bananas"
+        result = markdown_to_adf(md)
+        assert len(result["content"]) == 1
+        top = result["content"][0]
+        assert top["type"] == "bulletList"
+        assert len(top["content"]) == 1
+        fruits_item = top["content"][0]
+        assert fruits_item["content"][0]["type"] == "paragraph"
+        nested = fruits_item["content"][1]
+        assert nested["type"] == "bulletList"
+        nested_texts = [
+            item["content"][0]["content"][0]["text"] for item in nested["content"]
+        ]
+        assert nested_texts == ["Apples", "Bananas"]
+
+    def test_nested_list_mixed_ordered_then_unordered(self) -> None:
+        """An ordered parent can nest an unordered child list."""
+        md = "1. Fruits\n   - Apples\n   - Bananas\n2. Vegetables"
+        result = markdown_to_adf(md)
+        top = result["content"][0]
+        assert top["type"] == "orderedList"
+        assert len(top["content"]) == 2
+        fruits_item = top["content"][0]
+        nested = fruits_item["content"][1]
+        assert nested["type"] == "bulletList"
+        assert len(nested["content"]) == 2
+
+    def test_nested_list_three_levels(self) -> None:
+        """Nesting recurses beyond a single level."""
+        md = "- A\n  - B\n    - C"
+        result = markdown_to_adf(md)
+        level1 = result["content"][0]["content"][0]
+        level2 = level1["content"][1]["content"][0]
+        level3 = level2["content"][1]["content"][0]
+        assert level3["content"][0]["content"][0]["text"] == "C"
+
+    def test_nested_list_inconsistent_child_indent_stays_one_list(self) -> None:
+        """Sibling children at inconsistent indent levels under the same
+        parent (e.g. one line pasted/retyped at a different indent than
+        the others -- a very plausible real-world mistake) must still
+        produce one combined list, not fragment into a separate list node
+        per distinct indent value. For an ordered list, fragmenting also
+        means Jira restarts numbering at 1 for every fragment."""
+        md = "- A\n    1. B\n  2. C\n  3. D"
+        result = markdown_to_adf(md)
+        item_a = result["content"][0]["content"][0]
+        nested_lists = [n for n in item_a["content"] if n["type"] == "orderedList"]
+        assert len(nested_lists) == 1
+        texts = [
+            item["content"][0]["content"][0]["text"]
+            for item in nested_lists[0]["content"]
+        ]
+        assert texts == ["B", "C", "D"]
+
+    def test_nested_list_inconsistent_indent_with_genuine_deeper_level(self) -> None:
+        """Same indent-drift tolerance, but a genuinely deeper line (D,
+        more indented than B/C) must still nest under its own parent (C)
+        rather than being flattened into the merged list."""
+        md = "- A\n    1. B\n  2. C\n      3. D"
+        result = markdown_to_adf(md)
+        item_a = result["content"][0]["content"][0]
+        nested_lists = [n for n in item_a["content"] if n["type"] == "orderedList"]
+        assert len(nested_lists) == 1
+        b_item, c_item = nested_lists[0]["content"]
+        assert b_item["content"][0]["content"][0]["text"] == "B"
+        assert c_item["content"][0]["content"][0]["text"] == "C"
+        d_list = c_item["content"][1]
+        assert d_list["type"] == "orderedList"
+        assert d_list["content"][0]["content"][0]["content"][0]["text"] == "D"
+
+    def test_nested_list_tab_indent(self) -> None:
+        """A tab is treated as four spaces of indent for nesting purposes."""
+        md = "- A\n\t- B"
+        result = markdown_to_adf(md)
+        top_item = result["content"][0]["content"][0]
+        nested = top_item["content"][1]
+        assert nested["type"] == "bulletList"
+        assert nested["content"][0]["content"][0]["content"][0]["text"] == "B"
+
+    def test_nested_list_inside_panel_respects_container_bounds(self) -> None:
+        """Lists inside container blocks stop at the container closing line."""
+        md = ":::info\n- A\n  - B\n\n:::\n- C"
+        result = markdown_to_adf(md)
+        assert len(result["content"]) == 2
+        panel, outside_list = result["content"]
+        assert panel["type"] == "panel"
+        assert len(panel["content"]) == 1
+        inner_list = panel["content"][0]
+        assert inner_list["type"] == "bulletList"
+        assert len(inner_list["content"]) == 1
+        item_a = inner_list["content"][0]
+        assert item_a["content"][0]["content"][0]["text"] == "A"
+        assert item_a["content"][1]["type"] == "bulletList"
+        assert (
+            item_a["content"][1]["content"][0]["content"][0]["content"][0]["text"]
+            == "B"
+        )
+        assert outside_list["type"] == "bulletList"
+        assert outside_list["content"][0]["content"][0]["content"][0]["text"] == "C"
+
+    def test_nested_list_same_indent_mixed_types(self) -> None:
+        """Switching list type at the same nested indent opens a new child list."""
+        md = "- A\n  - B\n  1. C\n  - D\n\n1. E"
+        result = markdown_to_adf(md)
+        assert len(result["content"]) == 2
+        top_bullet, top_ordered = result["content"]
+        assert top_bullet["type"] == "bulletList"
+        item_a = top_bullet["content"][0]
+        child_lists = item_a["content"][1:]
+        assert [c["type"] for c in child_lists] == [
+            "bulletList",
+            "orderedList",
+            "bulletList",
+        ]
+        assert [
+            c["content"][0]["content"][0]["content"][0]["text"] for c in child_lists
+        ] == ["B", "C", "D"]
+        assert top_ordered["type"] == "orderedList"
+        assert top_ordered["content"][0]["content"][0]["content"][0]["text"] == "E"
+
+    def test_deeply_nested_list_converts_without_recursion_error(self) -> None:
+        """Deeply nested lists convert iteratively without hitting RecursionError."""
+        md = "\n".join(f"{' ' * depth}- item {depth}" for depth in range(2000))
+        result = markdown_to_adf(md)
+        node = result["content"][0]
+        depth = 0
+        while True:
+            item = node["content"][0]
+            if len(item["content"]) == 1:
+                break
+            node = item["content"][1]
+            depth += 1
+        assert depth == 1999
+        assert item["content"][0]["content"][0]["text"] == "item 1999"
 
     def test_task_list_checked(self):
         """- [x] items produce a taskList with taskItem state=DONE."""
@@ -1168,3 +1403,228 @@ class TestMarkdownToJiraDispatch:
         """Server/DC path with empty string returns empty string."""
         result = server_client._markdown_to_jira("")
         assert result == ""
+
+
+# --- Linear-time inline scan, explicit stacks -----------------------------
+
+#: The inline regex ``_parse_inline_formatting`` used before its scanner,
+#: with the link alternative rewritten alongside the scanner's title support
+#: to split a link's optional title off its href. A link whose body is not
+#: an href and title keeps the whole body as its href (``link_raw``).
+_STOCK_INLINE_RE = re.compile(
+    r"\[~accountid:(?P<wiki_mention_id>[^\]]+)\]"
+    r"|@\[(?P<display_mention_text>[^\]]+)\]"
+    r"\(accountid:(?P<display_mention_id>[^)]+)\)"
+    r"|`(?P<code_inner>[^`]+)`"
+    r"|\{status:(?:color=(?P<status_color>\w+)\|)?"
+    r"title=(?P<status_title>[^}]+)\}"
+    r"|\*\*(?P<bold_inner>.+?)\*\*"
+    r"|~~(?P<strike_inner>.+?)~~"
+    r"|\[(?P<link_text>[^\]]+)\]\("
+    r"(?:(?P<link_href>[^)\s]+(?:\s+[^)\s\"'(][^)\s]*)*)"
+    r"(?:\s+(?P<link_title>\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
+    r"|(?P<link_raw>[^)]+)\))"
+    r"|(?<!\*)\*(?!\*)(?P<italic_inner>.+?)(?<!\*)\*(?!\*)"
+)
+
+_INLINE_TOKENS = [
+    *"[]()`{}*~@|\n aé_\"'",
+    "[~accountid:",
+    "(accountid:",
+    "{status:",
+    "color=",
+    "title=",
+    "**",
+    "~~",
+    "@[",
+]
+
+
+def _stock_groups(m: re.Match[str]) -> dict[str, str]:
+    """The set groups of a stock match, named as the scanner names them."""
+    groups = {k: v for k, v in m.groupdict().items() if v is not None}
+    if "link_raw" in groups:
+        groups["link_href"] = groups.pop("link_raw")
+    if "link_title" in groups:
+        groups["link_title"] = groups["link_title"][1:-1]
+    return groups
+
+
+def test_inline_matches_like_stock_regex() -> None:
+    import random
+
+    from src.mcp_atlassian.models.jira.adf import _inline_matches
+
+    rng = random.Random(0)
+    for _ in range(30000):
+        text = "".join(rng.choice(_INLINE_TOKENS) for _ in range(rng.randint(0, 24)))
+        stock = [(m.span(), _stock_groups(m)) for m in _STOCK_INLINE_RE.finditer(text)]
+        scanned = [
+            ((m.start, m.end), {k: v for k, v in m.groups.items() if v is not None})
+            for m in _inline_matches(text)
+        ]
+        assert scanned == stock, text
+
+
+def _recursive_adf_to_text(node: Any) -> str | None:
+    """The recursive ``adf_to_text`` for text, hardBreak and codeBlock nodes."""
+    if node is None or isinstance(node, str):
+        return node
+    if isinstance(node, list):
+        texts = [text for item in node if (text := _recursive_adf_to_text(item))]
+        return "\n".join(texts) if texts else None
+    if node.get("type") == "text":
+        return node.get("text", "")
+    if node.get("type") == "hardBreak":
+        return "\n"
+    if node.get("type") == "codeBlock":
+        code = _recursive_adf_to_text(node.get("content", [])) or ""
+        return f"```\n{code}\n```"
+    content = node.get("content")
+    return _recursive_adf_to_text(content) if content else None
+
+
+def test_adf_to_text_joins_like_recursive_walk() -> None:
+    import random
+
+    rng = random.Random(0)
+
+    def tree(depth: int) -> Any:
+        roll = rng.random()
+        if depth == 0 or roll < 0.3:
+            return rng.choice(
+                [
+                    {"type": "text", "text": rng.choice(["", "a", "\n"])},
+                    {"type": "hardBreak"},
+                    {"type": "paragraph"},
+                    rng.choice(["", "s", None]),
+                ]
+            )
+        if roll < 0.55:
+            return [tree(depth - 1) for _ in range(rng.randint(0, 4))]
+        if roll < 0.7:
+            return {"type": "codeBlock", "content": tree(depth - 1)}
+        return {"type": "paragraph", "content": tree(depth - 1)}
+
+    for _ in range(20000):
+        node = tree(rng.randint(0, 6))
+        assert adf_to_text(node) == _recursive_adf_to_text(node), node
+
+
+def test_deeply_nested_adf_converts_to_text() -> None:
+    node: dict[str, Any] = {"type": "text", "text": "deep"}
+    for _ in range(5000):
+        node = {
+            "type": "bulletList",
+            "content": [{"type": "listItem", "content": [node]}],
+        }
+    assert adf_to_text({"type": "doc", "version": 1, "content": [node]}) == "deep"
+
+
+def test_adf_to_text_keeps_little_memory_on_deep_branching_lists() -> None:
+    import tracemalloc
+
+    node: dict[str, Any] = {"type": "text", "text": "a" * 32}
+    for _ in range(1000):
+        paragraph = {
+            "type": "paragraph",
+            "content": [{"type": "text", "text": "b" * 32}],
+        }
+        node = {
+            "type": "bulletList",
+            "content": [{"type": "listItem", "content": [paragraph, node]}],
+        }
+    tracemalloc.start()
+    try:
+        text = adf_to_text({"type": "doc", "content": [node]})
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert text is not None and len(text) == 1001 * 33 - 1
+    # The text is 33 KB; keeping every level's text took 16 MiB.
+    assert peak < 2 * 1024 * 1024
+
+
+def test_nested_expands_and_panels_close_at_the_first_closing_line() -> None:
+    md = "\n".join(
+        [
+            "{expand:outer}",
+            ":::info",
+            "{expand:inner}",
+            "a",
+            "{expand}",
+            "b",
+            ":::",
+            "{expand}",
+            "{expand}",
+        ]
+    )
+    content = markdown_to_adf(md)["content"]
+    # The outer expand ends at the first "{expand}" line; the panel and the
+    # inner expand inside it end there with it.
+    outer, *rest = content
+    panel = outer["content"][0]
+    inner = panel["content"][0]
+    assert (outer["attrs"], panel["attrs"], inner["attrs"]) == (
+        {"title": "outer"},
+        {"panelType": "info"},
+        {"title": "inner"},
+    )
+    assert len(outer["content"]) == len(panel["content"]) == 1
+    assert inner["content"] == [
+        {"type": "paragraph", "content": [{"type": "text", "text": "a"}]}
+    ]
+    # A lone "{expand}" line opens an untitled expand.
+    assert rest == [
+        {"type": "paragraph", "content": [{"type": "text", "text": "b"}]},
+        {"type": "paragraph", "content": [{"type": "text", "text": ":::"}]},
+        {
+            "type": "expand",
+            "attrs": {"title": ""},
+            "content": [{"type": "paragraph", "content": []}],
+        },
+    ]
+
+
+def test_empty_and_unclosed_containers_hold_an_empty_paragraph() -> None:
+    empty = [{"type": "paragraph", "content": []}]
+    assert markdown_to_adf("{expand:x}\n{expand}")["content"][0]["content"] == empty
+    assert markdown_to_adf("{expand:x}")["content"][0]["content"] == empty
+    assert markdown_to_adf(":::note\n\n\n:::")["content"][0]["content"] == empty
+
+
+def test_deeply_nested_expands_convert() -> None:
+    md = "{expand:x}\n" * 3000 + "a\n" + "{expand}\n" * 3000
+    node = markdown_to_adf(md)["content"][0]
+    depth = 0
+    while node["type"] == "expand":
+        node = node["content"][-1]
+        depth += 1
+    assert depth == 3000
+    assert node["content"][0]["text"] == "a"
+
+
+@pytest.mark.parametrize(
+    ("node", "expected"),
+    [
+        ({"type": []}, None),
+        ({"type": {"a": 1}, "content": [{"type": "text", "text": "x"}]}, "x"),
+        (
+            [[{"type": "text", "text": 42}], {"type": "mention", "attrs": None}],
+            TypeError,
+        ),
+        (
+            [{"type": "mention", "attrs": None}, [{"type": "text", "text": 42}]],
+            AttributeError,
+        ),
+    ],
+)
+def test_adf_to_text_keeps_results_and_errors_on_malformed_nodes(
+    node: Any, expected: Any
+) -> None:
+    # The recursive walk returned these, or raised these error types.
+    if isinstance(expected, type) and issubclass(expected, Exception):
+        with pytest.raises(expected):
+            adf_to_text(node)
+    else:
+        assert adf_to_text(node) == expected

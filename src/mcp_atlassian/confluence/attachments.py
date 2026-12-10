@@ -8,14 +8,25 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
+from requests import Response
+from requests.exceptions import HTTPError
+
 from ..models.confluence import ConfluenceAttachment
 from ..utils.io import (
+    deduplicate_filename,
     get_file_root,
     is_in_cwd_root,
     open_confined,
+    sanitize_attachment_filename,
     validate_safe_path,
 )
-from ..utils.urls import resolve_relative_url
+from ..utils.media import (
+    ATTACHMENT_MAX_BYTES,
+    AttachmentTooLargeError,
+    read_capped,
+)
+from ..utils.ssrf_adapter import ensure_attachment_origin
+from ..utils.urls import path_segment, resolve_relative_url
 from .client import ConfluenceClient
 from .protocols import AttachmentsOperationsProto
 from .v2_adapter import ConfluenceV2Adapter
@@ -29,7 +40,117 @@ logger = logging.getLogger("mcp-confluence")
 ATTACHMENT_ID_PATTERN = r"^(att)?\d+$"
 _ATTACHMENT_ID_RE = re.compile(ATTACHMENT_ID_PATTERN)
 
-_DEFAULT_PORTS = {"http": 80, "https": 443}
+#: How much of an error response body is kept in an upload error message.
+_ERROR_BODY_LIMIT = 500
+
+
+def _raise_for_status_with_body(response: Response) -> None:
+    """Raise for an HTTP error status, keeping Confluence's reason in the message.
+
+    ``raise_for_status`` reports the status line only, so the reason Confluence
+    gives in the body (for example a rejected comment) would be lost.
+
+    Args:
+        response: The response to check.
+
+    Raises:
+        HTTPError: If the status is 4xx or 5xx.
+    """
+    try:
+        response.raise_for_status()
+    except HTTPError as e:
+        body = response.text.strip()
+        if not body:
+            raise
+        msg = f"{e}: {body[:_ERROR_BODY_LIMIT]}"
+        raise HTTPError(msg, response=response) from e
+
+
+#: Media type the draw.io macro looks up its diagram attachment by.
+DRAWIO_MEDIA_TYPE = "application/vnd.jgraph.mxfile"
+
+#: How many leading bytes are read to recognise a draw.io diagram.
+_SNIFF_BYTES = 256
+
+
+def _read_head(file_obj: Any) -> bytes:
+    """Return the first bytes of an upload without moving its read position.
+
+    Args:
+        file_obj: Raw bytes or a seekable file object.
+
+    Returns:
+        Up to ``_SNIFF_BYTES`` leading bytes, or ``b""`` if they cannot be read
+        without consuming the stream.
+    """
+    if isinstance(file_obj, bytes | bytearray | memoryview):
+        return bytes(file_obj[:_SNIFF_BYTES])
+    seekable = getattr(file_obj, "seekable", None)
+    if not callable(seekable) or not hasattr(file_obj, "read"):
+        return b""
+    try:
+        if not seekable():
+            return b""
+        pos = file_obj.tell()
+        head = file_obj.read(_SNIFF_BYTES)
+        file_obj.seek(pos)
+    except (OSError, ValueError):
+        return b""
+    if isinstance(head, str):
+        return head.encode("utf-8", "ignore")
+    return bytes(head) if isinstance(head, bytes | bytearray) else b""
+
+
+def _is_drawio_diagram(head: bytes) -> bool:
+    """Tell whether content starts like a draw.io diagram (``<mxfile``).
+
+    Args:
+        head: Leading bytes of the content.
+
+    Returns:
+        True if the content is a draw.io diagram.
+    """
+    head = head.removeprefix(b"\xef\xbb\xbf").lstrip()
+    if head.startswith(b"<?xml"):
+        head = head.partition(b"?>")[2].lstrip()
+    return head.startswith(b"<mxfile")
+
+
+def _guess_attachment_content_type(filename: str, file_obj: Any) -> str:
+    """Pick the multipart Content-Type for an attachment upload.
+
+    Confluence Server/DC stores the part's type as the attachment's media
+    type. The draw.io macro finds its diagram by
+    ``application/vnd.jgraph.mxfile`` and shows "Error: 404" for one stored as
+    ``application/octet-stream``. draw.io names a diagram attachment after the
+    diagram title, without an extension, so it is recognised by its
+    ``<mxfile`` header before the filename is consulted: a title such as
+    ``Network.com`` must not be taken for an extension.
+
+    Args:
+        filename: Name of the attachment.
+        file_obj: Raw bytes or a seekable file object to upload. A file
+            object's read position is left unchanged.
+
+    Returns:
+        The media type to send, ``application/octet-stream`` if none is known.
+    """
+    if filename.lower().endswith(".drawio") or _is_drawio_diagram(_read_head(file_obj)):
+        return DRAWIO_MEDIA_TYPE
+    return mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+
+#: Key under which ``_send_attachment_request`` reports, on the attachment it
+#: returns, that the file was stored but its comment was not.
+_COMMENT_WARNING_KEY = "mcp_comment_warning"
+
+
+def _comment_warning(attachment: Any) -> dict[str, str]:
+    """Return the ``warning`` entry for an upload result, if there is one."""
+    warning = (
+        attachment.get(_COMMENT_WARNING_KEY) if isinstance(attachment, dict) else None
+    )
+    return {"warning": warning} if warning else {}
 
 
 def validate_attachment_id(attachment_id: str) -> str:
@@ -53,13 +174,6 @@ def validate_attachment_id(attachment_id: str) -> str:
         )
         raise ValueError(msg)
     return attachment_id
-
-
-def _origin(url: str) -> tuple[str, str, int | None]:
-    parts = urllib.parse.urlsplit(url)
-    scheme = parts.scheme.lower()
-    port = parts.port if parts.port is not None else _DEFAULT_PORTS.get(scheme)
-    return scheme, (parts.hostname or "").lower(), port
 
 
 class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
@@ -100,15 +214,12 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             url: The absolute URL about to be fetched.
 
         Raises:
-            ValueError: If *url* is not on the configured Confluence origin.
+            ValueError: If *url* is not on the Confluence origin or under
+                MCP_ALLOWED_URL_DOMAINS.
         """
-        allowed = {_origin(self.config.url)}
-        client_url = getattr(self.confluence, "url", None)
-        if isinstance(client_url, str) and client_url:
-            allowed.add(_origin(client_url))
-        if _origin(url) not in allowed:
-            msg = f"Refusing to fetch attachment from a different host: {url}"
-            raise ValueError(msg)
+        ensure_attachment_origin(
+            url, (self.config.url, getattr(self.confluence, "url", None))
+        )
 
     def _resolve_attachment_download_url(
         self,
@@ -172,8 +283,8 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
         # /download/attachments/... paths. See:
         # https://developer.atlassian.com/cloud/confluence/rest/v1/api-group-content---attachments/
         v1_url = (
-            f"{base}/rest/api/content/{content_id}"
-            f"/child/attachment/{attachment_id}/download"
+            f"{base}/rest/api/content/{path_segment(content_id)}"
+            f"/child/attachment/{path_segment(attachment_id)}/download"
         )
         # Keep only the documented ``version`` query param (the endpoint honours
         # it) so a version-specific link still resolves to that version; drop the
@@ -244,6 +355,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                     "id": attachment.get("id")
                     if isinstance(attachment, dict)
                     else None,
+                    **_comment_warning(attachment),
                 }
             else:
                 logger.error(
@@ -296,13 +408,14 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             result = self.upload_attachment(content_id, file_path, comment, minor_edit)
 
             if result.get("success"):
-                uploaded.append(
-                    {
-                        "filename": result.get("filename"),
-                        "size": result.get("size"),
-                        "id": result.get("id"),
-                    }
-                )
+                entry = {
+                    "filename": result.get("filename"),
+                    "size": result.get("size"),
+                    "id": result.get("id"),
+                }
+                if warning := result.get("warning"):
+                    entry["warning"] = warning
+                uploaded.append(entry)
             else:
                 failed.append(
                     {
@@ -312,7 +425,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 )
 
         return {
-            "success": True,
+            "success": bool(uploaded),
             "content_id": content_id,
             "total": len(file_paths),
             "uploaded": uploaded,
@@ -380,6 +493,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                     "id": attachment.get("id")
                     if isinstance(attachment, dict)
                     else None,
+                    **_comment_warning(attachment),
                 }
 
             logger.error(
@@ -405,6 +519,9 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
 
         Returns:
             The raw bytes of the attachment, or None on failure.
+
+        Raises:
+            AttachmentTooLargeError: The body passed the inline size limit.
         """
         if not url:
             logger.error("No URL provided for attachment fetch")
@@ -414,18 +531,24 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             self._ensure_same_origin(url)
             logger.info(f"Fetching attachment from {url}")
             response = self.confluence._session.get(url, stream=True)
-            response.raise_for_status()
+            try:
+                response.raise_for_status()
 
-            chunks: list[bytes] = []
-            for chunk in response.iter_content(chunk_size=8192):
-                chunks.append(chunk)
+                data = read_capped(response, ATTACHMENT_MAX_BYTES)
+                logger.info(
+                    f"Successfully fetched attachment from {url} "
+                    f"(size: {len(data)} bytes)"
+                )
+                return data
+            finally:
+                response.close()
 
-            data = b"".join(chunks)
-            logger.info(
-                f"Successfully fetched attachment from {url} (size: {len(data)} bytes)"
+        except AttachmentTooLargeError:
+            logger.warning(
+                f"Attachment from {url} is larger than "
+                f"{ATTACHMENT_MAX_BYTES} bytes; stopped reading"
             )
-            return data
-
+            raise
         except Exception as e:
             logger.error(f"Error fetching attachment: {str(e)}")
             return None
@@ -474,14 +597,17 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
 
             # Use the Confluence session to download the file
             response = self.confluence._session.get(url, stream=True)
-            response.raise_for_status()
+            try:
+                response.raise_for_status()
 
-            # Write the file to disk. open_confined re-checks the boundary on
-            # the descriptor it opens, so a symlink swapped in since the
-            # validation above cannot redirect the write.
-            with open_confined(target_path, "wb") as f:
-                for chunk in response.iter_content(chunk_size=8192):
-                    f.write(chunk)
+                # Write the file to disk. open_confined re-checks the boundary
+                # on the descriptor it opens, so a symlink swapped in since the
+                # validation above cannot redirect the write.
+                with open_confined(target_path, "wb") as f:
+                    for chunk in response.iter_content(chunk_size=8192):
+                        f.write(chunk)
+            finally:
+                response.close()
 
             # Verify the file was created
             if os.path.exists(target_path):
@@ -554,6 +680,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
         # Download each attachment
         downloaded = []
         failed = []
+        used_filenames: set[str] = set()
 
         for attachment in attachments:
             if not attachment.download_url:
@@ -566,8 +693,13 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 )
                 continue
 
-            # Create a safe filename
-            safe_filename = Path(attachment.title).name
+            # Create a safe filename, disambiguating two different attachment
+            # titles that happen to sanitize to the same one (e.g. a literal
+            # colon vs. an underscore in otherwise-identical names) so the
+            # second download doesn't silently overwrite the first.
+            safe_filename = deduplicate_filename(
+                sanitize_attachment_filename(attachment.title), used_filenames
+            )
             file_path = target_path / safe_filename
 
             # Resolve to an absolute URL (and optionally the v1 endpoint)
@@ -649,7 +781,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 )
                 # V1 API doesn't support filtering - fetch all, then filter client-side
                 response = self.confluence.get_attachments_from_content(
-                    content_id, start=start, limit=limit
+                    path_segment(content_id), start=start, limit=limit
                 )
 
             attachments = response.get("results", [])
@@ -764,6 +896,41 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             )
             raise
 
+    def _find_attachments_by_filename(
+        self,
+        content_id: str,
+        filename: str,
+        *,
+        list_url: str,
+        headers: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        """Find the attachments on ``content_id`` whose title is ``filename``.
+
+        Replacing an existing attachment needs its id. Under Cloud OAuth the v1
+        list endpoint answers 410 Gone, so ask the v2 API there and keep the v1
+        GET for token, basic, and Server/DC auth.
+        """
+        v2_adapter = self._v2_adapter
+        if v2_adapter:
+            try:
+                results = v2_adapter.get_page_attachments(
+                    content_id, filename=filename
+                ).get("results", [])
+                return [r for r in results if isinstance(r, dict)]
+            except Exception as e:
+                logger.warning(
+                    f"v2 attachment lookup for '{filename}' on {content_id} "
+                    f"failed, falling back to v1: {e}"
+                )
+
+        encoded_filename = urllib.parse.quote(filename, safe="")
+        att_list = self.confluence._session.get(
+            f"{list_url}?filename={encoded_filename}",
+            headers=headers,
+        )
+        att_list.raise_for_status()
+        return att_list.json().get("results", [])
+
     def _send_attachment_request(
         self,
         content_id: str,
@@ -792,17 +959,30 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             Attachment metadata dict.
         """
 
-        def make_files(content: Any) -> dict[str, Any]:
-            # Confluence Cloud rejects a file part without a Content-Type
-            # (HTTP 415 on /child/attachment/{id}/data), so always send one.
-            mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        def make_files(
+            content: Any, part_comment: str | None, part_type: str | None = None
+        ) -> dict[str, Any]:
+            # Confluence Cloud rejects a file part without a Content-Type (HTTP 415
+            # on /child/attachment/{id}/data), so always send one. Server/DC keeps
+            # it as the attachment's media type, which the draw.io macro relies on.
+            mime_type = part_type or _guess_attachment_content_type(filename, file_obj)
             files: dict[str, Any] = {"file": (filename, content, mime_type)}
-            if comment:
-                files["comment"] = (None, comment, "text/plain; charset=utf-8")
+            if part_comment:
+                files["comment"] = (None, part_comment, "text/plain; charset=utf-8")
             return files
 
+        # Confluence Cloud reads the create endpoint's comment field as a
+        # comma-separated list with one entry per file, and answers HTTP 400
+        # ("Must be same number of attachment files and comments") when a
+        # single comment contains a comma. No escaping is accepted. The
+        # new-version endpoint and the properties update take the text as it
+        # is, so such a comment is left out of the create and set afterwards.
+        deferred_comment = (
+            comment if comment and "," in comment and self.config.is_cloud else None
+        )
+
         base_url = self._rest_base_url()
-        url = f"{base_url}/rest/api/content/{content_id}/child/attachment"
+        url = f"{base_url}/rest/api/content/{path_segment(content_id)}/child/attachment"
 
         # Server/DC requires "no-check" (with hyphen) to bypass XSRF validation.
         headers = {"X-Atlassian-Token": "no-check"}
@@ -814,8 +994,12 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
         # Use POST to create a new attachment on Server/DC. PUT on the list
         # endpoint is not supported by Confluence Server/DC.
         response = self.confluence._session.post(
-            url, headers=headers, files=make_files(file_obj), data=data
+            url,
+            headers=headers,
+            files=make_files(file_obj, None if deferred_comment else comment),
+            data=data,
         )
+        created = True
 
         # Server/DC returns HTTP 400 for an existing attachment name. Look up the
         # attachment ID and POST to its /data endpoint to create a new version.
@@ -824,29 +1008,46 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 f"Attachment '{filename}' already exists on content {content_id}, "
                 "updating existing attachment version"
             )
-            encoded_filename = urllib.parse.quote(filename, safe="")
-            att_list = self.confluence._session.get(
-                f"{url}?filename={encoded_filename}",
-                headers=headers,
+            att_results = self._find_attachments_by_filename(
+                content_id, filename, list_url=url, headers=headers
             )
-            att_list.raise_for_status()
-            att_results = att_list.json().get("results", [])
             if att_results:
                 if hasattr(file_obj, "seek"):
                     file_obj.seek(0)
                 att_id = att_results[0]["id"]
                 update_url = (
-                    f"{base_url}/rest/api/content/{content_id}"
-                    f"/child/attachment/{att_id}/data"
+                    f"{base_url}/rest/api/content/{path_segment(content_id)}"
+                    f"/child/attachment/{path_segment(att_id)}/data"
                 )
                 response = self.confluence._session.post(
                     update_url,
                     headers=headers,
-                    files=make_files(file_obj),
+                    files=make_files(file_obj, comment),
                     data=data,
                 )
+                # Cloud rejects some otherwise correct part types when the
+                # upload creates a new version of an existing attachment
+                # (HTTP 415, see CONFCLOUD-85383); application/octet-stream is
+                # the documented workaround, so the version POST is retried
+                # once with it. The create POST keeps the guessed type.
+                if response.status_code == 415 and self.config.is_cloud:
+                    logger.debug(
+                        f"Attachment '{filename}' new version rejected with 415, "
+                        "retrying the file part as application/octet-stream"
+                    )
+                    if hasattr(file_obj, "seek"):
+                        file_obj.seek(0)
+                    response = self.confluence._session.post(
+                        update_url,
+                        headers=headers,
+                        files=make_files(
+                            file_obj, comment, part_type="application/octet-stream"
+                        ),
+                        data=data,
+                    )
+                created = False
 
-        response.raise_for_status()
+        _raise_for_status_with_body(response)
 
         # Parse response
         result = response.json()
@@ -854,8 +1055,63 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
         # Return first result if it's a list
         if isinstance(result, dict) and "results" in result:
             results = result.get("results", [])
-            return results[0] if results else result
-        return result
+            attachment = results[0] if results else result
+        else:
+            attachment = result
+
+        if deferred_comment and created:
+            warning = self._set_attachment_comment(
+                content_id, attachment, deferred_comment, minor_edit
+            )
+            if warning:
+                attachment[_COMMENT_WARNING_KEY] = warning
+        return attachment
+
+    def _set_attachment_comment(
+        self,
+        content_id: str,
+        attachment: dict[str, Any],
+        comment: str,
+        minor_edit: bool,
+    ) -> str | None:
+        """Set the comment of a just-created attachment through its properties.
+
+        The properties update does not create a new attachment version.
+
+        Args:
+            content_id: The ID of the content the attachment belongs to.
+            attachment: The attachment as returned by the create request.
+            comment: The comment text.
+            minor_edit: Whether this is a minor edit.
+
+        Returns:
+            ``None`` when the comment was set, otherwise why it was not.
+        """
+        attachment_id = attachment.get("id")
+        try:
+            validate_attachment_id(str(attachment_id))
+            response = self.confluence._session.put(
+                f"{self._rest_base_url()}/rest/api/content/{path_segment(content_id)}"
+                f"/child/attachment/{path_segment(attachment_id)}",
+                json={
+                    "id": attachment_id,
+                    "type": "attachment",
+                    # The current version number: only a new file needs the next.
+                    "version": {
+                        "number": (attachment.get("version") or {}).get("number", 1),
+                        "minorEdit": minor_edit,
+                    },
+                    "metadata": {"comment": comment},
+                },
+            )
+            _raise_for_status_with_body(response)
+        except Exception as e:
+            logger.warning(
+                f"Attachment {attachment_id} was uploaded to content {content_id} "
+                f"but its comment could not be set: {e}"
+            )
+            return f"The attachment was uploaded but its comment was not set: {e}"
+        return None
 
     def delete_attachment(self, attachment_id: str) -> dict[str, Any]:
         """
@@ -888,7 +1144,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 )
                 # Use v1 API endpoint for deletion
                 base_url = self._rest_base_url()
-                url = f"{base_url}/rest/api/content/{attachment_id}"
+                url = f"{base_url}/rest/api/content/{path_segment(attachment_id)}"
                 response = self.confluence._session.delete(url)
                 response.raise_for_status()
 

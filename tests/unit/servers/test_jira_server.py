@@ -13,6 +13,7 @@ import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client import FastMCPTransport
 from fastmcp.exceptions import ToolError
+from mcp.types import BlobResourceContents, EmbeddedResource, TextContent
 from starlette.requests import Request
 
 from src.mcp_atlassian.jira import JiraFetcher
@@ -1213,6 +1214,86 @@ async def test_create_issue_additional_fields_non_dict_json(jira_client):
             },
         )
     assert "not a JSON object" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("components", "extra_components", "expected"),
+    [
+        (None, [{"id": "10688"}], [{"id": "10688"}]),
+        ("Frontend", [{"id": "10688"}], ["Frontend", {"id": "10688"}]),
+        ("Frontend", "API, UI", ["Frontend", "API", "UI"]),
+    ],
+    ids=["ids_only", "param_and_ids", "param_and_names"],
+)
+@pytest.mark.anyio
+async def test_create_issue_components_in_additional_fields(
+    jira_client, mock_jira_fetcher, components, extra_components, expected
+):
+    """components in additional_fields no longer collides with the parameter.
+
+    Regression test for #1796 (got multiple values for keyword argument).
+    """
+    args = {
+        "project_key": "TEST",
+        "summary": "Test issue",
+        "issue_type": "Task",
+        "additional_fields": json.dumps(
+            {"components": extra_components, "labels": ["x"]}
+        ),
+    }
+    if components is not None:
+        args["components"] = components
+
+    await jira_client.call_tool("jira_create_issue", args)
+
+    kwargs = mock_jira_fetcher.create_issue.call_args.kwargs
+    assert kwargs["components"] == expected
+    assert kwargs["labels"] == ["x"]
+
+
+@pytest.mark.parametrize(
+    ("name", "param_value", "extra_value", "expected"),
+    [
+        ("description", None, "From fields", "From fields"),
+        ("assignee", None, "user@example.com", "user@example.com"),
+        ("summary", "Test issue", "Test issue", "Test issue"),
+        ("project_key", "TEST", "TEST", "TEST"),
+        ("issue_type", "Task", "Task", "Task"),
+    ],
+)
+@pytest.mark.anyio
+async def test_create_issue_named_param_in_additional_fields(
+    jira_client, mock_jira_fetcher, name, param_value, extra_value, expected
+):
+    """A named parameter repeated in additional_fields is passed once (#1796)."""
+    args = {"project_key": "TEST", "summary": "Test issue", "issue_type": "Task"}
+    if param_value is not None:
+        args[name] = param_value
+    args["additional_fields"] = json.dumps({name: extra_value})
+
+    await jira_client.call_tool("jira_create_issue", args)
+
+    assert mock_jira_fetcher.create_issue.call_args.kwargs[name] == expected
+
+
+@pytest.mark.anyio
+async def test_create_issue_conflicting_param_in_additional_fields(
+    jira_client, mock_jira_fetcher
+):
+    """A parameter and additional_fields that disagree are rejected (#1796)."""
+    with pytest.raises(ToolError) as excinfo:
+        await jira_client.call_tool(
+            "jira_create_issue",
+            {
+                "project_key": "TEST",
+                "summary": "Test issue",
+                "issue_type": "Task",
+                "description": "From parameter",
+                "additional_fields": '{"description": "From fields"}',
+            },
+        )
+    assert "'description' is set both as a parameter" in str(excinfo.value)
+    mock_jira_fetcher.create_issue.assert_not_called()
 
 
 @pytest.mark.anyio
@@ -2749,6 +2830,26 @@ async def test_update_issue_additional_fields_non_dict_json(jira_client):
     assert "not a JSON object" in str(excinfo.value)
 
 
+@pytest.mark.parametrize(
+    "reserved_key", ["self", "fields", "return_fields", "issue_key"]
+)
+@pytest.mark.anyio
+async def test_update_issue_additional_fields_rejects_reserved_keys(
+    jira_client, reserved_key
+):
+    """Field names that are update_issue's own parameters get a clear error."""
+    with pytest.raises(ToolError) as excinfo:
+        await jira_client.call_tool(
+            "jira_update_issue",
+            {
+                "issue_key": "TEST-123",
+                "additional_fields": json.dumps({reserved_key: "anything"}),
+            },
+        )
+    assert reserved_key in str(excinfo.value)
+    assert "got multiple values" not in str(excinfo.value)
+
+
 @pytest.mark.parametrize("additional_fields", ["", " \t\n"])
 @pytest.mark.anyio
 async def test_update_issue_additional_fields_blank_string(
@@ -3375,13 +3476,13 @@ async def test_update_issue_default_return_fields(jira_client, mock_jira_fetcher
     assert call_kwargs["return_fields"] == "*all"
 
 
-# --- Tests for download_attachments 50 MB size limit ---
+# --- jira_download_attachments tests ---
 
 
 @pytest.mark.anyio
 async def test_download_attachments_skips_oversized_at_server_layer(
-    jira_client, mock_jira_fetcher
-):
+    jira_client: Client, mock_jira_fetcher: MagicMock
+) -> None:
     """Server-layer fallback: attachment data bytes > 50MB are caught."""
     oversized_data = b"x" * (50 * 1024 * 1024 + 1)
 
@@ -3391,8 +3492,8 @@ async def test_download_attachments_skips_oversized_at_server_layer(
         "total": 1,
         "attachments": [
             {
-                "filename": "huge.bin",
-                "content_type": "application/octet-stream",
+                "filename": "huge.md",
+                "content_type": "text/markdown",
                 "size": len(oversized_data),
                 "data": oversized_data,
             }
@@ -3402,22 +3503,25 @@ async def test_download_attachments_skips_oversized_at_server_layer(
 
     response = await jira_client.call_tool(
         "jira_download_attachments",
-        {"issue_key": "TEST-123"},
+        {"issue_key": "TEST-123", "decode_text": True},
     )
 
-    # The summary text should be first
-    summary = json.loads(response.content[0].text)
+    # The oversized attachment is reported in the summary, with no payload.
+    (summary_content,) = response.content
+    assert isinstance(summary_content, TextContent)
+    summary = json.loads(summary_content.text)
     assert summary["success"] is True
-    # The oversized attachment should be in the failed list, not embedded
+    assert summary["downloaded"] == 0
     assert len(summary["failed"]) == 1
     assert "50 MB" in summary["failed"][0]["error"]
-    # No EmbeddedResource should be returned for the oversized attachment
-    assert len(response.content) == 1  # Only the text summary, no resource
 
 
 @pytest.mark.anyio
-async def test_download_attachments_allows_normal_size(jira_client, mock_jira_fetcher):
-    """Normal-size attachments pass through fine at server layer."""
+@pytest.mark.parametrize("options", [{}, {"decode_text": False}])
+async def test_download_attachments_defaults_to_base64(
+    jira_client: Client, mock_jira_fetcher: MagicMock, options: dict[str, bool]
+) -> None:
+    """Text attachments keep their original response unless decoding is requested."""
     normal_data = b"normal content"
 
     mock_jira_fetcher.get_issue_attachment_contents.return_value = {
@@ -3437,15 +3541,134 @@ async def test_download_attachments_allows_normal_size(jira_client, mock_jira_fe
 
     response = await jira_client.call_tool(
         "jira_download_attachments",
-        {"issue_key": "TEST-123"},
+        {"issue_key": "TEST-123", **options},
     )
 
-    summary = json.loads(response.content[0].text)
+    summary_content, payload = response.content
+    assert isinstance(summary_content, TextContent)
+    summary = json.loads(summary_content.text)
     assert summary["success"] is True
     assert summary["downloaded"] == 1
     assert len(summary["failed"]) == 0
-    # Should have text summary + 1 non-image attachment payload (TextContent)
-    assert len(response.content) == 2
+    assert isinstance(payload, TextContent)
+    assert json.loads(payload.text) == {
+        "success": True,
+        "issue_key": "TEST-123",
+        "filename": "small.txt",
+        "mime_type": "text/plain",
+        "encoding": "base64",
+        "content": base64.b64encode(normal_data).decode("ascii"),
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("filename", "mime_type"),
+    [
+        ("decision.md", 'Text/Markdown; charset="utf-8"'),
+        ("report.MD", "application/octet-stream"),
+        ("export.csv", None),
+        ("export", "application/json"),
+        ("export", "application/vnd.example+xml"),
+        ("config", "application/yaml"),
+        ("config", "application/vnd.example+yaml"),
+        ("empty.txt", "text/plain; charset=us-ascii"),
+    ],
+)
+async def test_download_attachments_decodes_text(
+    jira_client: Client,
+    mock_jira_fetcher: MagicMock,
+    filename: str,
+    mime_type: str | None,
+) -> None:
+    """Opt-in returns the filename and exact decoded UTF-8 body."""
+    body = "" if filename == "empty.txt" else "# Entscheidung\r\n\r\nGröße: 42 €\r\n"
+    data = body.encode("utf-8")
+    mock_jira_fetcher.get_issue_attachment_contents.return_value = {
+        "success": True,
+        "issue_key": "TEST-123",
+        "total": 1,
+        "attachments": [
+            {"filename": filename, "content_type": mime_type, "data": data},
+        ],
+        "failed": [],
+    }
+
+    response = await jira_client.call_tool(
+        "jira_download_attachments",
+        {"issue_key": "TEST-123", "decode_text": True},
+    )
+
+    summary, payload = response.content
+    assert isinstance(summary, TextContent)
+    assert json.loads(summary.text)["downloaded"] == 1
+    assert isinstance(payload, TextContent)
+    assert payload.text == f"Attachment: {filename}\n\n{body}"
+
+
+@pytest.mark.anyio
+async def test_download_attachments_decode_text_mixed_batch(
+    jira_client: Client, mock_jira_fetcher: MagicMock
+) -> None:
+    """Text, images and Base64 fallback keep their input order and names."""
+    files = [
+        ("first.md", "text/markdown", b"# First\n"),
+        ("screenshot.png", "application/octet-stream", b"\x89PNG\r\n\x1a\n"),
+        ("archive.zip", "application/zip", b"PK\x03\x04fake zip bytes"),
+        ("cafe.md", "text/markdown", b"Caf\xe9"),
+        ("latin1.txt", "text/plain; charset=iso-8859-1", b"\xc2\xa3"),
+        ("bad-charset.txt", 'text/plain; charset="\x00"', b"Plain ASCII"),
+        ("misleading.md", "application/pdf", b"%PDF-1.7"),
+        ("binary.md", "application/octet-stream", b"text\x00binary"),
+        ("last.txt", "text/plain", b"Last\n"),
+    ]
+    mock_jira_fetcher.get_issue_attachment_contents.return_value = {
+        "success": True,
+        "issue_key": "TEST-123",
+        "total": len(files),
+        "attachments": [
+            {"filename": filename, "content_type": mime_type, "data": data}
+            for filename, mime_type, data in files
+        ],
+        "failed": [],
+    }
+
+    response = await jira_client.call_tool(
+        "jira_download_attachments",
+        {"issue_key": "TEST-123", "decode_text": True},
+    )
+
+    summary, first, image, *fallbacks, last = response.content
+    assert isinstance(summary, TextContent)
+    assert json.loads(summary.text) == {
+        "success": True,
+        "issue_key": "TEST-123",
+        "total": len(files),
+        "downloaded": len(files),
+        "failed": [],
+    }
+    assert isinstance(first, TextContent)
+    assert first.text == "Attachment: first.md\n\n# First\n"
+    assert isinstance(last, TextContent)
+    assert last.text == "Attachment: last.txt\n\nLast\n"
+    assert isinstance(image, EmbeddedResource)
+    assert isinstance(image.resource, BlobResourceContents)
+    assert str(image.resource.uri) == "attachment:///TEST-123/screenshot.png"
+    assert image.resource.mimeType == "image/png"
+    assert base64.b64decode(image.resource.blob) == files[1][2]
+
+    for payload, (filename, mime_type, data) in zip(
+        fallbacks, files[2:-1], strict=True
+    ):
+        assert isinstance(payload, TextContent)
+        assert json.loads(payload.text) == {
+            "success": True,
+            "issue_key": "TEST-123",
+            "filename": filename,
+            "mime_type": mime_type,
+            "encoding": "base64",
+            "content": base64.b64encode(data).decode("ascii"),
+        }
 
 
 @pytest.mark.anyio
@@ -3760,6 +3983,28 @@ async def test_add_comment_restricted_visibility_with_client_default_false(
 
     result = json.loads(response.content[0].text)
     assert result["id"] == "10001"
+
+
+@pytest.mark.anyio
+async def test_add_comment_empty_visibility_keeps_explicit_false(
+    jira_client, mock_jira_fetcher
+):
+    """An empty visibility object restricts nothing, so it is no reason to
+    drop public=false: dropping it posted an intended-internal note as an
+    ordinary customer-visible comment."""
+    mock_jira_fetcher._is_internal_only_project.return_value = False
+
+    await jira_client.call_tool(
+        "jira_add_comment",
+        {
+            "issue_key": "TEST-123",
+            "body": "Test comment body",
+            "visibility": "{}",
+            "public": False,
+        },
+    )
+
+    assert mock_jira_fetcher.add_comment.call_args.kwargs["public"] is False
 
 
 @pytest.mark.anyio
@@ -5367,3 +5612,153 @@ async def test_jira_analysis_tools_return_structured_errors(
 
     assert content["success"] is False
     assert content["error"] == "service unavailable"
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+async def test_get_issue_images_stop_at_the_per_call_byte_limit(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    """Images past the per-call byte limit are reported, not downloaded."""
+    import sys
+
+    from src.mcp_atlassian.models.jira import JiraAttachment
+    from src.mcp_atlassian.servers import jira as jira_server
+
+    media = sys.modules[jira_server.fetch_and_encode_attachment.__module__]
+    monkeypatch.setattr(media, "ATTACHMENT_CALL_MAX_BYTES", 1000, raising=False)
+    mock_jira_fetcher.get_issue_attachments.return_value = [
+        JiraAttachment(
+            id=str(i),
+            filename=f"p{i}.png",
+            size=400,
+            content_type="image/png",
+            url=f"https://jira.example.com/att/{i}",
+        )
+        for i in range(3)
+    ]
+    mock_jira_fetcher.fetch_attachment_content.return_value = b"x" * 400
+
+    response = await jira_client.call_tool(
+        "jira_get_issue_images", {"issue_key": "TEST-123"}
+    )
+
+    summary = json.loads(response.content[0].text)
+    assert summary["downloaded"] == 2
+    assert [f["filename"] for f in summary["failed"]] == ["p2.png"]
+    assert "for one call" in summary["failed"][0]["error"]
+    assert len(response.content) == 3
+    assert mock_jira_fetcher.fetch_attachment_content.call_count == 2
+
+
+# Tool schemas must describe the markup format that is actually stored (#1594).
+# The env var is read at import time, so each case reloads the server module
+# under a patched environment rather than mutating a live one.
+
+_MARKUP_SCHEMA_FIELDS = [
+    ("create_issue", "description"),
+    ("batch_create_issues", "issues"),
+    ("update_issue", "fields"),
+    ("update_issue", "comment"),
+    ("add_comment", "body"),
+    ("edit_comment", "body"),
+    ("add_worklog", "comment"),
+    ("transition_issue", "comment"),
+]
+
+
+async def _markup_descriptions(monkeypatch, value: str) -> dict[str, str]:
+    """Reload the Jira server with the flag set and return the described fields."""
+    import importlib
+
+    import mcp_atlassian.servers.jira as jira_server
+
+    monkeypatch.setenv("DISABLE_JIRA_MARKUP_TRANSLATION", value)
+    importlib.reload(jira_server)
+    try:
+        tools = {t.name: t for t in await jira_server.jira_mcp.list_tools()}
+        return {
+            f"{name}.{param}": tools[name].parameters["properties"][param][
+                "description"
+            ]
+            for name, param in _MARKUP_SCHEMA_FIELDS
+        }
+    finally:
+        monkeypatch.delenv("DISABLE_JIRA_MARKUP_TRANSLATION", raising=False)
+        importlib.reload(jira_server)
+
+
+@pytest.mark.anyio
+async def test_markup_schemas_say_markdown_by_default(monkeypatch):
+    """With translation on, every write field is still described as Markdown."""
+    described = await _markup_descriptions(monkeypatch, "false")
+
+    for field, description in described.items():
+        assert "Markdown" in description, f"{field} lost its Markdown wording"
+        assert "wiki markup" not in description, (
+            f"{field} advertises wiki markup while translation is enabled"
+        )
+
+
+@pytest.mark.anyio
+async def test_markup_schemas_say_wiki_when_translation_disabled(monkeypatch):
+    """With DISABLE_JIRA_MARKUP_TRANSLATION set, the text is stored verbatim.
+
+    On Server/DC that means wiki markup, so a schema that still says "in
+    Markdown format" tells the model to send the one format that gets stored
+    as literal text.
+    """
+    described = await _markup_descriptions(monkeypatch, "true")
+
+    for field, description in described.items():
+        assert "wiki markup" in description, (
+            f"{field} still advertises Markdown only: {description[:160]}"
+        )
+        assert "in Markdown format" not in description, (
+            f"{field} kept the misleading wording: {description[:160]}"
+        )
+
+
+@pytest.mark.anyio
+async def test_update_issue_example_matches_advertised_format(monkeypatch):
+    """The worked example must match the format each deployment stores.
+
+    With translation disabled, Server/DC stores wiki markup verbatim but Cloud
+    still converts Markdown to ADF, so one wiki-only example would be stored as
+    a literal "h2." paragraph on Cloud.
+    """
+    on = await _markup_descriptions(monkeypatch, "false")
+    off = await _markup_descriptions(monkeypatch, "true")
+
+    assert "## Updated" in on["update_issue.fields"]
+    assert "h2. Updated" not in on["update_issue.fields"]
+
+    fields = off["update_issue.fields"]
+    server_ex = fields.index("Example (Server/DC):")
+    cloud_ex = fields.index("Example (Cloud):")
+    assert "h2. Updated" in fields[server_ex:cloud_ex]
+    assert "## Updated" in fields[cloud_ex:]
+    assert "h2. Updated" not in fields[cloud_ex:]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "value,expected",
+    [("true", True), ("TRUE", True), ("false", False), ("", False), ("1", False)],
+)
+async def test_schema_flag_matches_config_flag(monkeypatch, value, expected):
+    """JiraConfig and the reloaded tool schemas must read the flag identically.
+
+    If these ever diverge the schemas start advertising a format the
+    conversion layer does not actually use, which is the bug in #1594.
+    """
+    from mcp_atlassian.jira.config import JiraConfig
+
+    monkeypatch.setenv("JIRA_URL", "https://jira.example.com")
+    monkeypatch.setenv("JIRA_PERSONAL_TOKEN", "token")
+    monkeypatch.setenv("DISABLE_JIRA_MARKUP_TRANSLATION", value)
+    assert JiraConfig.from_env().disable_jira_markup_translation is expected
+
+    described = await _markup_descriptions(monkeypatch, value)
+    for field, description in described.items():
+        assert ("wiki markup" in description) is expected, field

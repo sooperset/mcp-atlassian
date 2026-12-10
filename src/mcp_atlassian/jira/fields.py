@@ -6,6 +6,7 @@ from typing import Any
 from thefuzz import fuzz
 
 from ..utils import parse_date
+from ..utils.urls import path_segment
 from .client import JiraClient
 from .protocols import EpicOperationsProto, UsersOperationsProto
 
@@ -22,12 +23,16 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
 
     _field_name_to_id_map: dict[str, str] | None = None  # Cache for name -> id mapping
 
-    def get_fields(self, refresh: bool = False) -> list[dict[str, Any]]:
+    def get_fields(
+        self, refresh: bool = False, *, raise_errors: bool = False
+    ) -> list[dict[str, Any]]:
         """
         Get all available fields from Jira.
 
         Args:
             refresh: When True, forces a refresh from the server instead of using cache
+            raise_errors: When True, a failed lookup raises instead of returning
+                an empty list, so callers can tell "no fields" from "unknown".
 
         Returns:
             List of field definitions
@@ -62,6 +67,8 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
 
         except Exception as e:
             logger.error(f"Error getting Jira fields: {str(e)}")
+            if raise_errors:
+                raise
             return []
 
     def _generate_field_map(self, force_regenerate: bool = False) -> dict[str, str]:
@@ -229,7 +236,8 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
 
             # Step 2: Call the correct API method to get field metadata
             meta = self.jira.issue_createmeta_fieldtypes(
-                project=project_key, issue_type_id=issue_type_id
+                project=path_segment(project_key),
+                issue_type_id=path_segment(issue_type_id),
             )
 
             required_fields = {}

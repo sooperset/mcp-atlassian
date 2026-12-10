@@ -239,6 +239,27 @@ def test_get_project_issues_with_start(projects_mixin: ProjectsMixin) -> None:
     )
 
 
+def test_get_project_issues_escapes_quotes_in_project_key(
+    projects_mixin: ProjectsMixin,
+) -> None:
+    """A project_key containing a double quote must not break out of its
+    JQL string literal."""
+    mock_search_result = JiraSearchResult(
+        issues=[], total=0, start_at=0, max_results=50
+    )
+    projects_mixin.search_issues = MagicMock(return_value=mock_search_result)
+
+    malicious_key = 'PROJ" OR project = "SECRET'
+    projects_mixin.get_project_issues(malicious_key)
+
+    projects_mixin.search_issues.assert_called_once_with(
+        'project = "PROJ\\" OR project = \\"SECRET"',
+        start=0,
+        limit=50,
+        include_total=False,
+    )
+
+
 def test_project_exists(projects_mixin: ProjectsMixin, mock_projects: list[dict]):
     """Test project_exists method."""
     # Test with existing project
@@ -816,6 +837,22 @@ def test_get_project_issues_count__project_with_reserved_keyword(
     assert result == 42
     projects_mixin.jira.jql.assert_called_once_with(
         jql='project = "AND"', fields="key", limit=1
+    )
+
+
+def test_get_project_issues_count_escapes_quotes_in_project_key(
+    projects_mixin: ProjectsMixin,
+):
+    """A project_key containing a double quote must not break out of its
+    JQL string literal."""
+    jql_result = {"total": 0}
+    projects_mixin.jira.jql.return_value = jql_result
+
+    malicious_key = 'PROJ" OR project = "SECRET'
+    projects_mixin.get_project_issues_count(malicious_key)
+
+    projects_mixin.jira.jql.assert_called_once_with(
+        jql='project = "PROJ\\" OR project = \\"SECRET"', fields="key", limit=1
     )
 
 
