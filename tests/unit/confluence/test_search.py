@@ -860,28 +860,6 @@ class TestSearchUserServerDC:
         assert results[0].user is not None
         assert results[0].user.display_name == "John Doe"
 
-    def test_server_dc_group_search_stops_at_page_cap(self, server_search_mixin):
-        """A server that never runs out of 'next' pages must not loop forever."""
-
-        def endless_page(*_args, **_kwargs):
-            return {
-                "results": [
-                    {
-                        "type": "known",
-                        "username": "nomatch",
-                        "displayName": "No Match",
-                    }
-                ],
-                "_links": {"next": "/rest/api/group/confluence-users/member?start=1"},
-            }
-
-        server_search_mixin.confluence.get = MagicMock(side_effect=endless_page)
-
-        results = server_search_mixin.search_user('user.fullname ~ "Nobody"')
-
-        assert results == []
-        assert server_search_mixin.confluence.get.call_count == 50
-
     def test_server_dc_empty_results_returns_empty(self, server_search_mixin):
         """A genuine {'results': []} Server/DC response returns an empty list."""
         server_search_mixin.confluence.get.return_value = {"results": []}

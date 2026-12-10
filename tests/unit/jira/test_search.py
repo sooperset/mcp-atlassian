@@ -1237,8 +1237,8 @@ class TestSearchMixin:
         self,
         search_mixin: SearchMixin,
     ):
-        """A misbehaving Cloud server returning empty issues alongside a
-        non-empty nextPageToken forever must not hang the loop indefinitely."""
+        """An empty page that still carries a nextPageToken ends the loop
+        instead of requesting the same empty page forever."""
         search_mixin.config.is_cloud = True
         search_mixin.config.projects_filter = None
         search_mixin.config.url = "https://test.example.com"
@@ -1250,7 +1250,7 @@ class TestSearchMixin:
         result = search_mixin.search_issues("project = TEST", limit=500)
 
         assert len(result.issues) == 0
-        assert search_mixin.jira.post.call_count == 50
+        assert search_mixin.jira.post.call_count == 1
 
     def test_search_issues_server_ignores_page_token(
         self,

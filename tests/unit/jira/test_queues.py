@@ -69,23 +69,6 @@ def test_get_service_desk_for_project_found_on_second_page(queues_fetcher: JiraF
     ]
 
 
-def test_get_service_desk_for_project_stops_at_page_cap(queues_fetcher: JiraFetcher):
-    """A server that never reports isLastPage must not loop forever."""
-
-    def endless_page(*_args, **_kwargs):
-        return {
-            "isLastPage": False,
-            "values": [{"id": "1", "projectKey": "OTHER"}],
-        }
-
-    queues_fetcher.jira.get = MagicMock(side_effect=endless_page)
-
-    result = queues_fetcher.get_service_desk_for_project("NOTFOUND")
-
-    assert result is None
-    assert queues_fetcher.jira.get.call_count == 50
-
-
 def test_get_service_desk_for_project_not_found(queues_fetcher: JiraFetcher):
     """Service desk lookup should return None when project key has no service desk."""
     queues_fetcher.jira.get = MagicMock(

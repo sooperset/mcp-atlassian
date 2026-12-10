@@ -22,11 +22,6 @@ from .utils import quote_jql_identifier_if_needed, sanitize_jql_reserved_words
 
 logger = logging.getLogger("mcp-jira")
 
-# Hard stop on pagination loops that otherwise trust a remote-reported
-# total/count to know when to stop — a misbehaving or malicious server could
-# otherwise keep a loop (and its growing result list) running indefinitely.
-MAX_PAGINATION_PAGES = 50
-
 
 class SearchMixin(JiraClient, IssueOperationsProto):
     """Mixin for Jira search operations."""
@@ -147,17 +142,8 @@ class SearchMixin(JiraClient, IssueOperationsProto):
                 all_issues: list[dict[str, Any]] = []
                 field_names: dict[str, Any] = {}
                 next_page_token: str | None = page_token
-                pages = 0
 
                 while len(all_issues) < limit:
-                    if pages >= MAX_PAGINATION_PAGES:
-                        logger.warning(
-                            "Stopping Jira v3 search pagination at "
-                            f"{MAX_PAGINATION_PAGES} pages"
-                        )
-                        break
-                    pages += 1
-
                     # Only request the remaining count to avoid over-fetching.
                     # This ensures the returned nextPageToken aligns with
                     # the last issue we actually return to the caller.
@@ -183,9 +169,10 @@ class SearchMixin(JiraClient, IssueOperationsProto):
                     if isinstance(names, dict):
                         field_names.update(names)
 
-                    # Check for more pages
+                    # Check for more pages. An empty page that still carries a
+                    # token would otherwise repeat forever.
                     next_page_token = response.get("nextPageToken")
-                    if not next_page_token:
+                    if not next_page_token or not issues:
                         break
 
                 # Build response dict for model
