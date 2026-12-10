@@ -14,11 +14,6 @@ from .scope import allowed_project_keys, output_scope_kwargs
 
 logger = logging.getLogger("mcp-jira")
 
-# Hard stop on pagination loops that otherwise trust a remote-reported
-# isLastPage to know when to stop — a misbehaving or malicious server could
-# otherwise keep a loop running indefinitely.
-MAX_PAGINATION_PAGES = 50
-
 
 class QueuesMixin(JiraClient):
     """Mixin for Jira Service Management queue read operations."""
@@ -49,18 +44,9 @@ class QueuesMixin(JiraClient):
         normalized_project_key = project_key.strip().upper()
         start = 0
         limit = 50
-        pages = 0
 
         try:
             while True:
-                if pages >= MAX_PAGINATION_PAGES:
-                    logger.warning(
-                        "Stopping service desk pagination for project %s at %d pages",
-                        project_key,
-                        MAX_PAGINATION_PAGES,
-                    )
-                    return None
-                pages += 1
                 response = self.jira.get(
                     "rest/servicedeskapi/servicedesk",
                     params={"start": start, "limit": limit},
