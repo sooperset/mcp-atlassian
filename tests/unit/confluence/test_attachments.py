@@ -2,6 +2,7 @@
 
 import io
 import json
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -15,6 +16,7 @@ from unittest.mock import (
 )
 
 import pytest
+import requests
 from mcp.types import EmbeddedResource, TextContent
 
 from mcp_atlassian.confluence.attachments import (
@@ -1287,6 +1289,78 @@ class TestAttachmentsMixin:
             "https://example.atlassian.net/download/att123"
         )
         assert result is None
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            # Final URL after the redirect to a signed media URL.
+            requests.HTTPError(
+                "403 Client Error: Forbidden for url: "
+                "https://api.media.atlassian.com/file/abc/binary"
+                "?token=SECRET-MEDIA-JWT&client=x"
+            ),
+            # urllib3 connection errors carry the path and query, no host.
+            requests.ConnectionError(
+                "HTTPSConnectionPool(host='api.media.atlassian.com', port=443): "
+                "Max retries exceeded with url: "
+                "/file/abc/binary?token=SECRET-MEDIA-JWT&client=x "
+                "(Caused by NewConnectionError('connection refused'))"
+            ),
+        ],
+        ids=["http_error", "connection_error"],
+    )
+    def test_fetch_and_download_error_logs_omit_signed_query(
+        self,
+        attachments_mixin: AttachmentsMixin,
+        caplog: pytest.LogCaptureFixture,
+        tmp_path: Path,
+        error: Exception,
+    ) -> None:
+        """Errors must not log a URL's query: it can hold a signed token."""
+        url = (
+            "https://example.atlassian.net/download/attachments/1/a.png"
+            "?version=1&api=v2"
+        )
+        mock_response = Mock()
+        mock_response.raise_for_status.side_effect = error
+        attachments_mixin.confluence._session.get.return_value = mock_response
+
+        # Each handler is checked on its own records, so one passing cannot
+        # cover for the other.
+        for call, failed, error_prefix in [
+            (
+                lambda: attachments_mixin.fetch_attachment_content(url),
+                None,
+                "Error fetching attachment: ",
+            ),
+            (
+                lambda: attachments_mixin.download_attachment(
+                    url, str(tmp_path / "a.png")
+                ),
+                False,
+                "Error downloading attachment: ",
+            ),
+        ]:
+            caplog.clear()
+            with (
+                patch("mcp_atlassian.confluence.attachments.validate_safe_path"),
+                caplog.at_level(logging.INFO),
+            ):
+                assert call() is failed
+
+            error_records = [
+                r.getMessage()
+                for r in caplog.records
+                if r.getMessage().startswith(error_prefix)
+            ]
+            assert len(error_records) == 1, caplog.text
+            assert "/file/abc/binary" in error_records[0]
+            assert "SECRET-MEDIA-JWT" not in caplog.text
+            assert "version=1" not in caplog.text
+            assert (
+                "https://example.atlassian.net:443/download/attachments/1/a.png"
+                in caplog.text
+            )
 
     def test_fetch_attachment_content_streaming(
         self, attachments_mixin: AttachmentsMixin
