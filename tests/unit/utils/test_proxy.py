@@ -625,6 +625,29 @@ class TestNoProxyAdapter:
             _, kwargs = mock_send.call_args
             assert kwargs["proxies"] is None
 
+    def test_bypass_debug_log_omits_query_and_credentials(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The bypass debug record must not carry signed queries or user info."""
+        monkeypatch.setenv("NO_PROXY", "internal.example.com")
+        adapter = NoProxyAdapter()
+
+        with patch.object(adapter.__class__.__bases__[0], "send") as mock_send:
+            mock_send.return_value = MagicMock()
+            with caplog.at_level("DEBUG", logger="mcp-atlassian"):
+                adapter.send(
+                    self._make_request(
+                        "https://user:PASS@internal.example.com/file?token=SECRET"  # trufflehog:ignore
+                    ),
+                    proxies={"https": "https://proxy:8443"},
+                )
+
+        assert "Bypassing proxy for https://internal.example.com:443/file" in (
+            caplog.text
+        )
+        assert "SECRET" not in caplog.text
+        assert "PASS" not in caplog.text
+
     def test_preserves_proxies_when_url_does_not_match_no_proxy(self, monkeypatch):
         """Proxies are kept when the request URL is not in NO_PROXY."""
         monkeypatch.setenv("NO_PROXY", "other.example.com")

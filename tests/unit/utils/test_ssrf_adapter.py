@@ -7,7 +7,9 @@ that resolution, and connects to the same address — so there is no second
 resolution to rebind.
 """
 
+import logging
 import socket
+import sys
 import time
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -22,6 +24,10 @@ from mcp_atlassian.utils.ssrf_adapter import (
     _pinned_create_connection,
     mount_ssrf_pinning,
 )
+
+# Built at runtime so secret scanners don't read the credential fixtures
+# below as real URLs.
+AT = "@"
 
 
 def _gai_returning(ip: str):
@@ -835,3 +841,281 @@ class TestMultiAddressConnectStopsWithTheCall:
             _connect_under(budget, attempts, timeout=3.0)
 
         assert [a["timeout"] for a in attempts] == [3.0] * len(_PUBLIC_IPS)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (
+            "403 Client Error: Forbidden for url: "
+            "https://api.media.atlassian.com/file/abc/binary?token=SECRET&client=x",
+            "403 Client Error: Forbidden for url: "
+            "https://api.media.atlassian.com/file/abc/binary",
+        ),
+        (
+            "HTTPSConnectionPool(host='h', port=443): Max retries exceeded with "
+            "url: /file/abc/binary?token=SECRET (Caused by X('y'))",
+            "HTTPSConnectionPool(host='h', port=443): Max retries exceeded with "
+            "url: /file/abc/binary (Caused by X('y'))",
+        ),
+        (
+            # The closing quote goes with the fragment: removing too much is
+            # the safe side.
+            "Invalid URL 'https://user:SECRET@example.com/p#frag'",  # trufflehog:ignore
+            "Invalid URL 'https://example.com/p",
+        ),
+        (
+            "two: https://a.example/x?SECRET=1 and http://b.example/y#SECRET",
+            "two: https://a.example/x and http://b.example/y",
+        ),
+        # requests leaves apostrophes unencoded, so they are URL data.
+        (
+            "403 Client Error: Forbidden for url: "
+            "https://example.org/o'brien.png?token=SECRET",
+            "403 Client Error: Forbidden for url: https://example.org/o'brien.png",
+        ),
+        (
+            "403 Client Error: Forbidden for url: "
+            "https://media.example/file/abc/binary?name=o'brien.png&token=SECRET",
+            "403 Client Error: Forbidden for url: https://media.example/file/abc/binary",
+        ),
+        (
+            "Invalid URL 'https://us'er:SECRET@example.com/p'",  # trufflehog:ignore
+            "Invalid URL 'https://example.com/p'",
+        ),
+        # An "@" in the query of a URL without a path is not user info.
+        (
+            "Invalid URL 'https://media.example?recipient=a@b.example&token=SECRET'",  # trufflehog:ignore
+            "Invalid URL 'https://media.example",
+        ),
+        # URL parsers split credentials from the host at the last "@".
+        (
+            "403 Client Error: Forbidden for url: "
+            f"https://name{AT}example.org:SECRET{AT}media.example/file",
+            "403 Client Error: Forbidden for url: https://media.example/file",
+        ),
+        (
+            "ProxyError('Unable to connect to proxy', "
+            "'socks5h://user:SECRET@proxy.example:1080')",  # trufflehog:ignore
+            "ProxyError('Unable to connect to proxy', 'socks5h://proxy.example:1080')",
+        ),
+        ("plain message? with no url", "plain message? with no url"),
+    ],
+    ids=[
+        "http_error",
+        "urllib3_path",
+        "userinfo_fragment",
+        "several",
+        "apostrophe_in_path",
+        "apostrophe_in_query",
+        "apostrophe_in_userinfo",
+        "at_sign_in_query",
+        "at_sign_in_password",
+        "socks_proxy_credentials",
+        "no_url",
+    ],
+)
+def test_loggable_error_strips_url_queries_and_credentials(
+    message: str, expected: str
+) -> None:
+    from mcp_atlassian.utils.ssrf_adapter import loggable_error
+
+    result = loggable_error(requests.HTTPError(message))
+
+    assert result == expected
+    assert "SECRET" not in result
+
+
+@pytest.mark.parametrize(
+    "make_error",
+    [
+        # A redirect to a scheme requests cannot fetch, with or without "//".
+        lambda: requests.Session().get_adapter(
+            "ftp://user:SECRET@files.example/x?token=SECRET"  # trufflehog:ignore
+        ),
+        lambda: requests.Session().get_adapter("app:download?token=SECRET"),
+        lambda: requests.Session().get_adapter(
+            "x" * 40 + "://files.example/x?token=SECRET"
+        ),
+        # A URL without a scheme, and one that cannot be parsed.
+        lambda: requests.Request("GET", "files.example/x?token=SECRET").prepare(),
+        lambda: requests.Request("GET", "http://[bad/x?token=SECRET").prepare(),
+    ],
+    ids=["ftp", "no_slashes", "long_scheme", "missing_scheme", "invalid_url"],
+)
+def test_loggable_error_hides_url_rejection_errors(make_error: Any) -> None:
+    """Errors that reject a URL quote it verbatim in any shape, so their text
+    is replaced by the error type instead of being pattern-matched."""
+    from mcp_atlassian.utils.ssrf_adapter import loggable_error
+
+    with pytest.raises(requests.exceptions.RequestException) as excinfo:
+        make_error()
+
+    result = loggable_error(excinfo.value)
+
+    assert "SECRET" not in result
+    assert result.startswith(type(excinfo.value).__name__)
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://user:SECRET@ex＃ample.com/p",  # trufflehog:ignore
+        f"https://na{AT}me:SEC{AT}RET{AT}h℀.example/p?token=SECRET",
+    ],
+    ids=["fullwidth_hash", "at_signs_in_credentials"],
+)
+def test_loggable_error_strips_credentials_from_netloc_parse_error(
+    location: str,
+) -> None:
+    """urlparse() quotes the bare authority, credentials included, when a
+    redirect's host changes under NFKC normalization."""
+    from urllib.parse import urlparse
+
+    from mcp_atlassian.utils.ssrf_adapter import loggable_error
+
+    with pytest.raises(ValueError, match="NFKC") as excinfo:
+        urlparse(location)
+
+    result = loggable_error(excinfo.value)
+
+    assert "SECRET" not in result
+    assert "SEC" not in result
+    assert result.startswith("netloc '")
+
+
+def test_loggable_error_time_is_linear_in_message_length() -> None:
+    """Repeated "netloc '" prefixes, a long hyphenated path, a run of
+    scheme-like characters or a path repeating "https://" must not make the
+    scan quadratic: logging a failed
+    download must not stall the worker."""
+    import time
+
+    from mcp_atlassian.utils.ssrf_adapter import loggable_error
+
+    def elapsed(n: int) -> float:
+        msg = (
+            "netloc '" * n
+            + "403 Client Error: Forbidden for url: https://media.example/"
+            + "-a" * n
+            + "/https://" * n
+            + " a1+.-" * n
+        )
+        start = time.perf_counter()
+        loggable_error(requests.HTTPError(msg))
+        return time.perf_counter() - start
+
+    elapsed(1000)  # warm up the compiled patterns
+    small, large = elapsed(20_000), elapsed(80_000)
+    # 4x the input: linear is ~4x, quadratic ~16x. Allow generous noise.
+    assert large < max(small * 8, 0.05), (small, large)
+
+
+def test_urllib3_retry_warnings_omit_signed_query(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """urllib3 logs each retry with the request path and query before the
+    caller sees the final error; those records must not carry the token."""
+    import threading
+
+    from requests.adapters import HTTPAdapter
+    from urllib3.util.retry import Retry
+
+    import mcp_atlassian.utils.ssrf_adapter  # noqa: F401 - installs the filter
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    port = server.getsockname()[1]
+
+    def drop_connections() -> None:
+        # Accept and close at once, so each attempt fails and is retried.
+        for _ in range(3):
+            try:
+                conn, _addr = server.accept()
+            except OSError:
+                return
+            conn.close()
+
+    threading.Thread(target=drop_connections, daemon=True).start()
+    session = requests.Session()
+    session.trust_env = False  # no proxy from the environment
+    session.mount("http://", HTTPAdapter(max_retries=Retry(total=2, backoff_factor=0)))
+    try:
+        with caplog.at_level(logging.DEBUG, logger="urllib3"):
+            with pytest.raises(requests.ConnectionError):
+                session.get(
+                    f"http://127.0.0.1:{port}/file/abc/binary?token=SECRET", timeout=5
+                )
+    finally:
+        server.close()
+
+    retries = [r for r in caplog.records if "Retrying" in r.getMessage()]
+    assert retries, caplog.text
+    assert "/file/abc/binary" in retries[0].getMessage()
+    assert "SECRET" not in caplog.text
+
+
+def test_urllib3_header_parse_warning_omits_signed_query(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """urllib3 logs malformed response headers at WARNING with the full
+    request URL; that record must not carry the token."""
+    import threading
+
+    import mcp_atlassian.utils.ssrf_adapter  # noqa: F401 - installs the filter
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    port = server.getsockname()[1]
+
+    def serve_bad_headers() -> None:
+        try:
+            conn, _addr = server.accept()
+        except OSError:
+            return
+        conn.recv(65536)
+        # A header line with no colon makes urllib3 log "Failed to parse headers"
+        # with the unparsed headers in the attached exception.
+        conn.sendall(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX: a\r\nnocolon\r\n"
+            b"Location: download?token=HEADER_SECRET\r\n"
+            b"Link: <https://media.example/f?token=HEADER_SECRET>\r\n\r\nok"
+        )
+        conn.close()
+
+    threading.Thread(target=serve_bad_headers, daemon=True).start()
+    session = requests.Session()
+    session.trust_env = False  # no proxy from the environment
+    try:
+        with caplog.at_level(logging.WARNING, logger="urllib3"):
+            session.get(f"http://127.0.0.1:{port}/file/abc?token=SECRET", timeout=5)
+    finally:
+        server.close()
+
+    warnings = [
+        r for r in caplog.records if "Failed to parse headers" in r.getMessage()
+    ]
+    assert warnings, caplog.text
+    assert "/file/abc" in warnings[0].getMessage()
+    assert "HeaderParsingError" in warnings[0].getMessage()
+    assert "SECRET" not in caplog.text
+
+
+def test_url_filter_keeps_exception_when_nothing_is_redacted() -> None:
+    """Handlers that read ``exc_info`` keep it for records with no URL."""
+    from mcp_atlassian.utils.ssrf_adapter import _RedactUrlsFilter
+
+    try:
+        raise ConnectionResetError("connection reset by peer")
+    except ConnectionResetError:
+        exc_info = sys.exc_info()
+    record = logging.LogRecord(
+        "urllib3.connectionpool", logging.WARNING, __file__, 1, "%s", ("x",), exc_info
+    )
+
+    assert _RedactUrlsFilter().filter(record)
+
+    assert record.exc_info == exc_info
+    assert record.args == ("x",)
