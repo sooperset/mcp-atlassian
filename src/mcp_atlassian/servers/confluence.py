@@ -348,7 +348,7 @@ async def get_page(
             ),
             default=None,
         ),
-        BeforeValidator(lambda x: str(x) if x is not None else None),
+        BeforeValidator(lambda x: _resolve_page_id(str(x)) if x is not None else None),
     ] = None,
     title: Annotated[
         str | None,
@@ -412,14 +412,9 @@ async def get_page(
                 "page_id was provided; title and space_key parameters will be ignored."
             )
         try:
-            page_id_str = str(page_id)
-
-            # Resolve page ID from URL or tiny link
-            page_id_str = _resolve_page_id(page_id_str)
-
             page_object = await run_fetcher_call(
                 confluence_fetcher.get_page_content,
-                page_id_str,
+                page_id,
                 convert_to_markdown=convert_to_markdown,
             )
         except Exception as e:
