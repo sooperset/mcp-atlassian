@@ -8,7 +8,7 @@ from typing import Annotated, Any
 
 from fastmcp import Context
 from mcp.types import BlobResourceContents, EmbeddedResource, ImageContent, TextContent
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, BeforeValidator, Field
 from requests.exceptions import HTTPError
 
 from mcp_atlassian.exceptions import MCPAtlassianAuthenticationError
@@ -1540,8 +1540,40 @@ async def download_attachments(
             ),
         ),
     ] = False,
+    attachment_ids: Annotated[
+        list[str] | None,
+        Field(
+            description=(
+                "(Optional) IDs of the attachments to download, e.g. ['10001']. "
+                "Get them from jira_get_issue with fields='attachment'. "
+                "Omit both attachment_ids and filenames to download all "
+                "attachments; an empty list selects none."
+            ),
+            default=None,
+            json_schema_extra={"items": {"type": "string"}},
+        ),
+        BeforeValidator(lambda x: [str(i) for i in x] if isinstance(x, list) else x),
+    ] = None,
+    filenames: Annotated[
+        list[str] | None,
+        Field(
+            description=(
+                "(Optional) Filenames of the attachments to download, exact "
+                "match, e.g. ['report.pdf']. All attachments with a given name "
+                "are downloaded; use attachment_ids to pick one. Combined with "
+                "attachment_ids, an attachment matching either is downloaded."
+            ),
+            default=None,
+            json_schema_extra={"items": {"type": "string"}},
+        ),
+    ] = None,
 ) -> list[TextContent | EmbeddedResource]:
     """Download attachments from a Jira issue.
+
+    Downloads all attachments by default. Pass ``attachment_ids`` and/or
+    ``filenames`` to download only selected ones; the others are not fetched.
+    Selected IDs or filenames that do not exist on the issue are listed under
+    ``failed`` in the summary.
 
     Set ``decode_text`` to true to read UTF-8 or ASCII attachments such as
     Markdown or CSV directly. Decoded attachments start with a filename header
@@ -1554,13 +1586,18 @@ async def download_attachments(
         ctx: The FastMCP context.
         issue_key: Jira issue key.
         decode_text: Return readable text for supported text attachments.
+        attachment_ids: Only download the attachments with these IDs.
+        filenames: Only download the attachments with these exact filenames.
 
     Returns:
         A text summary followed by one content block per downloaded attachment.
     """
     jira = await get_jira_fetcher(ctx)
     result = await run_fetcher_call(
-        jira.get_issue_attachment_contents, issue_key=issue_key
+        jira.get_issue_attachment_contents,
+        issue_key=issue_key,
+        attachment_ids=attachment_ids,
+        filenames=filenames,
     )
 
     contents: list[TextContent | EmbeddedResource] = []
