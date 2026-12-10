@@ -14,6 +14,7 @@ from mcp_atlassian.models.constants import (
     UNKNOWN,
 )
 from mcp_atlassian.models.jira import (
+    JiraAttachment,
     JiraIssueType,
     JiraPriority,
     JiraStatus,
@@ -330,6 +331,24 @@ class TestJiraPriority:
         assert "id" not in simplified
         assert "description" not in simplified
         assert "icon_url" not in simplified
+
+
+class TestJiraAttachment:
+    """Tests for the JiraAttachment model."""
+
+    def test_to_simplified_dict_includes_id(self) -> None:
+        """The ID is exposed so callers can select attachments by it."""
+        attachment = JiraAttachment.from_api_response(
+            {
+                "id": 10001,
+                "filename": "report.pdf",
+                "size": 10,
+                "content": "https://example.com/attachment/10001",
+            }
+        )
+        simplified = attachment.to_simplified_dict()
+        assert simplified["id"] == "10001"
+        assert simplified["filename"] == "report.pdf"
 
 
 class TestJiraChangelog:

@@ -2,6 +2,7 @@
 
 import io
 import os
+import unicodedata
 from pathlib import Path
 from typing import Any
 from unittest.mock import ANY, MagicMock, mock_open, patch
@@ -1659,6 +1660,216 @@ class TestAttachmentsMixin:
             filenames = [a["filename"] for a in result["attachments"]]
             assert "small.txt" in filenames
             assert "medium.txt" in filenames
+
+    # Tests for selecting attachments in get_issue_attachment_contents
+
+    @pytest.fixture
+    def issue_with_three_attachments(
+        self, attachments_mixin: AttachmentsMixin
+    ) -> AttachmentsMixin:
+        attachments_mixin.jira.issue.return_value = {
+            "fields": {
+                "attachment": [
+                    {
+                        "id": "10001",
+                        "filename": "report.pdf",
+                        "content": "https://test.url/10001",
+                        "size": 10,
+                        "mimeType": "application/pdf",
+                    },
+                    {
+                        "id": "10002",
+                        "filename": "diagram.png",
+                        "content": "https://test.url/10002",
+                        "size": 20,
+                        "mimeType": "image/png",
+                    },
+                    {
+                        "id": "10003",
+                        "filename": "notes.txt",
+                        "content": "https://test.url/10003",
+                        "size": 30,
+                        "mimeType": "text/plain",
+                    },
+                ]
+            }
+        }
+        return attachments_mixin
+
+    @pytest.mark.parametrize(
+        ("selection", "expected"),
+        [
+            ({"attachment_ids": ["10001"]}, ["report.pdf"]),
+            ({"attachment_ids": [" 10002 ", "10002"]}, ["diagram.png"]),
+            ({"filenames": ["notes.txt"]}, ["notes.txt"]),
+            (
+                {"attachment_ids": ["10003"], "filenames": ["report.pdf"]},
+                ["report.pdf", "notes.txt"],
+            ),
+            (
+                {"attachment_ids": ["10001"], "filenames": ["report.pdf"]},
+                ["report.pdf"],
+            ),
+        ],
+        ids=[
+            "by-id",
+            "id-stripped-deduplicated",
+            "by-filename",
+            "id-or-filename",
+            "id-and-filename-same",
+        ],
+    )
+    def test_get_issue_attachment_contents_fetches_only_selected(
+        self,
+        issue_with_three_attachments: AttachmentsMixin,
+        selection: dict[str, list[str]],
+        expected: list[str],
+    ) -> None:
+        """Only selected attachments are fetched; the others are never requested."""
+        mixin = issue_with_three_attachments
+        with patch.object(
+            mixin, "fetch_attachment_content", return_value=b"data"
+        ) as mock_fetch:
+            result = mixin.get_issue_attachment_contents("TEST-123", **selection)
+
+        assert result["success"] is True
+        assert result["total"] == len(expected)
+        assert [a["filename"] for a in result["attachments"]] == expected
+        assert result["failed"] == []
+        assert mock_fetch.call_count == len(expected)
+
+    def test_get_issue_attachment_contents_reports_unknown_selection(
+        self, issue_with_three_attachments: AttachmentsMixin
+    ) -> None:
+        """Selected IDs and filenames missing on the issue end up in failed."""
+        mixin = issue_with_three_attachments
+        with patch.object(
+            mixin, "fetch_attachment_content", return_value=b"data"
+        ) as mock_fetch:
+            result = mixin.get_issue_attachment_contents(
+                "TEST-123",
+                attachment_ids=["10001", "99999"],
+                filenames=["Report.pdf"],
+            )
+
+        assert result["success"] is True
+        assert [a["filename"] for a in result["attachments"]] == ["report.pdf"]
+        assert mock_fetch.call_count == 1
+        assert result["failed"] == [
+            {
+                "id": "99999",
+                "error": "Attachment ID '99999' not found on issue TEST-123",
+            },
+            {
+                "filename": "Report.pdf",
+                "error": "Attachment 'Report.pdf' not found on issue TEST-123",
+            },
+        ]
+
+    def test_get_issue_attachment_contents_selection_on_issue_without_attachments(
+        self, attachments_mixin: AttachmentsMixin
+    ) -> None:
+        """A selection on an issue without attachments is reported, not dropped."""
+        attachments_mixin.jira.issue.return_value = {"fields": {"attachment": []}}
+
+        result = attachments_mixin.get_issue_attachment_contents(
+            "TEST-123", filenames=["report.pdf"]
+        )
+
+        assert result["success"] is True
+        assert result["attachments"] == []
+        assert result["total"] == 0
+        assert [f["filename"] for f in result["failed"]] == ["report.pdf"]
+
+    @pytest.mark.parametrize(
+        "selection",
+        [
+            {"attachment_ids": []},
+            {"filenames": []},
+            {"attachment_ids": [" "], "filenames": [""]},
+        ],
+        ids=["empty-ids", "empty-filenames", "blank-entries"],
+    )
+    def test_get_issue_attachment_contents_empty_selection_fetches_nothing(
+        self,
+        issue_with_three_attachments: AttachmentsMixin,
+        selection: dict[str, list[str]],
+    ) -> None:
+        """An empty selection selects nothing instead of everything."""
+        mixin = issue_with_three_attachments
+        with patch.object(mixin, "fetch_attachment_content") as mock_fetch:
+            result = mixin.get_issue_attachment_contents("TEST-123", **selection)
+
+        assert result["success"] is True
+        assert result["attachments"] == []
+        assert result["failed"] == []
+        assert result["message"] == "No attachments selected for issue TEST-123"
+        mock_fetch.assert_not_called()
+
+    def test_get_issue_attachment_contents_filename_unicode_normalized(
+        self, attachments_mixin: AttachmentsMixin
+    ) -> None:
+        """Filenames match regardless of Unicode form and outer whitespace."""
+        nfd_name = unicodedata.normalize("NFD", "résumé.pdf")
+        attachments_mixin.jira.issue.return_value = {
+            "fields": {
+                "attachment": [
+                    {
+                        "id": "10001",
+                        "filename": nfd_name,
+                        "content": "https://test.url/10001",
+                        "size": 10,
+                    }
+                ]
+            }
+        }
+        requested = " " + unicodedata.normalize("NFC", "résumé.pdf")
+        with patch.object(
+            attachments_mixin, "fetch_attachment_content", return_value=b"data"
+        ):
+            result = attachments_mixin.get_issue_attachment_contents(
+                "TEST-123", filenames=[requested]
+            )
+
+        assert [a["filename"] for a in result["attachments"]] == [nfd_name]
+        assert result["failed"] == []
+
+    def test_get_issue_attachment_contents_ignores_placeholder_id(
+        self, attachments_mixin: AttachmentsMixin
+    ) -> None:
+        """Attachments without an ID are not matched by the placeholder ID."""
+        attachments_mixin.jira.issue.return_value = {
+            "fields": {
+                "attachment": [
+                    {
+                        "filename": "no-id.txt",
+                        "content": "https://test.url/x",
+                        "size": 10,
+                    }
+                ]
+            }
+        }
+        with patch.object(attachments_mixin, "fetch_attachment_content") as fetch:
+            result = attachments_mixin.get_issue_attachment_contents(
+                "TEST-123", attachment_ids=["0"]
+            )
+
+        fetch.assert_not_called()
+        assert result["attachments"] == []
+        assert [f["id"] for f in result["failed"]] == ["0"]
+
+    def test_get_issue_attachment_contents_accepts_numeric_ids(
+        self, issue_with_three_attachments: AttachmentsMixin
+    ) -> None:
+        """Numeric IDs from direct library calls are compared as strings."""
+        mixin = issue_with_three_attachments
+        with patch.object(mixin, "fetch_attachment_content", return_value=b"data"):
+            result = mixin.get_issue_attachment_contents(
+                "TEST-123",
+                attachment_ids=[10002],  # type: ignore[list-item]
+            )
+
+        assert [a["filename"] for a in result["attachments"]] == ["diagram.png"]
 
     # Tests for path traversal rejection (PR #949 security hardening)
 

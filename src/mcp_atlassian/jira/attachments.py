@@ -4,11 +4,13 @@ import logging
 import mimetypes
 import os
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from ..exceptions import MCPAtlassianAuthenticationError
+from ..models.constants import JIRA_DEFAULT_ID
 from ..models.jira import JiraAttachment
 from ..utils.io import (
     deduplicate_filename,
@@ -131,6 +133,76 @@ def _attachment_id(response: Any) -> str | None:
         first = response[0]
         return first.get("id") if isinstance(first, dict) else None
     return None
+
+
+def _normalize_filename(filename: str) -> str:
+    """Normalize a filename for comparison (Unicode NFC, outer whitespace)."""
+    return unicodedata.normalize("NFC", filename).strip()
+
+
+def _select_attachments(
+    issue_key: str,
+    attachments: list[JiraAttachment],
+    attachment_ids: list[str] | None,
+    filenames: list[str] | None,
+) -> tuple[list[JiraAttachment], list[dict[str, Any]]]:
+    """Keep the attachments that match any selected ID or filename.
+
+    Filenames are compared exactly after Unicode NFC normalization and
+    stripping outer whitespace. Every attachment with a selected filename is
+    kept. Empty IDs and filenames are ignored.
+
+    Args:
+        issue_key: The Jira issue key, used in error messages.
+        attachments: All attachments of the issue.
+        attachment_ids: Selected attachment IDs.
+        filenames: Selected filenames.
+
+    Returns:
+        The selected attachments in issue order, and one failure entry per
+        selected ID or filename that does not exist on the issue.
+    """
+    # dicts: de-duplicated, in request order; empty entries are ignored
+    wanted_ids = dict.fromkeys(
+        i for i in (str(i).strip() for i in attachment_ids or []) if i
+    )
+    # normalized name -> name as requested, for the error message
+    wanted_names: dict[str, str] = {}
+    for filename in filenames or []:
+        key = _normalize_filename(filename)
+        if key:
+            wanted_names.setdefault(key, filename)
+
+    # Attachments without an ID in the API response carry a placeholder ID
+    known_ids = {a.id for a in attachments if a.id != JIRA_DEFAULT_ID}
+    known_names = {_normalize_filename(a.filename) for a in attachments}
+
+    selected = [
+        a
+        for a in attachments
+        if (a.id in wanted_ids and a.id in known_ids)
+        or _normalize_filename(a.filename) in wanted_names
+    ]
+
+    failed: list[dict[str, Any]] = [
+        {
+            "id": attachment_id,
+            "error": (
+                f"Attachment ID '{attachment_id}' not found on issue {issue_key}"
+            ),
+        }
+        for attachment_id in wanted_ids
+        if attachment_id not in known_ids
+    ]
+    failed.extend(
+        {
+            "filename": filename,
+            "error": f"Attachment '{filename}' not found on issue {issue_key}",
+        }
+        for key, filename in wanted_names.items()
+        if key not in known_names
+    )
+    return selected, failed
 
 
 class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
@@ -470,26 +542,41 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             if isinstance(item, dict)
         ]
 
-    def get_issue_attachment_contents(self, issue_key: str) -> dict[str, Any]:
+    def get_issue_attachment_contents(
+        self,
+        issue_key: str,
+        attachment_ids: list[str] | None = None,
+        filenames: list[str] | None = None,
+    ) -> dict[str, Any]:
         """
-        Fetch all attachment contents for a Jira issue into memory.
+        Fetch attachment contents for a Jira issue into memory.
 
         Unlike download_issue_attachments, this method does not write to
         the filesystem.  Each attachment is returned as raw bytes so the
         caller (e.g. the MCP server layer) can serialise them however it
         needs (base64 embedded resources, etc.).
 
+        Without a selection all attachments are fetched. With
+        ``attachment_ids`` and/or ``filenames`` only the attachments that
+        match any of them are fetched; the others are never downloaded. An
+        empty list selects nothing. Selected ids or filenames that do not
+        exist on the issue are reported in ``failed``.
+
         Args:
             issue_key: The Jira issue key (e.g., 'PROJ-123')
+            attachment_ids: Optional attachment IDs to fetch.
+            filenames: Optional filenames to fetch (exact match after
+                Unicode normalization; all attachments with the name).
 
         Returns:
             A dictionary with:
                 success (bool)
                 issue_key (str)
-                total (int)
+                total (int): number of attachments selected for fetching
                 attachments (list[dict]): each dict has 'filename',
                     'content_type', 'size', and 'data' (bytes)
-                failed (list[dict]): each dict has 'filename' and 'error'
+                failed (list[dict]): each dict has 'filename' (or 'id' for
+                    an unknown attachment ID) and 'error'
         """
         logger.info(f"Fetching attachment contents for {issue_key}")
 
@@ -507,31 +594,33 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 "error": f"Could not retrieve issue {issue_key}",
             }
 
-        attachment_data = issue_data.get("fields", {}).get("attachment", [])
-
-        if not attachment_data:
-            return {
-                "success": True,
-                "message": f"No attachments found for issue {issue_key}",
-                "attachments": [],
-                "failed": [],
-            }
+        attachment_data = issue_data.get("fields", {}).get("attachment") or []
 
         attachments: list[JiraAttachment] = []
         for item in attachment_data:
             if isinstance(item, dict):
                 attachments.append(JiraAttachment.from_api_response(item))
 
-        if not attachments:
+        failed: list[dict[str, Any]] = []
+        selection = attachment_ids is not None or filenames is not None
+        if selection:
+            attachments, failed = _select_attachments(
+                issue_key, attachments, attachment_ids, filenames
+            )
+
+        if not attachments and not failed:
             return {
                 "success": True,
-                "message": f"No attachments found for issue {issue_key}",
+                "message": (
+                    f"No attachments selected for issue {issue_key}"
+                    if selection
+                    else f"No attachments found for issue {issue_key}"
+                ),
                 "attachments": [],
                 "failed": [],
             }
 
         fetched: list[dict[str, Any]] = []
-        failed: list[dict[str, Any]] = []
         budget = AttachmentBudget()
 
         def too_large(attachment: JiraAttachment, size: int) -> bool:

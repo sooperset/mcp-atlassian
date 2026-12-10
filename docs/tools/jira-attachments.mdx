@@ -13,6 +13,8 @@ Download attachments from a Jira issue.
 |-----------|------|----------|-------------|
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123', 'ACV2-642') |
 | `decode_text` | `boolean` | No | Set to true to return UTF-8 or ASCII text attachments as readable text with a filename header. Defaults to false (Base64). |
+| `attachment_ids` | `array` | No | (Optional) IDs of the attachments to download, e.g. ['10001']. Get them from jira_get_issue with fields='attachment'. Omit both attachment_ids and filenames to download all attachments; an empty list selects none. |
+| `filenames` | `array` | No | (Optional) Filenames of the attachments to download, exact match, e.g. ['report.pdf']. All attachments with a given name are downloaded; use attachment_ids to pick one. Combined with attachment_ids, an attachment matching either is downloaded. |
 **Example:**
 
 ```json
