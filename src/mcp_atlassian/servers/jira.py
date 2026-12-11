@@ -2966,6 +2966,17 @@ async def add_comment(
             )
         ),
     ] = None,
+    parent_comment_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) ID of the parent comment to reply to in a "
+                "thread (Jira Cloud only). Cannot be combined with "
+                "public on a JSM customer request."
+            ),
+            pattern=NUMERIC_ID_PATTERN,
+        ),
+    ] = None,
 ) -> str:
     """Add a comment to a Jira issue.
 
@@ -2980,14 +2991,17 @@ async def add_comment(
             comment path is used, with an internal-note property for
             False (and for an omitted value in an internal-only project,
             where True is refused).
+        parent_comment_id: (Optional) ID of the parent comment to reply
+            to in a thread (Jira Cloud only).
 
     Returns:
         JSON string representing the added comment object.
 
     Raises:
-        ValueError: If in read-only mode, Jira client unavailable, or
-            the issue's project is listed in JIRA_INTERNAL_ONLY_PROJECTS
-            and public is not exactly False.
+        ValueError: If in read-only mode, Jira client unavailable,
+            parent_comment_id is used on Server/DC or with public on a
+            JSM request, or the issue's project is listed in
+            JIRA_INTERNAL_ONLY_PROJECTS and public is not exactly False.
     """
     jira = await get_jira_fetcher(ctx)
     visibility_dict = _parse_visibility(visibility)
@@ -3009,7 +3023,12 @@ async def add_comment(
     if public is False and visibility_dict:
         public_value = None
     result = await run_fetcher_call(
-        jira.add_comment, issue_key, body, visibility_dict, public=public_value
+        jira.add_comment,
+        issue_key,
+        body,
+        visibility_dict,
+        public=public_value,
+        parent_comment_id=parent_comment_id,
     )
     return json.dumps(result, indent=2, ensure_ascii=False)
 
