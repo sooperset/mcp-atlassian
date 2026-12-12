@@ -2017,6 +2017,50 @@ class TestIssuesMixin:
         assert "Missing required fields" in str(exc_info.value)
         assert not issues_mixin.jira.create_issues.called
 
+    @pytest.mark.parametrize("validate_only", [False, True])
+    @pytest.mark.parametrize("bad_index", [0, 1])
+    def test_batch_create_issues_assignee_unresolvable_raises(
+        self, issues_mixin: IssuesMixin, bad_index: int, validate_only: bool
+    ):
+        """An unresolvable assignee fails the batch, wherever it is in the list."""
+        issues_mixin._get_account_id = MagicMock(
+            side_effect=ValueError("Could not find account ID for user: ghost")
+        )
+        issues = [
+            {"project_key": "TEST", "summary": f"Issue {i}", "issue_type": "Task"}
+            for i in range(2)
+        ]
+        issues[bad_index]["assignee"] = "ghost"
+
+        with pytest.raises(ValueError, match=f"'Issue {bad_index}': .*ghost"):
+            issues_mixin.batch_create_issues(issues, validate_only=validate_only)
+
+        issues_mixin.jira.create_issues.assert_not_called()
+
+    def test_batch_create_issues_reports_all_unresolvable_assignees(
+        self, issues_mixin: IssuesMixin
+    ):
+        """Every unresolvable assignee is reported, so one retry can fix them all."""
+        issues_mixin._get_account_id = MagicMock(
+            side_effect=[ValueError("no ghost1"), ValueError("no ghost2")]
+        )
+        issues = [
+            {
+                "project_key": "TEST",
+                "summary": name,
+                "issue_type": "Task",
+                "assignee": name,
+            }
+            for name in ("ghost1", "ghost2")
+        ]
+
+        with pytest.raises(
+            ValueError, match="'ghost1': no ghost1; 'ghost2': no ghost2"
+        ):
+            issues_mixin.batch_create_issues(issues)
+
+        issues_mixin.jira.create_issues.assert_not_called()
+
     def test_batch_create_issues_partial_failure(self, issues_mixin: IssuesMixin):
         """Test batch_create_issues when some issues fail to create."""
         # Setup test data
