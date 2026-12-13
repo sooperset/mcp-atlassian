@@ -218,6 +218,20 @@ See [PROJ-123|https://example.atlassian.net/browse/PROJ-123|smart-link] for deta
         assert "`inline code`" in cleaned
         assert "def hello():" in cleaned
 
+    @pytest.mark.parametrize(
+        ("source", "wiki", "expected"),
+        [
+            ("- [ ] a", "* [ ] a", "- [ ] a"),
+            ("- [x] **완료**", "* [x] *완료*", "- [x] **완료**"),
+        ],
+    )
+    def test_jira_roundtrip_tasks(
+        self, jira_preprocessor: JiraPreprocessor, source: str, wiki: str, expected: str
+    ) -> None:
+        encoded = jira_preprocessor.markdown_to_jira(source)
+        assert encoded == wiki
+        assert jira_preprocessor.jira_to_markdown(encoded) == expected
+
     def test_jira_nested_lists_preservation(self, jira_preprocessor):
         """Test preservation of nested list structures."""
         jira_markup = """* Level 1 item
@@ -987,6 +1001,25 @@ class TestTaskLists:
     def _convert(self, md: str, apply_task_lists: bool = True) -> str:
         p = ConfluencePreprocessor(base_url="https://test.atlassian.net")
         return p.markdown_to_confluence_storage(md, apply_task_lists=apply_task_lists)
+
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ("- [ ] a", "* [ ] a"),
+            ("- [x] **완료**\n- [ ] b", "* [x] **완료**\n* [ ] b"),
+        ],
+    )
+    def test_confluence_roundtrip_tasks(
+        self,
+        confluence_preprocessor: ConfluencePreprocessor,
+        source: str,
+        expected: str,
+    ) -> None:
+        storage = confluence_preprocessor.markdown_to_confluence_storage(source)
+        html, markdown = confluence_preprocessor.process_html_content(storage)
+        assert markdown == expected
+        assert "<ac:task-list>" in storage
+        assert "<ac:task-list>" in html
 
     def test_unchecked_item_becomes_incomplete_task(self):
         """- [ ] item converts to ac:task with status incomplete."""
