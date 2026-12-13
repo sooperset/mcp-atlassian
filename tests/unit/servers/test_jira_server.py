@@ -3518,6 +3518,77 @@ async def test_download_attachments_defaults_to_base64(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
+    ("arguments", "expected_selection"),
+    [
+        ({}, {"attachment_ids": None, "filenames": None}),
+        (
+            {"attachment_ids": ["10001"], "filenames": ["report.pdf"]},
+            {"attachment_ids": ["10001"], "filenames": ["report.pdf"]},
+        ),
+        (
+            {"attachment_ids": [10001]},
+            {"attachment_ids": ["10001"], "filenames": None},
+        ),
+    ],
+    ids=["no-selection", "both", "numeric-ids"],
+)
+async def test_download_attachments_passes_selection_to_fetcher(
+    jira_client: Client,
+    mock_jira_fetcher: MagicMock,
+    arguments: dict[str, list[str] | list[int]],
+    expected_selection: dict[str, list[str] | None],
+) -> None:
+    """The attachment selection reaches the fetcher unchanged."""
+    mock_jira_fetcher.get_issue_attachment_contents.return_value = {
+        "success": True,
+        "issue_key": "TEST-123",
+        "total": 0,
+        "attachments": [],
+        "failed": [],
+    }
+
+    await jira_client.call_tool(
+        "jira_download_attachments",
+        {"issue_key": "TEST-123", **arguments},
+    )
+
+    mock_jira_fetcher.get_issue_attachment_contents.assert_called_once_with(
+        issue_key="TEST-123", **expected_selection
+    )
+
+
+@pytest.mark.anyio
+async def test_download_attachments_reports_unknown_selection(
+    jira_client: Client, mock_jira_fetcher: MagicMock
+) -> None:
+    """Selected attachments missing on the issue are listed in the summary."""
+    missing = {
+        "filename": "report.pdf",
+        "error": "Attachment 'report.pdf' not found on issue TEST-123",
+    }
+    mock_jira_fetcher.get_issue_attachment_contents.return_value = {
+        "success": True,
+        "issue_key": "TEST-123",
+        "total": 0,
+        "attachments": [],
+        "failed": [missing],
+    }
+
+    response = await jira_client.call_tool(
+        "jira_download_attachments",
+        {"issue_key": "TEST-123", "filenames": ["report.pdf"]},
+    )
+
+    (summary_content,) = response.content
+    assert isinstance(summary_content, TextContent)
+    summary = json.loads(summary_content.text)
+    assert summary["downloaded"] == 0
+    assert summary["failed"] == [missing]
+    assert "message" not in summary
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
     ("filename", "mime_type"),
     [
         ("decision.md", 'Text/Markdown; charset="utf-8"'),

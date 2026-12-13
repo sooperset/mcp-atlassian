@@ -140,6 +140,8 @@ JIRA_SCOPE_POLICY = ScopePolicy(
             "queue_id",
             "request_type_id",
             "issue_type_id",
+            "attachment_ids",
+            "filenames",
             # Payload and output options.
             "fields",
             "comment_limit",
