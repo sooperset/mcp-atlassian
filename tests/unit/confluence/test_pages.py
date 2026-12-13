@@ -1087,6 +1087,46 @@ class TestPagesMixin:
             "https://example.atlassian.net/wiki/spaces/TEST/pages/789012"
         )
 
+    def test_get_page_children_cloud_stops_on_endless_new_cursors(self, pages_mixin):
+        """A misbehaving server that returns no matching items but a fresh,
+        never-repeating cursor on every page must not hang the loop forever."""
+        parent_id = "123456"
+        pages_mixin.config = MagicMock(url="https://example.atlassian.net/wiki")
+        pages_mixin.config.auth_type = "basic"
+        pages_mixin.config.is_cloud = True
+
+        call_count = 0
+
+        def fake_get_page_direct_children(
+            *, page_id: str, limit: int, cursor: str | None
+        ) -> dict:
+            nonlocal call_count
+            call_count += 1
+            return {
+                "results": [
+                    {
+                        "id": "999",
+                        "title": "An attachment",
+                        "type": "attachment",
+                    }
+                ],
+                "_links": {"next": f"/wiki/api/v2?cursor=cursor_{call_count}"},
+            }
+
+        mock_v2_adapter = MagicMock()
+        mock_v2_adapter.get_page_direct_children.side_effect = (
+            fake_get_page_direct_children
+        )
+
+        with patch.object(
+            PagesMixin, "_page_children_v2_adapter", new_callable=PropertyMock
+        ) as mock_prop:
+            mock_prop.return_value = mock_v2_adapter
+            results = pages_mixin.get_page_children(page_id=parent_id, limit=10)
+
+        assert results == []
+        assert call_count == 5000
+
     def test_get_page_children_cloud_basic_uses_v2_direct_children(self, pages_mixin):
         """Test all Cloud auth modes use the v2 direct-children endpoint."""
         parent_id = "123456"
