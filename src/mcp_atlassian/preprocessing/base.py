@@ -1369,6 +1369,9 @@ class BasePreprocessor:
                     continue
 
             # Build a standard <img> tag
+            explicit_alt = ac_image.get("ac:alt")
+            if isinstance(explicit_alt, str):
+                alt = explicit_alt
             img_tag = soup.new_tag("img", src=src, alt=alt)
 
             # Preserve dimension attributes

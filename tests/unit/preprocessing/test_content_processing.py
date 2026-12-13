@@ -762,6 +762,23 @@ def function_{i}():
         assert "Quote level 3" in processed_markdown
         assert "Nested table cell" in processed_markdown
 
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ("![a](x.png)", "![a](x.png)"),
+            ("![](x.png)", "![](x.png)"),
+        ],
+    )
+    def test_confluence_roundtrip_image_alt(
+        self,
+        confluence_preprocessor: ConfluencePreprocessor,
+        source: str,
+        expected: str,
+    ) -> None:
+        storage = confluence_preprocessor.markdown_to_confluence_storage(source)
+        _, markdown = confluence_preprocessor.process_html_content(storage)
+        assert markdown == expected
+
     def test_confluence_edge_cases(self, confluence_preprocessor):
         """Test edge cases in Confluence content processing."""
         # Empty content
