@@ -497,6 +497,25 @@ def process():
         assert client.usernames == ["test.user"]
         assert client.account_ids == ["5b10a2844c20165700ede21g"]
 
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ("```python\na\n\n```", "```py\na\n\n```"),
+            ("```c++\na\n```", "```cpp\na\n```"),
+            ("```cpp\na\n```", "```cpp\na\n```"),
+            ("```c#\n\na\n\n```", "```c#\n\na\n\n```"),
+        ],
+    )
+    def test_confluence_roundtrip_code(
+        self,
+        confluence_preprocessor: ConfluencePreprocessor,
+        source: str,
+        expected: str,
+    ) -> None:
+        storage = confluence_preprocessor.markdown_to_confluence_storage(source)
+        _, markdown = confluence_preprocessor.process_html_content(storage)
+        assert markdown == expected
+
     def test_confluence_markdown_roundtrip(self, confluence_preprocessor):
         """Test Markdown to Confluence storage format and processing."""
         markdown_content = """# Main Title
