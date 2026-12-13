@@ -354,6 +354,32 @@ class TestConfluenceV2Adapter:
         assert "/wiki/wiki/" not in url, f"Double /wiki in URL: {url}"
         assert url.endswith(expected_path), f"Expected {expected_path}, got {url}"
 
+    @pytest.mark.parametrize(
+        ("parent_id", "expected_parent"),
+        [("555", "555"), (None, None)],
+        ids=["with_parent", "without_parent"],
+    )
+    def test_update_page_parent_id(
+        self, v2_adapter, mock_session, parent_id, expected_parent
+    ):
+        """update_page sends parentId only when a new parent is given."""
+        version_response = Mock()
+        version_response.json.return_value = {"version": {"number": 3}}
+        mock_session.get.return_value = version_response
+        put_response = Mock()
+        put_response.json.return_value = {"id": "123", "title": "T"}
+        mock_session.put.return_value = put_response
+
+        v2_adapter.update_page(
+            page_id="123", title="T", body="<p>b</p>", parent_id=parent_id
+        )
+
+        url = mock_session.put.call_args[0][0]
+        payload = mock_session.put.call_args[1]["json"]
+        assert url == "https://example.atlassian.net/wiki/api/v2/pages/123"
+        assert payload["version"]["number"] == 4
+        assert payload.get("parentId") == expected_parent
+
 
 class TestConfluenceV2AdapterComments:
     """Tests for v2 adapter comment operations."""
