@@ -84,6 +84,26 @@ This is *bold* and _italic_ text.
         # Numbered lists in Jira are converted to "1." format in markdown
         assert "1. Numbered item 1" in jira_result or "# Numbered item 1" in jira_result
 
+    @pytest.mark.parametrize(
+        ("source", "wiki", "expected"),
+        [
+            ("```\na\n```", "{code}\na\n{code}", "```\na\n```"),
+            ("```c#\na\n```", "{code:c#}\na\n{code}", "```c#\na\n```"),
+            ("```c++\na\n```", "{code:c++}\na\n{code}", "```c++\na\n```"),
+            (
+                "```python\n\nx\n\n```",
+                "{code:python}\n\nx\n\n{code}",
+                "```python\n\nx\n\n```",
+            ),
+        ],
+    )
+    def test_jira_roundtrip_code(
+        self, jira_preprocessor: JiraPreprocessor, source: str, wiki: str, expected: str
+    ) -> None:
+        encoded = jira_preprocessor.markdown_to_jira(source)
+        assert encoded == wiki
+        assert jira_preprocessor.jira_to_markdown(encoded) == expected
+
     def test_jira_markdown_roundtrip_complex(self, jira_preprocessor):
         """Test complex Jira markup with code blocks, tables, and formatting."""
         jira_markup = """h1. Project Documentation

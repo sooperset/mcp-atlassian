@@ -845,7 +845,8 @@ class JiraPreprocessor(BasePreprocessor):
 
         def _jira_code_to_md(match: re.Match[str]) -> str:
             lang = match.group(1) or ""
-            content = match.group(2)
+            # Remove only the two framing line breaks written by markdown_to_jira.
+            content = match.group(2).removeprefix("\n").removesuffix("\n")
             return f"```{lang}\n{content}\n```"
 
         code_end = output.rfind("{code}")
@@ -856,7 +857,7 @@ class JiraPreprocessor(BasePreprocessor):
             output = (
                 _extract_blocks(
                     output[:code_end],
-                    r"\{code(?::([a-z]+))?\}([\s\S]*?)\{code\}",
+                    r"\{code(?::([a-z]+|c\+\+|c#))?\}([\s\S]*?)\{code\}",
                     _jira_code_to_md,
                     code_blocks,
                     "CODEBLOCK",
