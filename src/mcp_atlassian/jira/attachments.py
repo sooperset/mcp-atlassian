@@ -24,7 +24,12 @@ from ..utils.media import (
     AttachmentTooLargeError,
     read_capped,
 )
-from ..utils.ssrf_adapter import ensure_attachment_origin, loggable_url, url_origin
+from ..utils.ssrf_adapter import (
+    ensure_attachment_origin,
+    loggable_error,
+    loggable_url,
+    url_origin,
+)
 from ..utils.urls import make_ssrf_redirect_hook, path_segment
 from .client import JiraClient
 from .protocols import AttachmentsOperationsProto
@@ -395,7 +400,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         except MCPAtlassianAuthenticationError:
             raise
         except Exception as e:
-            logger.error(f"Error downloading attachment: {str(e)}")
+            logger.error(f"Error downloading attachment: {loggable_error(e)}")
             return False
 
     def fetch_attachment_content(self, url: str) -> bytes | None:
@@ -439,7 +444,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         except MCPAtlassianAuthenticationError:
             raise
         except Exception as e:
-            logger.error(f"Error fetching attachment: {str(e)}")
+            logger.error(f"Error fetching attachment: {loggable_error(e)}")
             return None
 
     def get_issue_attachments(self, issue_key: str) -> list[JiraAttachment]:

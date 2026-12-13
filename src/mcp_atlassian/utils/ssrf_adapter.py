@@ -21,7 +21,9 @@ or cloud-metadata addresses. The single-resolution pin still applies to every
 host.
 """
 
+import logging
 import os
+import re
 import socket
 from collections.abc import Iterable
 from typing import Any
@@ -29,9 +31,14 @@ from urllib.parse import unquote, urlparse, urlsplit
 
 from requests import PreparedRequest, Request, Session
 from requests.adapters import HTTPAdapter
+from requests.exceptions import InvalidSchema, InvalidURL, MissingSchema
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
-from urllib3.exceptions import NewConnectionError
+from urllib3.exceptions import (
+    HeaderParsingError,
+    LocationValueError,
+    NewConnectionError,
+)
 from urllib3.poolmanager import PoolManager
 
 from .http import current_call_budget, resolve_address
@@ -128,6 +135,133 @@ def loggable_url(url: str) -> str:
     if origin is None:
         return "<unparseable URL>"
     return f"{origin[0]}://{origin[1]}:{origin[2]}{urlparse(url.strip()).path}"
+
+
+# An absolute URL followed by a query or fragment (bare paths are handled by
+# _PATH_WITH_QUERY below). Everything up to the next whitespace, double quote or angle
+# bracket is the query. An apostrophe is not a delimiter: requests leaves it
+# unencoded in a URL (an attachment named o'brien.png), so stopping there
+# would log the rest of a signed query. A quote closing a URL in the message
+# may be dropped along with the query; removing too much is the safe side.
+#
+# Any scheme is matched, including ones requests rejects (InvalidSchema
+# quotes the rejected URL in full), but its length is capped: an unbounded
+# scheme pattern retried at every word boundary is quadratic in a long
+# hyphenated path, while a capped one does constant work per position. The
+# query is optional so every URL is consumed by one match instead of
+# failing scans that restart inside it.
+_URL_SCHEME = r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}://"
+_URL_WITH_QUERY = re.compile(rf"({_URL_SCHEME}[^\s\"<>?#]*)(?:[?#][^\s\"<>]*)?")
+# A bare request path, as urllib3 writes it: "with url: /p?q", "...': /p?q",
+# "url='/p?q'", '"GET /p?q HTTP/1.1"'. It starts at a "/" that follows
+# whitespace, a quote, "=" or "(" (never a letter, digit or ":", so the path
+# inside an absolute URL is not split off). The same delimiters and optional
+# query as above keep it to one match per path.
+_PATH_WITH_QUERY = re.compile(r"(?<![^\s'\"=(])(/[^\s\"<>?#]*)(?:[?#][^\s\"<>]*)?")
+# User info sits in the authority only, so the match stops at the path,
+# query or fragment: an "@" in a query is not a credential separator. It
+# runs to the last "@" before them, where URL parsers split credentials
+# from the host, so a password containing "@" is removed whole.
+_URL_USERINFO = re.compile(rf"({_URL_SCHEME})[^\s\"<>/?#]*@")
+
+
+# Errors raised because a URL was rejected quote that URL verbatim, in any
+# shape (``app:download?token=...``, no scheme at all), so no pattern can be
+# relied on to find its query: their text is not logged at all.
+_URL_REJECTION_ERRORS = (InvalidSchema, MissingSchema, InvalidURL, LocationValueError)
+# urllib.parse rejects a host that changes under NFKC normalization with a
+# plain ValueError quoting the bare authority, credentials included and no
+# scheme: "netloc '<userinfo>@host' contains invalid characters ...". An
+# authority holds no "/", "?" or "#", so drop everything up to its last "@".
+# Anchored at the start, where urllib.parse puts it: an unanchored pattern
+# retried at every "netloc '" in remote-supplied text is quadratic.
+_NETLOC_USERINFO = re.compile(r"\A(netloc ')[^/?#]*@")
+
+
+def redact_url_text(text: str) -> str:
+    """Remove URL queries, fragments and user info from free text."""
+    text = _NETLOC_USERINFO.sub(r"\1", text, count=1)
+    text = _URL_USERINFO.sub(r"\1", text)
+    text = _URL_WITH_QUERY.sub(r"\1", text)
+    return _PATH_WITH_QUERY.sub(r"\1", text)
+
+
+class _RedactUrlsFilter(logging.Filter):
+    """Rewrite a log record's message with :func:`redact_url_text`.
+
+    urllib3 logs every retry at WARNING with the request path and query
+    ("Retrying (...) after connection broken by ...: /file/x?token=..."),
+    before the caller sees the final exception, so redacting only the
+    caller's own error log would still leave a signed query in the log.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except (TypeError, ValueError):
+            return True
+        original = message
+        error = record.exc_info[1] if record.exc_info else None
+        if isinstance(error, HeaderParsingError):
+            # The error quotes the raw response headers, where a relative
+            # ``Location: download?token=...`` matches no URL pattern. Keep
+            # the request URL and the error type; leave the headers out of
+            # both the message and the traceback.
+            message = message.replace(
+                str(error), "HeaderParsingError (response headers not logged)"
+            )
+            record.exc_info = None
+            record.exc_text = None
+        cleaned = redact_url_text(message)
+        if cleaned != original:
+            record.msg = cleaned
+            record.args = None
+        if record.exc_info:
+            # The exception text is appended after the message, so it gets
+            # the same treatment; the exception itself is kept for handlers
+            # that read it unless its text had to change.
+            text = record.exc_text or _TRACEBACK_FORMATTER.formatException(
+                record.exc_info
+            )
+            cleaned_text = redact_url_text(text)
+            if cleaned_text != text:
+                record.exc_text = cleaned_text
+                record.exc_info = None
+        return True
+
+
+_TRACEBACK_FORMATTER = logging.Formatter()
+
+
+def _install_urllib3_log_redaction() -> None:
+    # Logger filters do not apply to records propagated from child loggers,
+    # so each urllib3 logger that writes request URLs gets its own.
+    for name in (
+        "urllib3.connection",
+        "urllib3.connectionpool",
+        "urllib3.poolmanager",
+        "urllib3.util.retry",
+    ):
+        target = logging.getLogger(name)
+        if not any(isinstance(f, _RedactUrlsFilter) for f in target.filters):
+            target.addFilter(_RedactUrlsFilter())
+
+
+_install_urllib3_log_redaction()
+
+
+def loggable_error(error: BaseException) -> str:
+    """Return ``str(error)`` with URL queries, fragments and user info removed.
+
+    Exception text from requests/urllib3 names the URL that failed: for an
+    ``HTTPError`` that is the final URL after redirects, which for an
+    attachment can be a media URL signed with a ``?token=`` query. Strip the
+    same parts :func:`loggable_url` leaves out before the text reaches a log.
+    An error that rejects a URL outright is replaced by its type name.
+    """
+    if isinstance(error, _URL_REJECTION_ERRORS):
+        return f"{type(error).__name__}: the URL was rejected (not logged)"
+    return redact_url_text(str(error))
 
 
 def ensure_attachment_origin(url: str, own_urls: Iterable[object]) -> None:

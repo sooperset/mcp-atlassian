@@ -25,7 +25,11 @@ from ..utils.media import (
     AttachmentTooLargeError,
     read_capped,
 )
-from ..utils.ssrf_adapter import ensure_attachment_origin
+from ..utils.ssrf_adapter import (
+    ensure_attachment_origin,
+    loggable_error,
+    loggable_url,
+)
 from ..utils.urls import path_segment, resolve_relative_url
 from .client import ConfluenceClient
 from .protocols import AttachmentsOperationsProto
@@ -529,14 +533,14 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
 
         try:
             self._ensure_same_origin(url)
-            logger.info(f"Fetching attachment from {url}")
+            logger.info(f"Fetching attachment from {loggable_url(url)}")
             response = self.confluence._session.get(url, stream=True)
             try:
                 response.raise_for_status()
 
                 data = read_capped(response, ATTACHMENT_MAX_BYTES)
                 logger.info(
-                    f"Successfully fetched attachment from {url} "
+                    f"Successfully fetched attachment from {loggable_url(url)} "
                     f"(size: {len(data)} bytes)"
                 )
                 return data
@@ -545,12 +549,12 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
 
         except AttachmentTooLargeError:
             logger.warning(
-                f"Attachment from {url} is larger than "
+                f"Attachment from {loggable_url(url)} is larger than "
                 f"{ATTACHMENT_MAX_BYTES} bytes; stopped reading"
             )
             raise
         except Exception as e:
-            logger.error(f"Error fetching attachment: {str(e)}")
+            logger.error(f"Error fetching attachment: {loggable_error(e)}")
             return None
 
     def download_attachment(self, url: str, target_path: str) -> bool:
@@ -590,7 +594,9 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 return False
 
             self._ensure_same_origin(url)
-            logger.info(f"Downloading attachment from {url} to {target_path}")
+            logger.info(
+                f"Downloading attachment from {loggable_url(url)} to {target_path}"
+            )
 
             # Create the directory if it doesn't exist
             os.makedirs(os.path.dirname(target_path), exist_ok=True)
@@ -621,7 +627,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 return False
 
         except Exception as e:
-            logger.error(f"Error downloading attachment: {str(e)}")
+            logger.error(f"Error downloading attachment: {loggable_error(e)}")
             return False
 
     def download_content_attachments(
