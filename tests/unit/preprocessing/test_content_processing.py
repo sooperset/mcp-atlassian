@@ -874,6 +874,15 @@ def function_{i}():
         )
         assert len(processed_markdown) >= 10000
 
+    def test_confluence_roundtrip_emphasis(
+        self,
+        confluence_preprocessor: ConfluencePreprocessor,
+    ) -> None:
+        source = "**a** *b*"
+        storage = confluence_preprocessor.markdown_to_confluence_storage(source)
+        _, markdown = confluence_preprocessor.process_html_content(storage)
+        assert markdown == source
+
     def test_confluence_special_html_entities(self, confluence_preprocessor):
         """Test handling of HTML entities and special characters."""
         html_with_entities = """<p>HTML entities: &lt; &gt; &amp; &quot; &apos;</p>

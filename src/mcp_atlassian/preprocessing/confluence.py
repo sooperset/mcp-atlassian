@@ -1208,7 +1208,13 @@ class ConfluencePreprocessor(BasePreprocessor):
                 path = root_dir / "temp.md"
                 path.write_text(markdown_content, encoding="utf-8")
 
-                # Parse the HTML into an element tree
+                # md2conf's XML parser drops whitespace-only tails between
+                # adjacent emphasis tags. A character reference survives parsing.
+                html_content = re.sub(
+                    r"(</(?:strong|em)>) +(?=<(?:strong|em)>)",
+                    r"\1&#32;",
+                    html_content,
+                )
                 root = elements_from_strings([html_content])
                 # md2conf strips trailing whitespace. Python-Markdown already
                 # removed the fence newline, so protect any further blank lines
