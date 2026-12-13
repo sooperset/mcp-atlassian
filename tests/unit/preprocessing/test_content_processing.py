@@ -246,6 +246,22 @@ See [PROJ-123|https://example.atlassian.net/browse/PROJ-123|smart-link] for deta
         assert "Numbered Level 2" in jira_result
         assert "Numbered Level 3" in jira_result
 
+    def test_jira_roundtrip_strikethrough(
+        self, jira_preprocessor: JiraPreprocessor
+    ) -> None:
+        wiki = jira_preprocessor.markdown_to_jira("~~a~~")
+        assert wiki == "-a-"
+        assert jira_preprocessor.jira_to_markdown(wiki) == "~~a~~"
+
+    def test_jira_roundtrip_plain_dashes(
+        self, jira_preprocessor: JiraPreprocessor
+    ) -> None:
+        text = "2026-01-02 a-b-c --flag -1, -2\n----\n- a\n- b"
+        assert jira_preprocessor.jira_to_markdown(text) == text
+        table = "|a|b|\n|---|---|\n|-|-|"
+        wiki = jira_preprocessor.markdown_to_jira(table)
+        assert jira_preprocessor.jira_to_markdown(wiki) == table
+
     def test_jira_special_characters_preservation(self, jira_preprocessor):
         """Test preservation of special characters and Unicode."""
         jira_markup = """h1. Special Characters Test

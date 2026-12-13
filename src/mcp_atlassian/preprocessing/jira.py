@@ -923,8 +923,10 @@ class JiraPreprocessor(BasePreprocessor):
         # Subscript
         output = re.sub(r"~([^~]*)~", r"<sub>\1</sub>", output)
 
-        # Strikethrough
-        output = re.sub(r"-([^-]*)-", r"-\1-", output)
+        # Never pair hyphens across table cells, list items, words or dates.
+        output = re.sub(
+            r"(?<![\w\\-])-(?![\s-])([^-|\n]+)(?<!\s)-(?![\w-])", r"~~\1~~", output
+        )
 
         # Quote blocks
         output = re.sub(
