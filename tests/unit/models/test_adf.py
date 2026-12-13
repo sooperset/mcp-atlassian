@@ -1072,6 +1072,25 @@ class TestMarkdownToAdf:
             ]
             assert texts == [["A", "B"], ["1", "2"]]
 
+    @pytest.mark.parametrize(
+        ("row", "expected"),
+        [
+            ("||x|", ["", "x"]),
+            ("|x||", ["x", ""]),
+            ("|||", ["", ""]),
+            (r"|\||-|", ["|", "-"]),
+            (r"|a\|b|-|", ["a|b", "-"]),
+            (r"|a\\|b|", [r"a\\", "b"]),
+        ],
+    )
+    def test_adf_roundtrip_table_cells(self, row: str, expected: list[str]) -> None:
+        result = markdown_to_adf(f"|a|b|\n|-|-|\n{row}")
+        header, data = result["content"][0]["content"]
+        assert len(header["content"]) == len(data["content"]) == 2
+        assert [
+            c["content"][0]["content"][0]["text"] for c in data["content"]
+        ] == expected
+
     def test_table_with_inline_formatting(self):
         """Table cells preserve inline formatting (bold, code)."""
         md = "| Feature | Status |\n|---|---|\n| **Auth** | `done` |"

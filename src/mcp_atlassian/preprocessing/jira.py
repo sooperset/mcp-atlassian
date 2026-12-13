@@ -7,7 +7,7 @@ from array import array
 from collections.abc import Callable
 from typing import Any
 
-from mcp_atlassian.utils.markdown import link_target_end
+from mcp_atlassian.utils.markdown import link_target_end, table_cells
 
 from .base import BasePreprocessor, _extract_blocks, _restore_blocks
 
@@ -981,12 +981,12 @@ class JiraPreprocessor(BasePreprocessor):
             if "||" not in line:
                 lines.append(line)
                 continue
-            # Replace Jira table headers
-            line = line.replace("||", "|")
+            # A pipe is literal only after an odd number of backslashes.
+            line, delimiters = re.subn(r"(?<!\\)((?:\\\\)*)\|\|", r"\1|", line)
             lines.append(line)
 
             # Add a separator line for markdown tables
-            header_cells = line.count("|") - 1
+            header_cells = delimiters - 1
             if header_cells > 0:
                 lines.append("|" + "---|" * header_cells)
 
@@ -1196,13 +1196,14 @@ class JiraPreprocessor(BasePreprocessor):
                 and re.match(r"^\|.*\|$", source[i])
             ):
                 # Header row; the separator is dropped
-                header_cells = [cell.strip() for cell in source[i].split("|")[1:-1]]
+                # Adjacent delimiters in Jira denote a header, not an empty cell.
+                header_cells = [cell or " " for cell in table_cells(source[i])]
                 lines.append("||" + "||".join(header_cells) + "||")
                 i += 2
 
                 # Consume data rows while they look like table rows
                 while i < len(source) and re.match(r"^\|.*\|$", source[i]):
-                    data_cells = [cell.strip() for cell in source[i].split("|")[1:-1]]
+                    data_cells = [cell or " " for cell in table_cells(source[i])]
                     lines.append("|" + "|".join(data_cells) + "|")
                     i += 1
                 continue

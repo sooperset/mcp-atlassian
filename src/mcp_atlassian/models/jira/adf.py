@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from typing import Any
 
-from mcp_atlassian.utils.markdown import link_target_end
+from mcp_atlassian.utils.markdown import link_target_end, table_cells
 
 _MEDIA_NODE_TYPES = frozenset({"media", "mediaSingle", "mediaGroup"})
 _JIRA_ISSUE_KEY_RE = re.compile(
@@ -752,7 +752,7 @@ def _parse_blocks(
             # "-" is a common way to write "not applicable".
             data_rows: list[list[str]] = []
             for row_index, row_line in enumerate(table_rows):
-                cells = [c.strip() for c in row_line.strip("|").split("|")]
+                cells = [c.replace(r"\|", "|") for c in table_cells(row_line)]
                 if row_index == 1 and all(re.match(r"^:?-+:?$", c) for c in cells if c):
                     continue
                 data_rows.append(cells)
