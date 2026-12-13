@@ -3855,12 +3855,46 @@ async def test_add_comment(jira_client, mock_jira_fetcher):
     )
 
     mock_jira_fetcher.add_comment.assert_called_once_with(
-        "TEST-123", "Test comment body", None, public=None
+        "TEST-123",
+        "Test comment body",
+        None,
+        public=None,
+        parent_comment_id=None,
     )
 
     result = json.loads(response.content[0].text)
     assert result["id"] == "10001"
     assert result["body"] == "Test comment body"
+
+
+@pytest.mark.anyio
+async def test_add_comment_with_parent_comment_id(jira_client, mock_jira_fetcher):
+    """Test add_comment forwards parent_comment_id for threaded replies."""
+    mock_jira_fetcher.add_comment.return_value = {
+        "id": "10817",
+        "body": "Reply body",
+        "parent_comment_id": "10798",
+    }
+    response = await jira_client.call_tool(
+        "jira_add_comment",
+        {
+            "issue_key": "TEST-123",
+            "body": "Reply body",
+            "parent_comment_id": "10798",
+        },
+    )
+
+    mock_jira_fetcher.add_comment.assert_called_once_with(
+        "TEST-123",
+        "Reply body",
+        None,
+        public=None,
+        parent_comment_id="10798",
+    )
+
+    result = json.loads(response.content[0].text)
+    assert result["id"] == "10817"
+    assert result["parent_comment_id"] == "10798"
 
 
 @pytest.mark.anyio
@@ -3881,7 +3915,11 @@ async def test_add_comment_ignores_empty_optional_fields(
     )
 
     mock_jira_fetcher.add_comment.assert_called_once_with(
-        "TEST-123", "Test comment body", None, public=False
+        "TEST-123",
+        "Test comment body",
+        None,
+        public=False,
+        parent_comment_id=None,
     )
 
     result = json.loads(response.content[0].text)
@@ -3898,7 +3936,11 @@ async def test_add_comment_accepts_comment_alias(jira_client, mock_jira_fetcher)
     )
 
     mock_jira_fetcher.add_comment.assert_called_once_with(
-        "TEST-123", "Test comment body", None, public=None
+        "TEST-123",
+        "Test comment body",
+        None,
+        public=None,
+        parent_comment_id=None,
     )
 
     result = json.loads(response.content[0].text)
@@ -3934,6 +3976,7 @@ async def test_add_comment_restricted_visibility_with_client_default_false(
         "Test comment body",
         {"type": "role", "value": "Developer"},
         public=None,
+        parent_comment_id=None,
     )
 
     result = json.loads(response.content[0].text)
@@ -3979,9 +4022,27 @@ async def test_add_comment_forwards_false_for_internal_only_project(
     await jira_client.call_tool("jira_add_comment", base_args)
 
     assert mock_jira_fetcher.add_comment.call_args_list == [
-        call("TEST-123", "Test comment body", None, public=False),
-        call("TEST-123", "Test comment body", None, public=True),
-        call("TEST-123", "Test comment body", None, public=None),
+        call(
+            "TEST-123",
+            "Test comment body",
+            None,
+            public=False,
+            parent_comment_id=None,
+        ),
+        call(
+            "TEST-123",
+            "Test comment body",
+            None,
+            public=True,
+            parent_comment_id=None,
+        ),
+        call(
+            "TEST-123",
+            "Test comment body",
+            None,
+            public=None,
+            parent_comment_id=None,
+        ),
     ]
 
 
@@ -4002,9 +4063,27 @@ async def test_add_comment_preserves_explicit_false_on_ordinary_project(
     await jira_client.call_tool("jira_add_comment", base_args)
 
     assert mock_jira_fetcher.add_comment.call_args_list == [
-        call("TEST-123", "Test comment body", None, public=False),
-        call("TEST-123", "Test comment body", None, public=True),
-        call("TEST-123", "Test comment body", None, public=None),
+        call(
+            "TEST-123",
+            "Test comment body",
+            None,
+            public=False,
+            parent_comment_id=None,
+        ),
+        call(
+            "TEST-123",
+            "Test comment body",
+            None,
+            public=True,
+            parent_comment_id=None,
+        ),
+        call(
+            "TEST-123",
+            "Test comment body",
+            None,
+            public=None,
+            parent_comment_id=None,
+        ),
     ]
 
 
@@ -4024,7 +4103,11 @@ async def test_add_comment_public_true_keeps_servicedesk_routing(
     )
 
     mock_jira_fetcher.add_comment.assert_called_once_with(
-        "TEST-123", "Test comment body", None, public=True
+        "TEST-123",
+        "Test comment body",
+        None,
+        public=True,
+        parent_comment_id=None,
     )
 
 
