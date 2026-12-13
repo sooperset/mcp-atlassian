@@ -178,6 +178,16 @@ with multiple lines
         assert "Red text" in jira_result
         assert "Blue text" in jira_result
 
+    @pytest.mark.parametrize("path", ["a_b_c", "a+b+c", "a(b)c", "a(b(c)d)e"])
+    def test_jira_roundtrip_link_destination(
+        self, jira_preprocessor: JiraPreprocessor, path: str
+    ) -> None:
+        url = f"https://x.invalid/{path}"
+        source = f"[a]({url})"
+        wiki = jira_preprocessor.markdown_to_jira(source)
+        assert wiki == f"[a|{url}]"
+        assert jira_preprocessor.jira_to_markdown(wiki) == source
+
     def test_jira_user_mentions_processing(self, jira_preprocessor):
         """Test processing of Jira user mentions."""
         content = """h1. Team Update

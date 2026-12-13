@@ -13,6 +13,8 @@ from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from typing import Any
 
+from mcp_atlassian.utils.markdown import link_target_end
+
 _MEDIA_NODE_TYPES = frozenset({"media", "mediaSingle", "mediaGroup"})
 _JIRA_ISSUE_KEY_RE = re.compile(
     r"(?<![A-Za-z0-9_/-])"
@@ -152,6 +154,7 @@ class _InlineScanner:
         href = close + 2
         if (end := self._close(")", href)) < 0:
             return None
+        end = link_target_end(text, href, end)
         link_href, link_title = text[href:end], None
         if titled := _LINK_TITLED.fullmatch(link_href):
             link_href, link_title = titled["href"], titled["title"]

@@ -441,6 +441,21 @@ class TestMarkdownToAdf:
         link_mark = next(m for m in link_nodes[0]["marks"] if m["type"] == "link")
         assert link_mark["attrs"]["href"] == "https://example.com"
 
+    @pytest.mark.parametrize("path", ["a(b)c", "a(b(c)d)e"])
+    def test_adf_roundtrip_link_destination(self, path: str) -> None:
+        url = f"https://x.invalid/{path}"
+        doc = markdown_to_adf(f"[a]({url})")
+        (link,) = doc["content"][0]["content"]
+        assert link["marks"] == [{"type": "link", "attrs": {"href": url}}]
+        assert adf_to_text(doc) == "a"
+
+    def test_adf_roundtrip_link_destination_with_title(self) -> None:
+        url = "https://x.invalid/a(b)c"
+        doc = markdown_to_adf(f'[a]({url} "title")')
+        (link,) = doc["content"][0]["content"]
+        assert link["marks"][0]["attrs"] == {"href": url, "title": "title"}
+        assert adf_to_text(doc) == "a"
+
     def test_link_title(self) -> None:
         """An optional title follows the URL and is not part of it."""
         for markdown, href, title in (
