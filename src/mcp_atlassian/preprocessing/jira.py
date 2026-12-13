@@ -7,6 +7,8 @@ from array import array
 from collections.abc import Callable
 from typing import Any
 
+from mcp_atlassian.utils.markdown import link_target_end
+
 from .base import BasePreprocessor, _extract_blocks, _restore_blocks
 
 logger = logging.getLogger("mcp-atlassian")
@@ -327,6 +329,7 @@ def _protect_markdown_link_targets(text: str, store: Callable[[str], str]) -> st
         end = target_end(close + 2)
         if end == close + 2 or end == len(text):
             return None
+        end = link_target_end(text, close + 2, end)
         if start > search_from and text[start - 1] == "!":
             start -= 1
         return (
@@ -433,6 +436,7 @@ def _sub_markdown_links(text: str) -> str:
         end = target_end(close + 2)
         if end == close + 2 or end == len(text):
             return None
+        end = link_target_end(text, close + 2, end)
         return start, end + 1, f"[{text[start + 1 : close]}|{text[close + 2 : end]}]"
 
     text = _scan_sub(text, "[", convert_link)
@@ -872,6 +876,11 @@ class JiraPreprocessor(BasePreprocessor):
             "CODEBLOCK",
         )
         output = _extract_inline_code(output, inline_codes)
+        # Wiki emphasis and insertion markers can occur in a URL verbatim.
+        urls: list[str] = []
+        output = _extract_blocks(
+            output, r"(?<=\|)https?://[^\s|\]]+(?=\])", lambda m: m[0], urls, "WIKIURL"
+        )
 
         # Block quotes
         output = re.sub(r"^bq\.(.*?)$", r"> \1\n", output, flags=re.MULTILINE)
@@ -974,6 +983,7 @@ class JiraPreprocessor(BasePreprocessor):
         output = "\n".join(lines)
 
         # Restore code/noformat blocks and inline code
+        output = _restore_blocks(output, urls, "WIKIURL")
         output = _restore_blocks(output, code_blocks, "CODEBLOCK")
         output = _restore_blocks(output, inline_codes, "INLINECODE")
 
