@@ -885,6 +885,8 @@ class BasePreprocessor:
             # Convert to string before the code-macro rewrite so the HTML
             # output keeps the original storage-format macros intact
             processed_html = str(soup)
+            if "<ac:task-list" in processed_html:
+                self._process_task_lists_in_soup(soup)
 
             # Convert code-block macros before markdownify strips them
             # (markdown path only). Keep their contents out of markdownify so
@@ -906,6 +908,24 @@ class BasePreprocessor:
         except Exception as e:
             logger.error(f"Error in process_html_content: {str(e)}")
             raise
+
+    @staticmethod
+    def _process_task_lists_in_soup(soup: BeautifulSoup) -> None:
+        """Expose the checkbox and body to markdownify, without task IDs."""
+        for tasks in soup.find_all("ac:task-list"):
+            for task in tasks.find_all("ac:task", recursive=False):
+                status = task.find("ac:task-status", recursive=False)
+                body = task.find("ac:task-body", recursive=False)
+                if status is None or body is None:
+                    continue
+                state = status.get_text(strip=True)
+                if state not in {"complete", "incomplete"}:
+                    continue
+                tasks.name = "ul"
+                task.name = "li"
+                task.clear()
+                task.append("[x] " if state == "complete" else "[ ] ")
+                task.append(body)
 
     @staticmethod
     def _process_code_macros_in_soup(soup: BeautifulSoup) -> dict[str, str]:

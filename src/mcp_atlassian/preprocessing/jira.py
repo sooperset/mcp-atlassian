@@ -288,6 +288,14 @@ def _sub_bracketed_text(text: str) -> str:
         end = close(start + 2)
         if end >= len(text) - 1 or text[end + 1] == "(" or newline(start) < end:
             return None
+        # A checkbox at the start of a converted list item is literal Markdown.
+        if (
+            end == start + 2
+            and text[start + 1] in " xX"
+            and text[start - 2 : start] == "- "
+            and text[end + 1].isspace()
+        ):
+            return None
         return start, end + 2, text[start + 1 : end] + text[end + 1]
 
     return _scan_sub(text, "[", convert)
