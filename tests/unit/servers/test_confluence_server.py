@@ -605,6 +605,35 @@ async def test_get_page_resolves_page_references(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "page_reference",
+    [
+        "https://example.atlassian.net/wiki/spaces/TEST/pages/948469815/Title",
+        "https://example.atlassian.net/wiki/x/N4CIO",
+    ],
+)
+async def test_get_page_checks_resolved_id_under_space_filter(
+    monkeypatch: pytest.MonkeyPatch,
+    mock_confluence_fetcher: MagicMock,
+    page_reference: str,
+) -> None:
+    monkeypatch.setenv("CONFLUENCE_SPACES_FILTER", "TEST")
+    mock_confluence_fetcher.config.spaces_filter = "TEST"
+    with patch.object(
+        confluence_server,
+        "get_confluence_fetcher",
+        AsyncMock(return_value=mock_confluence_fetcher),
+    ):
+        async with Client(confluence_server.confluence_mcp) as client:
+            await client.call_tool("get_page", {"page_id": page_reference})
+
+    mock_confluence_fetcher.ensure_content_allowed.assert_called_once_with("948469815")
+    mock_confluence_fetcher.get_page_content.assert_called_once_with(
+        "948469815", convert_to_markdown=True
+    )
+
+
+@pytest.mark.anyio
 async def test_get_page_no_metadata(client, mock_confluence_fetcher):
     """Test get_page with metadata disabled."""
     response = await client.call_tool(

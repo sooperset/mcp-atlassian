@@ -249,6 +249,8 @@ CONFLUENCE_SCOPE_POLICY = ScopePolicy(
             "convert_to_markdown",
             "include_content",
             "include_folders",
+            "include_available",
+            "status",
             "content",
             "content_format",
             "content_file",

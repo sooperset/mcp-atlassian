@@ -282,6 +282,45 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
             return self._active_streamable_http_path
         return self._normalize_http_path(fastmcp_settings.streamable_http_path)
 
+    @staticmethod
+    def _is_confluence_cloud(
+        config: ConfluenceConfig | None,
+        request: Request | None,
+        service_headers: dict[str, str],
+    ) -> bool:
+        """Check the deployment selected by the request's authentication mode."""
+        if request is not None:
+            auth_type = getattr(request.state, "user_atlassian_auth_type", None)
+            url_header = service_headers.get("X-Atlassian-Confluence-Url")
+            if (
+                auth_type == "pat"
+                and url_header
+                and service_headers.get("X-Atlassian-Confluence-Personal-Token")
+                and not hasattr(request.state, "user_atlassian_token")
+            ):
+                return is_atlassian_cloud_url(url_header)
+            if config is not None:
+                # Minimal OAuth gets its Cloud site from the request, not the
+                # lifespan config. A configured DC OAuth base still takes priority.
+                if (
+                    auth_type == "oauth"
+                    and getattr(request.state, "user_atlassian_cloud_id", None)
+                    and config.oauth_config is not None
+                ):
+                    return not config.oauth_config.is_data_center
+                if (
+                    auth_type is None
+                    and config.auth_type == "external"
+                    and not config.url
+                ):
+                    return is_atlassian_cloud_url(
+                        request.headers.get("X-Atlassian-Confluence-Url", "")
+                    )
+
+        if config is not None:
+            return config.is_cloud
+        return is_atlassian_cloud_url(os.getenv("CONFLUENCE_URL", ""))
+
     def _tool_filter_context(self) -> dict[str, Any] | None:
         """Gather the per-request tool-enablement context (read-only mode, enabled
         tools/toolsets, service availability) from the lifespan/request context.
@@ -335,6 +374,10 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
         elif jira_config is not None:
             jira_is_cloud = bool(jira_config.is_cloud)
 
+        confluence_config = (
+            app_lifespan_state.full_confluence_config if app_lifespan_state else None
+        )
+
         return {
             "read_only": read_only,
             "enabled_tools_filter": enabled_tools_filter,
@@ -342,6 +385,9 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
             "app_lifespan_state": app_lifespan_state,
             "header_based_services": header_based_services,
             "jira_is_cloud": jira_is_cloud,
+            "confluence_is_cloud": self._is_confluence_cloud(
+                confluence_config, request, service_headers
+            ),
         }
 
     def _is_tool_authorized(
@@ -373,6 +419,8 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
         tool_tags = tool_obj.tags
         if "cloud_only" in tool_tags and "jira" in tool_tags:
             return ctx["jira_is_cloud"] is not False
+        if "cloud_only" in tool_tags and "confluence" in tool_tags:
+            return bool(ctx["confluence_is_cloud"])
         return True
 
     def _is_tool_enabled(
