@@ -114,6 +114,17 @@ class _MarkdownConverter(MarkdownConverter):
         text = re.sub(r"^(.*)", _indent_for_li, text, flags=re.MULTILINE)
         return f"{bullet}{text[bullet_width:]}\n"
 
+    # markdownify's stub omits its tag-specific conversion methods.
+    def convert_td(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+        """Escape literal pipes before markdownify adds cell delimiters."""
+        value = text.replace("|", r"\|")
+        return str(super().convert_td(el, value, parent_tags))  # type: ignore[misc]
+
+    def convert_th(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+        """Keep a pipe in a header from introducing an extra column."""
+        value = text.replace("|", r"\|")
+        return str(super().convert_th(el, value, parent_tags))  # type: ignore[misc]
+
     def convert_tr(self, el: Tag, text: str, parent_tags: set[str]) -> str:
         parent = el.parent
         cells = el.find_all(["td", "th"])

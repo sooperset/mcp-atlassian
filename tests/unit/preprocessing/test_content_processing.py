@@ -343,6 +343,31 @@ Dashes: em—dash and en–dash"""
         assert "em—dash" in jira_result
         assert "en–dash" in jira_result
 
+    @pytest.mark.parametrize(
+        ("source", "wiki", "expected"),
+        [
+            ("|a|b|\n|-|-|\n||x|", "||a||b||\n| |x|", "|a|b|\n|---|---|\n| |x|"),
+            ("|a|\n|-|\n|\\||", "||a||\n|\\||", "|a|\n|---|\n|\\||"),
+        ],
+    )
+    def test_jira_roundtrip_table_cells(
+        self, jira_preprocessor: JiraPreprocessor, source: str, wiki: str, expected: str
+    ) -> None:
+        encoded = jira_preprocessor.markdown_to_jira(source)
+        assert encoded == wiki
+        assert jira_preprocessor.jira_to_markdown(encoded) == expected
+
+    @pytest.mark.parametrize(
+        ("header", "row"),
+        [("|a|b|", "|-|-|"), (r"|a\\|b|", "|c|d|"), (r"|a\|b|c|", "|d|e|")],
+    )
+    def test_jira_roundtrip_table_boundaries(
+        self, jira_preprocessor: JiraPreprocessor, header: str, row: str
+    ) -> None:
+        source = f"{header}\n|---|---|\n{row}"
+        wiki = jira_preprocessor.markdown_to_jira(source)
+        assert jira_preprocessor.jira_to_markdown(wiki) == source
+
     def test_jira_large_content_performance(self, jira_preprocessor):
         """Test performance with large content (>1MB)."""
         # Generate large content
@@ -926,6 +951,23 @@ class TestTableLayout:
     """Tests for table_layout post-processing in markdown_to_confluence_storage."""
 
     MARKDOWN_WITH_TABLE = "| A | B |\n|---|---|\n| 1 | 2 |"
+
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ("|a|\n|-|\n|\\||", "| a |\n| --- |\n| \\| |"),
+            ("|a|b|\n|-|-|\n|a\\|b|-|", "| a | b |\n| --- | --- |\n| a\\|b | - |"),
+        ],
+    )
+    def test_confluence_roundtrip_table_cells(
+        self,
+        confluence_preprocessor: ConfluencePreprocessor,
+        source: str,
+        expected: str,
+    ) -> None:
+        storage = confluence_preprocessor.markdown_to_confluence_storage(source)
+        _, markdown = confluence_preprocessor.process_html_content(storage)
+        assert markdown == expected
 
     def test_table_layout_full_width(self, confluence_preprocessor):
         """table_layout='full-width' sets data-table-width=1800 and data-layout=full-width."""
