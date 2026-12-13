@@ -1137,6 +1137,7 @@ def markdown_to_html(content: str) -> str:
 
 
 _LIST_ITEM_INDENT = re.compile(r"^(?P<indent> *)(?P<marker>(?:[-*+]|\d{1,9}[.)]))\s")
+_FENCE_OPEN = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})")
 
 
 def _normalize_nested_list_indent(markdown_content: str) -> str:
@@ -1147,31 +1148,54 @@ def _normalize_nested_list_indent(markdown_content: str) -> str:
     is treated as lazy continuation text of the parent item, so the nesting is
     silently lost. Map raw indents through a stack of parent indents so each
     level becomes 4 spaces without collapsing deeper 2-space nesting (0, 2, 4
-    and 6 spaces must become 0, 4, 8 and 12). Only list-item lines are
-    re-indented, and fenced code blocks are left untouched, so code that starts
-    with spaces keeps its indentation.
+    and 6 spaces must become 0, 4, 8 and 12).
+
+    The stack is scoped to one list: a non-blank line at column 0 that is not a
+    list item closes it, so later blocks are not re-indented as if they still
+    belonged to the list. Outside a list, a line indented by four or more
+    spaces is an indented code block and is left alone. Fenced code blocks are
+    skipped using the opening fence's character and length, so a shorter run
+    inside a longer fence cannot close it early.
     """
     lines = markdown_content.splitlines(keepends=True)
-    fence: str | None = None
+    fence_char: str | None = None
+    fence_len = 0
     indents: list[int] = []
+    list_open = False
     for index, line in enumerate(lines):
         stripped = line.lstrip(" ")
-        if fence is not None:
-            if stripped.startswith(fence):
-                fence = None
+        if fence_char is not None:
+            if stripped.startswith(fence_char * fence_len):
+                fence_char = None
+                fence_len = 0
             continue
-        if stripped.startswith(("```", "~~~")):
-            fence = stripped[:3]
+        fence_match = _FENCE_OPEN.match(line)
+        if fence_match is not None:
+            fence = fence_match.group("fence")
+            fence_char = fence[0]
+            fence_len = len(fence)
             continue
         match = _LIST_ITEM_INDENT.match(line)
         if match is None:
+            if list_open and stripped.strip() and line[:1] not in (" ", "\t"):
+                list_open = False
+                indents.clear()
             continue
         indent = len(match.group("indent"))
-        while indents and indent < indents[-1]:
-            indents.pop()
-        if not indents or indent > indents[-1]:
-            indents.append(indent)
-        rounded = (len(indents) - 1) * 4
+        if not list_open:
+            if indent >= 4:
+                continue
+            list_open = True
+            indents = [indent]
+            rounded = 0
+        else:
+            while indents and indent < indents[-1]:
+                indents.pop()
+            if not indents:
+                indents = [indent]
+            elif indent >= indents[-1] + 2:
+                indents.append(indent)
+            rounded = (len(indents) - 1) * 4
         if rounded != indent:
             lines[index] = " " * rounded + line[indent:]
     return "".join(lines)

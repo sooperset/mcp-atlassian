@@ -2219,3 +2219,37 @@ def test_markdown_to_confluence_storage_two_space_nested_lists(
         "<li><p>level 2 again</p></li></ul></li>"
         "<li><p>level 1 again</p></li></ul>"
     )
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        (
+            "Config:\n\n - name: a\n value: b\n",
+            "<p>Config:</p><ul><li><p>name: a value: b</p></li></ul>",
+        ),
+        (
+            "- top\n\ntext\n\n - a\n",
+            "<ul><li><p>top</p></li></ul><p>text</p><ul><li><p>a</p></li></ul>",
+        ),
+        (
+            "- a\n - b\n\nExample:\n\n 1. not a list\n",
+            "<ul><li><p>a</p></li><li><p>b</p></li></ul><p>Example:</p>"
+            '<ol start="1"><li><p>not a list</p></li></ol>',
+        ),
+        (
+            "````\n```\n  - x\n```\n````\n",
+            '<ac:structured-macro ac:name="code" ac:schema-version="1">'
+            '<ac:parameter ac:name="language">none</ac:parameter>'
+            "<ac:plain-text-body><![CDATA[```\n  - x\n```]]></ac:plain-text-body>"
+            "</ac:structured-macro>",
+        ),
+    ],
+)
+def test_markdown_to_confluence_storage_list_scope(
+    preprocessor_with_confluence, markdown: str, expected: str
+) -> None:
+    assert (
+        preprocessor_with_confluence.markdown_to_confluence_storage(markdown)
+        == expected
+    )
