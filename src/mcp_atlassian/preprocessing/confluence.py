@@ -1136,6 +1136,71 @@ def markdown_to_html(content: str) -> str:
     return str(module.markdown_to_html(content))
 
 
+_LIST_ITEM_INDENT = re.compile(r"^(?P<indent> *)(?P<marker>(?:[-*+]|\d{1,9}[.)]))\s")
+_FENCE_OPEN = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})")
+
+
+def _normalize_nested_list_indent(markdown_content: str) -> str:
+    """Indent nested list items by 4 spaces per nesting level.
+
+    Python-Markdown, which md2conf builds the Confluence converter with, uses
+    ``tab_length=4``: a list item indented by the 2 spaces CommonMark accepts
+    is treated as lazy continuation text of the parent item, so the nesting is
+    silently lost. Map raw indents through a stack of parent indents so each
+    level becomes 4 spaces without collapsing deeper 2-space nesting (0, 2, 4
+    and 6 spaces must become 0, 4, 8 and 12).
+
+    The stack is scoped to one list: a non-blank line at column 0 that is not a
+    list item closes it, so later blocks are not re-indented as if they still
+    belonged to the list. Outside a list, a line indented by four or more
+    spaces is an indented code block and is left alone. Fenced code blocks are
+    skipped using the opening fence's character and length, so a shorter run
+    inside a longer fence cannot close it early.
+    """
+    lines = markdown_content.splitlines(keepends=True)
+    fence_char: str | None = None
+    fence_len = 0
+    indents: list[int] = []
+    list_open = False
+    for index, line in enumerate(lines):
+        stripped = line.lstrip(" ")
+        if fence_char is not None:
+            if stripped.startswith(fence_char * fence_len):
+                fence_char = None
+                fence_len = 0
+            continue
+        fence_match = _FENCE_OPEN.match(line)
+        if fence_match is not None:
+            fence = fence_match.group("fence")
+            fence_char = fence[0]
+            fence_len = len(fence)
+            continue
+        match = _LIST_ITEM_INDENT.match(line)
+        if match is None:
+            if list_open and stripped.strip() and line[:1] not in (" ", "\t"):
+                list_open = False
+                indents.clear()
+            continue
+        indent = len(match.group("indent"))
+        if not list_open:
+            if indent >= 4:
+                continue
+            list_open = True
+            indents = [indent]
+            rounded = 0
+        else:
+            while indents and indent < indents[-1]:
+                indents.pop()
+            if not indents:
+                indents = [indent]
+            elif indent >= indents[-1] + 2:
+                indents.append(indent)
+            rounded = (len(indents) - 1) * 4
+        if rounded != indent:
+            lines[index] = " " * rounded + line[indent:]
+    return "".join(lines)
+
+
 class ConfluencePreprocessor(BasePreprocessor):
     """Handles text preprocessing for Confluence content."""
 
@@ -1192,6 +1257,7 @@ class ConfluencePreprocessor(BasePreprocessor):
             Confluence storage format (XHTML) string
         """
         try:
+            markdown_content = _normalize_nested_list_indent(markdown_content)
             # First convert markdown to HTML
             html_content = self._fix_attachment_images(
                 markdown_to_html(markdown_content)
