@@ -2055,7 +2055,8 @@ class IssuesMixin(
             List of created JiraIssue objects
 
         Raises:
-            ValueError: If any required fields are missing or invalid
+            ValueError: If any required fields are missing or invalid, or if an
+                assignee cannot be resolved (no issue is created in that case)
             MCPAtlassianAuthenticationError: If authentication fails
         """
         if not issues:
@@ -2063,6 +2064,7 @@ class IssuesMixin(
 
         # Prepare issues for bulk creation
         issue_updates = []
+        unresolved_assignees: list[str] = []
         for issue_data in issues:
             try:
                 # Extract and validate required fields
@@ -2097,7 +2099,10 @@ class IssuesMixin(
                         assignee_identifier = self._get_account_id(assignee)
                         self._add_assignee_to_fields(fields, assignee_identifier)
                     except ValueError as e:
-                        logger.warning(f"Could not assign issue: {str(e)}")
+                        # Collect instead of raising: the handler below skips an
+                        # issue that fails once an earlier one is prepared, which
+                        # would drop it while the call reports success.
+                        unresolved_assignees.append(f"'{summary}': {e}")
 
                 # Add components if provided
                 if components:
@@ -2132,6 +2137,16 @@ class IssuesMixin(
                 logger.error(f"Failed to prepare issue for creation: {str(e)}")
                 if not issue_updates:
                     raise
+
+        # Same rule as create_issue and update_issue: an explicit assignee that
+        # cannot be resolved must fail loudly. Nothing has been sent to Jira yet,
+        # so the caller can fix the batch and retry without creating duplicates.
+        if unresolved_assignees:
+            msg = "Could not resolve assignee, no issues were created. " + "; ".join(
+                unresolved_assignees
+            )
+            logger.error(msg)
+            raise ValueError(msg)
 
         if validate_only:
             return []
