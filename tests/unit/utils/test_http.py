@@ -326,30 +326,46 @@ def test_default_retry_after_zero_is_bounded_and_backs_off(
     assert recorded_sleeps == [1.0, 2.0, 4.0]
 
 
-def test_default_large_retry_after_is_capped(
-    monkeypatch: pytest.MonkeyPatch, scripted_server, recorded_sleeps
+@pytest.mark.parametrize(
+    ("status", "retry_after"),
+    [(429, "9223372036854775807"), (429, "61"), (503, "3600")],
+)
+def test_retry_after_above_cap_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+    scripted_server,
+    recorded_sleeps,
+    status: int,
+    retry_after: str,
 ) -> None:
+    """#1970: don't hold a worker thread for a retry the server will refuse."""
     _clear_retry_env(monkeypatch)
-    server = scripted_server(503, {"Retry-After": "3600"})
+    server = scripted_server(status, {"Retry-After": retry_after})
 
-    _retrying_session().get(server.url, timeout=5)
+    response = _retrying_session().get(server.url, timeout=5)
 
-    assert server.hits == DEFAULT_RETRY_TOTAL + 1
-    assert recorded_sleeps == [float(DEFAULT_RETRY_MAX_RETRY_AFTER)] * 3
+    assert response.status_code == status
+    assert response.headers["Retry-After"] == retry_after
+    assert server.hits == 1
+    assert recorded_sleeps == []
 
 
+@pytest.mark.parametrize(("retry_after", "retries"), [("90", 1), ("121", 0)])
 def test_max_retry_after_env_override(
-    monkeypatch: pytest.MonkeyPatch, scripted_server, recorded_sleeps
+    monkeypatch: pytest.MonkeyPatch,
+    scripted_server,
+    recorded_sleeps,
+    retry_after: str,
+    retries: int,
 ) -> None:
     _clear_retry_env(monkeypatch)
     monkeypatch.setenv("ATLASSIAN_RETRY_TOTAL", "1")
-    monkeypatch.setenv("ATLASSIAN_RETRY_MAX_RETRY_AFTER", "5")
-    server = scripted_server(429, {"Retry-After": "120"})
+    monkeypatch.setenv("ATLASSIAN_RETRY_MAX_RETRY_AFTER", "120")
+    server = scripted_server(429, {"Retry-After": retry_after})
 
     _retrying_session().get(server.url, timeout=5)
 
-    assert server.hits == 2
-    assert recorded_sleeps == [5.0]
+    assert server.hits == 1 + retries
+    assert recorded_sleeps == [float(retry_after)] * retries
 
 
 def test_retry_after_within_cap_is_honoured(
