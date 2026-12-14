@@ -318,8 +318,9 @@ endless retry loop. That retry is now turned off, and the `ATLASSIAN_RETRY_*`
 settings below are the only retry layer. By default, read requests
 (`GET`/`HEAD`/`OPTIONS`) that get `429/502/503/504` or a connection error are
 retried up to 3 times with exponential backoff. When the server sends
-`Retry-After`, the wait honors it up to 60 seconds but is never shorter than the
-backoff (1 s, 2 s, 4 s), so `Retry-After: 0` cannot cause a tight loop. Writes are not retried unless
+`Retry-After` of up to 60 seconds, the wait honors it but is never shorter than the
+backoff (1 s, 2 s, 4 s), so `Retry-After: 0` cannot cause a tight loop. A longer
+`Retry-After` is not retried: the error is returned at once. Writes are not retried unless
 `ATLASSIAN_RETRY_INCLUDE_WRITES=true`. Other errors such as `401` and `403` are
 never retried. Set `ATLASSIAN_RETRY_TOTAL=0` to turn retries off.
 </Warning>
@@ -330,7 +331,7 @@ never retried. Set `ATLASSIAN_RETRY_TOTAL=0` to turn retries off.
 | `ATLASSIAN_RETRY_BACKOFF` | Retry exponential backoff factor in seconds (default: `1.0`). |
 | `ATLASSIAN_RETRY_INCLUDE_WRITES` | Also retry write methods (`POST`/`PUT`/`PATCH`/`DELETE`). Use only when writes are known to be idempotent. |
 | `ATLASSIAN_RETRY_IGNORE_RETRY_AFTER` | Ignore the server's `Retry-After` header and use exponential backoff only. |
-| `ATLASSIAN_RETRY_MAX_RETRY_AFTER` | Longest wait in seconds taken from a `Retry-After` header; longer values are capped (default: `60`). |
+| `ATLASSIAN_RETRY_MAX_RETRY_AFTER` | Longest wait in seconds taken from a `Retry-After` header; a response asking for longer is not retried (default: `60`). |
 | `ATLASSIAN_MAX_CONCURRENT_REQUESTS` | Cap for concurrent Jira and Confluence requests to each upstream site. Each site has its own cap, so a slow site does not hold back requests to another. `0` or unset disables the cap. |
 | `ATLASSIAN_REQUESTS_PER_SECOND` | Outbound request rate limit for each upstream site. `0` or unset disables the limit. |
 | `ATLASSIAN_MAX_RESPONSE_BYTES` | Largest Jira or Confluence response body read into memory, counted after decompression (default: `67108864`, 64 MiB). A larger response fails the call. Streamed attachment downloads are not counted here; they keep the attachment size limit. `0` disables the limit. |
