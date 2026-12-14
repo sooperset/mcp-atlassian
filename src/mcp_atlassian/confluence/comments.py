@@ -388,7 +388,6 @@ class CommentsMixin(ConfluenceClient):
                     # Keep replies in the inline thread instead of the footer
                     data["extensions"] = {"location": "inline"}
                 response = self.confluence.post("rest/api/content/", data=data)
-                space_key = ""
 
             if not response:
                 logger.error("Failed to reply to comment: empty response")
