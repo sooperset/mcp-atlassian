@@ -1,6 +1,7 @@
 """Unit tests for the SearchMixin class."""
 
 import re
+from typing import Any
 from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
@@ -440,6 +441,351 @@ class TestSearchMixin:
             expand="content.history,content.version",
         )
         assert len(result) == 1
+
+    def test_search_with_personal_space_wildcard(self, search_mixin: Any) -> None:
+        """Test searching with '~*' personal-space wildcard."""
+        search_mixin.confluence.cql.return_value = {"results": []}
+
+        # Parameter filter alone
+        result = search_mixin.search("type = page", spaces_filter="~*")
+        search_mixin.confluence.cql.assert_called_with(
+            cql="(type = page) AND (space.type = personal)",
+            limit=10,
+            expand="content.history,content.version",
+        )
+        assert result == []
+
+        # Config filter combining explicit spaces and ~* with whitespace
+        search_mixin.config.spaces_filter = " DEV , TEAM , ~* "
+        search_mixin.search("type = page ORDER BY lastmodified DESC")
+        search_mixin.confluence.cql.assert_called_with(
+            cql=(
+                "(type = page) AND "
+                "(space = DEV OR space = TEAM OR space.type = personal)"
+                " ORDER BY lastmodified DESC"
+            ),
+            limit=10,
+            expand="content.history,content.version",
+        )
+
+        # Empty query with ~*
+        search_mixin.config.spaces_filter = "~*"
+        search_mixin.search("")
+        search_mixin.confluence.cql.assert_called_with(
+            cql="space.type = personal",
+            limit=10,
+            expand="content.history,content.version",
+        )
+
+    def test_search_with_current_user_personal_space(self, search_mixin: Any) -> None:
+        """Test searching with '~' resolves current user's personal space."""
+        search_mixin.confluence.cql.return_value = {"results": []}
+        search_mixin.config.url = "https://example.atlassian.net/wiki"
+        session_response = MagicMock()
+        session_response.raise_for_status.return_value = None
+        session_response.json.return_value = {
+            "type": "known",
+            "accountId": "5b10ac8d82e05b22cc7d4ef5",
+            "personalSpace": {
+                "key": "~5b10ac8d82e05b22cc7d4ef5",
+                "type": "personal",
+            },
+        }
+        search_mixin.confluence._session.get.return_value = session_response
+
+        search_mixin.config.spaces_filter = "DEV, ~"
+        search_mixin.search("test query")
+
+        search_mixin.confluence._session.get.assert_called_once_with(
+            "https://example.atlassian.net/wiki/rest/api/user/current",
+            params={"expand": "personalSpace"},
+        )
+        search_mixin.confluence.cql.assert_called_with(
+            cql='(test query) AND (space = DEV OR space = "~5b10ac8d82e05b22cc7d4ef5")',
+            limit=10,
+            expand="content.history,content.version",
+        )
+
+        # Calling again uses cached personal space key without a second HTTP call
+        search_mixin.search("test query", spaces_filter="~")
+        assert search_mixin.confluence._session.get.call_count == 1
+        search_mixin.confluence.cql.assert_called_with(
+            cql=(
+                "((test query) AND "
+                '(space = DEV OR space = "~5b10ac8d82e05b22cc7d4ef5"))'
+                ' AND (space = "~5b10ac8d82e05b22cc7d4ef5")'
+            ),
+            limit=10,
+            expand="content.history,content.version",
+        )
+
+    @pytest.mark.parametrize(
+        ("personal_key", "expected_literal"),
+        [
+            ("~john.doe", '"~john.doe"'),
+            ("~557058:abc-123", '"~557058:abc-123"'),
+            ("123456", '"123456"'),
+            ("CUSTOMKEY", "CUSTOMKEY"),
+            ('~evil"quote\\slash', '"~evil\\"quote\\\\slash"'),
+        ],
+    )
+    def test_search_current_user_quotes_diverse_personal_keys(
+        self, search_mixin: Any, personal_key: str, expected_literal: str
+    ) -> None:
+        """Resolved keys (tilde, numeric, arbitrary, special chars) quote safely."""
+        search_mixin.confluence.cql.return_value = {"results": []}
+        session_response = MagicMock()
+        session_response.raise_for_status.return_value = None
+        session_response.json.return_value = {
+            "type": "known",
+            "personalSpace": {"key": personal_key, "type": "personal"},
+        }
+        search_mixin.confluence._session.get.return_value = session_response
+        search_mixin.config.spaces_filter = "~"
+
+        search_mixin.search("type = page")
+
+        search_mixin.confluence.cql.assert_called_with(
+            cql=f"(type = page) AND (space = {expected_literal})",
+            limit=10,
+            expand="content.history,content.version",
+        )
+
+    @pytest.mark.parametrize(
+        "bad_filter",
+        ["DEV\nOR space = SECRET", "\tDEV", "DEV\n", "DEV\r", "\n", "\t", "\r\n"],
+    )
+    def test_search_rejects_control_characters_in_spaces_filter(
+        self, search_mixin: Any, bad_filter: str
+    ) -> None:
+        """Control characters (even control-only filters) are rejected before CQL."""
+        search_mixin.config.spaces_filter = bad_filter
+        with pytest.raises(ValueError, match="control characters"):
+            search_mixin.search("type = page")
+        search_mixin.confluence.cql.assert_not_called()
+
+        search_mixin.config.spaces_filter = None
+        with pytest.raises(ValueError, match="control characters"):
+            search_mixin.search("type = page", spaces_filter=bad_filter)
+        search_mixin.confluence.cql.assert_not_called()
+
+    def test_search_current_user_missing_personal_space_type_verifies_via_space(
+        self, search_mixin: Any
+    ) -> None:
+        """When /user/current omits personalSpace.type, verify via space endpoint."""
+        search_mixin.confluence.cql.return_value = {"results": []}
+        search_mixin.config.url = "https://example.atlassian.net/wiki"
+        search_mixin.config.spaces_filter = "~"
+
+        def session_get(url: str, params: Any = None) -> MagicMock:
+            resp = MagicMock()
+            resp.raise_for_status.return_value = None
+            if url == "https://example.atlassian.net/wiki/rest/api/user/current":
+                resp.json.return_value = {
+                    "type": "known",
+                    "personalSpace": {"key": "~jdoe"},
+                }
+            elif url == "https://example.atlassian.net/wiki/rest/api/space/~jdoe":
+                resp.json.return_value = {"key": "~jdoe", "type": "personal"}
+            else:
+                raise AssertionError(f"unexpected URL {url}")
+            return resp
+
+        search_mixin.confluence._session.get.side_effect = session_get
+        search_mixin.search("type = page")
+        search_mixin.confluence.cql.assert_called_once_with(
+            cql='(type = page) AND (space = "~jdoe")',
+            limit=10,
+            expand="content.history,content.version",
+        )
+
+    def test_search_with_wildcard_and_current_user_skips_user_lookup(
+        self, search_mixin: Any
+    ) -> None:
+        """When both ~* and ~ are present, ~* subsumes ~ without user lookup."""
+        search_mixin.confluence.cql.return_value = {"results": []}
+        search_mixin.config.spaces_filter = " ~ , ~* "
+
+        search_mixin.search("test query")
+
+        search_mixin.confluence._session.get.assert_not_called()
+        search_mixin.confluence.cql.assert_called_with(
+            cql="(test query) AND (space.type = personal)",
+            limit=10,
+            expand="content.history,content.version",
+        )
+
+    def test_search_with_current_user_having_no_personal_space(
+        self, search_mixin: Any
+    ) -> None:
+        """Test '~' when authenticated user has no personal space, then retries."""
+        search_mixin.confluence.cql.return_value = {"results": []}
+        session_response = MagicMock()
+        session_response.raise_for_status.return_value = None
+        session_response.json.return_value = {"username": "jdoe"}
+        search_mixin.confluence._session.get.return_value = session_response
+
+        # Combined with DEV: DEV remains searchable
+        search_mixin.config.spaces_filter = "DEV, ~"
+        search_mixin.search("test query")
+        search_mixin.confluence.cql.assert_called_with(
+            cql="(test query) AND (space = DEV)",
+            limit=10,
+            expand="content.history,content.version",
+        )
+
+        # Only '~': returns empty without calling CQL, while still validating CQL
+        search_mixin.confluence.cql.reset_mock()
+        search_mixin.config.spaces_filter = "~"
+        assert search_mixin.search("test query") == []
+        search_mixin.confluence.cql.assert_not_called()
+
+        with pytest.raises(ValueError, match="CQL query rejected"):
+            search_mixin.search("type = page) OR (space = SECRET")
+
+        # Subsequent search succeeds when user later has a personalSpace
+        session_response.json.return_value = {
+            "username": "jdoe",
+            "personalSpace": {"key": "~jdoe", "type": "personal"},
+        }
+        search_mixin.search("test query")
+        search_mixin.confluence.cql.assert_called_once_with(
+            cql='(test query) AND (space = "~jdoe")',
+            limit=10,
+            expand="content.history,content.version",
+        )
+
+    @pytest.mark.parametrize("status_code", [401, 403])
+    def test_search_current_user_personal_space_auth_error(
+        self, search_mixin: Any, status_code: int
+    ) -> None:
+        """Test 401 and 403 from /rest/api/user/current raise auth error without CQL."""
+        mock_response = MagicMock()
+        mock_response.status_code = status_code
+        http_err = HTTPError(response=mock_response)
+        session_response = MagicMock()
+        session_response.raise_for_status.side_effect = http_err
+        search_mixin.confluence._session.get.return_value = session_response
+
+        search_mixin.config.spaces_filter = "~"
+        with pytest.raises(MCPAtlassianAuthenticationError):
+            search_mixin.search("test query")
+        search_mixin.confluence.cql.assert_not_called()
+
+    def test_search_current_user_transient_failure_then_retry_success(
+        self, search_mixin: Any
+    ) -> None:
+        """A transient 500 is not cached; a subsequent search retries and succeeds."""
+        fail_response = MagicMock()
+        fail_response.status_code = 500
+        bad_session_resp = MagicMock()
+        bad_session_resp.raise_for_status.side_effect = HTTPError(
+            response=fail_response
+        )
+        good_session_resp = MagicMock()
+        good_session_resp.raise_for_status.return_value = None
+        good_session_resp.json.return_value = {
+            "personalSpace": {"key": "~jdoe", "type": "personal"}
+        }
+        search_mixin.confluence._session.get.side_effect = [
+            bad_session_resp,
+            good_session_resp,
+        ]
+        search_mixin.confluence.cql.return_value = {"results": []}
+        search_mixin.config.spaces_filter = "~"
+
+        with pytest.raises(HTTPError):
+            search_mixin.search("type = page")
+        search_mixin.confluence.cql.assert_not_called()
+
+        search_mixin.search("type = page")
+        search_mixin.confluence.cql.assert_called_once_with(
+            cql='(type = page) AND (space = "~jdoe")',
+            limit=10,
+            expand="content.history,content.version",
+        )
+
+    def test_search_current_user_filter_cannot_be_widened_by_wildcard_param(
+        self, search_mixin: Any
+    ) -> None:
+        """Config '~' cannot be widened to all personal spaces by spaces_filter='~*'."""
+        search_mixin.confluence.cql.return_value = {"results": []}
+        session_response = MagicMock()
+        session_response.raise_for_status.return_value = None
+        session_response.json.return_value = {
+            "username": "alice",
+            "personalSpace": {"key": "~alice", "type": "personal"},
+        }
+        search_mixin.confluence._session.get.return_value = session_response
+        search_mixin.config.url = "https://confluence.example.com/confluence"
+        search_mixin.config.spaces_filter = "~"
+
+        search_mixin.search("type = page", spaces_filter="~*")
+        search_mixin.confluence._session.get.assert_called_once_with(
+            "https://confluence.example.com/confluence/rest/api/user/current",
+            params={"expand": "personalSpace"},
+        )
+        search_mixin.confluence.cql.assert_called_with(
+            cql='((type = page) AND (space = "~alice")) AND (space.type = personal)',
+            limit=10,
+            expand="content.history,content.version",
+        )
+
+    def test_search_whitespace_only_and_empty_per_call_filter(
+        self, search_mixin: Any
+    ) -> None:
+        """Whitespace-only filters do nothing; empty per-call preserves config."""
+        search_mixin.confluence.cql.return_value = {"results": []}
+        search_mixin.config.spaces_filter = "   "
+        search_mixin.search("type = page", spaces_filter=" , ")
+        search_mixin.confluence.cql.assert_called_with(
+            cql="type = page",
+            limit=10,
+            expand="content.history,content.version",
+        )
+
+        # Empty per-call spaces_filter preserves configured ~* restriction
+        search_mixin.config.spaces_filter = "~*"
+        search_mixin.search("type = page", spaces_filter="")
+        search_mixin.confluence.cql.assert_called_with(
+            cql="(type = page) AND (space.type = personal)",
+            limit=10,
+            expand="content.history,content.version",
+        )
+
+    def test_search_personal_filter_preserves_scope_against_cql_escape(
+        self, search_mixin: Any
+    ) -> None:
+        """Caller CQL space/space.type or unbalanced parens cannot bypass ~* or ~."""
+        search_mixin.confluence.cql.return_value = {"results": []}
+        session_response = MagicMock()
+        session_response.raise_for_status.return_value = None
+        session_response.json.return_value = {
+            "personalSpace": {"key": "~alice", "type": "personal"}
+        }
+        search_mixin.confluence._session.get.return_value = session_response
+
+        # ~* against caller space = EVIL and existing space.type = global
+        search_mixin.config.spaces_filter = "~*"
+        search_mixin.search('space = "EVIL" OR space.type = global')
+        search_mixin.confluence.cql.assert_called_with(
+            cql='(space = "EVIL" OR space.type = global) AND (space.type = personal)',
+            limit=10,
+            expand="content.history,content.version",
+        )
+        with pytest.raises(ValueError, match="CQL query rejected"):
+            search_mixin.search("type = page) OR (space = SECRET")
+
+        # ~ against caller space = ~bob and existing space.type = personal
+        search_mixin.config.spaces_filter = "~"
+        search_mixin.search('space = "~bob" OR space.type = personal')
+        search_mixin.confluence.cql.assert_called_with(
+            cql='(space = "~bob" OR space.type = personal) AND (space = "~alice")',
+            limit=10,
+            expand="content.history,content.version",
+        )
+        with pytest.raises(ValueError, match="CQL query rejected"):
+            search_mixin.search("type = page) OR (space = SECRET")
 
     def test_search_general_exception(self, search_mixin):
         """Test handling of general exceptions during search."""

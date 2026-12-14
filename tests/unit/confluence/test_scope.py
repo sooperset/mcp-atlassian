@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from requests import Response
@@ -262,3 +262,532 @@ def test_cloud_v2_comment_write_bodies_kept_under_allowlist(call: str) -> None:
 
     assert comment is not None
     assert "Hello there" in comment.body
+
+
+# --- personal space filter (~* and ~) ----------------------------------------
+
+
+def test_personal_space_wildcard_allows_personal_spaces_and_denies_global() -> None:
+    fetcher = _fetcher(spaces_filter="~*")
+    _route(
+        fetcher,
+        {
+            f"{BASE}/rest/api/space/~jdoe": {"key": "~jdoe", "type": "personal"},
+            f"{BASE}/rest/api/space/~5b10ac8d82e05b22cc7d4ef5": {
+                "key": "~5b10ac8d82e05b22cc7d4ef5",
+                "type": "personal",
+            },
+            f"{BASE}/rest/api/space/123456": {"key": "123456", "type": "personal"},
+            f"{BASE}/rest/api/space/CUSTOMKEY": {
+                "key": "CUSTOMKEY",
+                "type": "personal",
+            },
+            f"{BASE}/rest/api/space/SECRET": {"key": "SECRET", "type": "global"},
+            f"{BASE}/rest/api/space/~notpersonal": {
+                "key": "~notpersonal",
+                "type": "global",
+            },
+        },
+    )
+    fetcher.ensure_space_allowed("~jdoe")
+    fetcher.ensure_space_allowed(" ~5b10ac8d82e05b22cc7d4ef5 ")
+    fetcher.ensure_space_allowed("123456")
+    fetcher.ensure_space_allowed("CUSTOMKEY")
+
+    for denied in ("SECRET", "~notpersonal", "~missing", "~", " ~ ", "~*", " ~* "):
+        with pytest.raises(ScopeViolationError, match="CONFLUENCE_SPACES_FILTER"):
+            fetcher.ensure_space_allowed(denied)
+
+
+def test_personal_space_wildcard_v1_rejects_mismatched_or_missing_key() -> None:
+    fetcher = _fetcher(spaces_filter="~*")
+    _route(
+        fetcher,
+        {
+            f"{BASE}/rest/api/space/~alice": {"key": "~bob", "type": "personal"},
+            f"{BASE}/rest/api/space/~nokey": {"type": "personal"},
+        },
+    )
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_space_allowed("~alice")
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_space_allowed("~nokey")
+
+
+def test_personal_space_wildcard_combined_with_explicit_spaces() -> None:
+    fetcher = _fetcher(spaces_filter=" DEV , TEAM , ~* ")
+    seen = _route(
+        fetcher,
+        {
+            f"{BASE}/rest/api/space/~anyone": {"key": "~anyone", "type": "personal"},
+            f"{BASE}/rest/api/space/OTHER": {"key": "OTHER", "type": "global"},
+        },
+    )
+    # Explicit keys are allowed without space metadata lookups
+    fetcher.ensure_space_allowed("DEV")
+    fetcher.ensure_space_allowed("team")
+    assert seen == []
+
+    fetcher.ensure_space_allowed("~anyone")
+    with pytest.raises(ScopeViolationError, match="CONFLUENCE_SPACES_FILTER"):
+        fetcher.ensure_space_allowed("OTHER")
+
+
+def test_personal_space_wildcard_content_v2_space_id_and_template_parity() -> None:
+    fetcher = _fetcher(spaces_filter="DEV,~*", auth_type="oauth")
+    _route(
+        fetcher,
+        {
+            f"{BASE}/api/v2/pages/10": {"spaceId": "42"},
+            f"{BASE}/api/v2/spaces/42": {"key": "~alice", "type": "personal"},
+            f"{BASE}/api/v2/pages/11": {"spaceId": "99"},
+            f"{BASE}/api/v2/spaces/99": {"key": "SECRET", "type": "global"},
+            f"{BASE}/api/v2/pages/12": {"spaceId": "100"},
+            f"{BASE}/api/v2/spaces/100": {"key": "123456", "type": "personal"},
+            f"{BASE}/rest/api/template/t-pers": {
+                "space": {"key": "~alice", "type": "personal"}
+            },
+            f"{BASE}/rest/api/template/t-glob": {
+                "space": {"key": "~alice", "type": "global"}
+            },
+        },
+    )
+    fetcher.ensure_content_allowed("10")
+    fetcher.ensure_content_allowed("12")
+    fetcher.ensure_space_id_allowed("42")
+    fetcher.ensure_space_id_allowed("100")
+    fetcher.ensure_template_allowed("t-pers")
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_content_allowed("11")
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_space_id_allowed("99")
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_template_allowed("t-glob")
+
+
+def test_personal_space_wildcard_v2_direct_space_key_lookup() -> None:
+    fetcher = _fetcher(spaces_filter="~*", auth_type="oauth")
+    seen = _route(
+        fetcher,
+        {
+            f"{BASE}/api/v2/spaces": {
+                "results": [
+                    {"id": "1", "key": "OTHER", "type": "global"},
+                    {"id": "2", "key": "123456", "type": "personal"},
+                ]
+            }
+        },
+    )
+    fetcher.ensure_space_allowed("123456")
+    assert seen == [f"{BASE}/api/v2/spaces"]
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_space_allowed("OTHER")
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_space_allowed("MISSING")
+
+
+@pytest.mark.parametrize(
+    "space_payload",
+    [
+        {"key": "~alice"},
+        {"key": "~alice", "type": None},
+        {"key": "~alice", "type": ""},
+        {"key": "~alice", "type": 123},
+        {"key": "~alice", "type": "global"},
+    ],
+)
+def test_personal_space_wildcard_rejects_missing_malformed_or_non_personal_type(
+    space_payload: dict[str, Any],
+) -> None:
+    fetcher = _fetcher(spaces_filter="~*", auth_type="oauth")
+    _route(
+        fetcher,
+        {
+            f"{BASE}/api/v2/pages/1": {"spaceId": "10"},
+            f"{BASE}/api/v2/spaces/10": space_payload,
+            # Direct v2 space lookup omits or returns the same unverified type
+            f"{BASE}/api/v2/spaces": {"results": [space_payload]},
+        },
+    )
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_content_allowed("1")
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_space_allowed("~alice")
+
+
+def test_wildcard_and_current_user_combined_rejects_authoritative_global_type() -> None:
+    for spaces_filter in ("~*,~", "~,~*"):
+        fetcher = _fetcher(spaces_filter=spaces_filter)
+        _route(
+            fetcher,
+            {
+                f"{BASE}/rest/api/content/1": {
+                    "space": {"key": "~alice", "type": "global"}
+                },
+                f"{BASE}/rest/api/space/~alice": {"key": "~alice", "type": "global"},
+                f"{BASE}/rest/api/user/current": {
+                    "type": "known",
+                    "personalSpace": {"key": "~alice", "type": "personal"},
+                },
+            },
+        )
+        with pytest.raises(ScopeViolationError):
+            fetcher.ensure_content_allowed("1")
+        with pytest.raises(ScopeViolationError):
+            fetcher.ensure_space_allowed("~alice")
+
+
+def test_current_user_personal_space_cloud_basic_and_caching() -> None:
+    fetcher = _fetcher(spaces_filter="~")
+    seen = _route(
+        fetcher,
+        {
+            f"{BASE}/rest/api/user/current": {
+                "type": "known",
+                "accountId": "5b10ac8d82e05b22cc7d4ef5",
+                "personalSpace": {
+                    "key": "~5b10ac8d82e05b22cc7d4ef5",
+                    "type": "personal",
+                },
+            }
+        },
+    )
+    fetcher.ensure_space_allowed("~5b10ac8d82e05b22cc7d4ef5")
+    # Case-insensitive check and cached lookup (still only one API call)
+    fetcher.ensure_space_allowed("~5B10AC8D82E05B22CC7D4EF5")
+    assert len(seen) == 1
+    assert fetcher.confluence._session.get.call_args.kwargs == {
+        "params": {"expand": "personalSpace"}
+    }
+
+    with pytest.raises(ScopeViolationError, match="CONFLUENCE_SPACES_FILTER"):
+        fetcher.ensure_space_allowed("~other")
+    with pytest.raises(ScopeViolationError, match="CONFLUENCE_SPACES_FILTER"):
+        fetcher.ensure_space_allowed("DEV")
+    for invalid_token in (
+        "~",
+        "~*",
+        "bad\nkey",
+        "\t~alice",
+        "~alice\n",
+        "~alice\r",
+        "\u00a0",
+        "\u00a0~\u00a0",
+        "\u00a0~*\u00a0",
+    ):
+        with pytest.raises(ScopeViolationError, match="CONFLUENCE_SPACES_FILTER"):
+            fetcher.ensure_space_allowed(invalid_token)
+
+
+@pytest.mark.parametrize(
+    "bad_key",
+    [
+        "\t~alice",
+        "~alice\n",
+        "~alice\r",
+        "~ali\nce",
+        "~alice\x00",
+        "\u00a0",
+        "\u00a0~\u00a0",
+        "\u00a0~*\u00a0",
+    ],
+)
+def test_current_user_rejects_and_never_caches_control_char_keys(bad_key: str) -> None:
+    fetcher = _fetcher(spaces_filter="~")
+    _route(
+        fetcher,
+        {
+            f"{BASE}/rest/api/user/current": {
+                "type": "known",
+                "personalSpace": {"key": bad_key, "type": "personal"},
+            }
+        },
+    )
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_space_allowed("~alice")
+    assert fetcher._cached_personal_space_key is None
+
+
+def test_current_user_missing_personal_space_type_verifies_via_space_endpoint() -> None:
+    # Omitted personalSpace.type verifies via /rest/api/space/<key> -> personal allows
+    fetcher_ok = _fetcher(spaces_filter="~")
+    seen_ok = _route(
+        fetcher_ok,
+        {
+            f"{BASE}/rest/api/user/current": {
+                "type": "known",
+                "personalSpace": {"key": "~alice"},
+            },
+            f"{BASE}/rest/api/space/~alice": {"key": "~alice", "type": "personal"},
+        },
+    )
+    fetcher_ok.ensure_space_allowed("~alice")
+    assert seen_ok == [
+        f"{BASE}/rest/api/user/current",
+        f"{BASE}/rest/api/space/~alice",
+    ]
+    assert fetcher_ok._cached_personal_space_key == "~alice"
+
+    # Omitted personalSpace.type where space endpoint returns global -> deny & no cache
+    fetcher_bad = _fetcher(spaces_filter="~")
+    _route(
+        fetcher_bad,
+        {
+            f"{BASE}/rest/api/user/current": {
+                "type": "known",
+                "personalSpace": {"key": "~alice"},
+            },
+            f"{BASE}/rest/api/space/~alice": {"key": "~alice", "type": "global"},
+        },
+    )
+    with pytest.raises(ScopeViolationError):
+        fetcher_bad.ensure_space_allowed("~alice")
+    assert fetcher_bad._cached_personal_space_key is None
+
+
+@pytest.mark.parametrize("personal_key", ["123456", "CUSTOMKEY"])
+def test_current_user_personal_space_accepts_non_tilde_keys(personal_key: str) -> None:
+    fetcher = _fetcher(spaces_filter="~")
+    _route(
+        fetcher,
+        {
+            f"{BASE}/rest/api/user/current": {
+                "type": "known",
+                "personalSpace": {"key": personal_key, "type": "personal"},
+            }
+        },
+    )
+    fetcher.ensure_space_allowed(personal_key)
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_space_allowed("OTHER")
+
+
+def test_current_user_rejects_contradictory_and_anonymous_responses() -> None:
+    # Contradictory personalSpace.type == global must deny and must not cache
+    fetcher_bad_ps = _fetcher(spaces_filter="~")
+    _route(
+        fetcher_bad_ps,
+        {
+            f"{BASE}/rest/api/user/current": {
+                "type": "known",
+                "personalSpace": {"key": "~alice", "type": "global"},
+            }
+        },
+    )
+    with pytest.raises(ScopeViolationError):
+        fetcher_bad_ps.ensure_space_allowed("~alice")
+    assert fetcher_bad_ps._cached_personal_space_key is None
+
+    # Anonymous user must deny and must not cache
+    fetcher_anon = _fetcher(spaces_filter="~")
+    _route(
+        fetcher_anon,
+        {
+            f"{BASE}/rest/api/user/current": {
+                "type": "anonymous",
+                "personalSpace": {"key": "~anon", "type": "personal"},
+            }
+        },
+    )
+    with pytest.raises(ScopeViolationError):
+        fetcher_anon.ensure_space_allowed("~anon")
+    assert fetcher_anon._cached_personal_space_key is None
+
+    # Contradictory content space.type == global must deny under ~ even if key matches
+    fetcher_content_global = _fetcher(spaces_filter="~")
+    _route(
+        fetcher_content_global,
+        {
+            f"{BASE}/rest/api/content/5": {
+                "space": {"key": "~alice", "type": "global"}
+            },
+            f"{BASE}/rest/api/user/current": {
+                "type": "known",
+                "personalSpace": {"key": "~alice", "type": "personal"},
+            },
+        },
+    )
+    with pytest.raises(ScopeViolationError):
+        fetcher_content_global.ensure_content_allowed("5")
+
+
+def test_current_user_personal_space_cloud_oauth_and_server_dc_variants() -> None:
+    from mcp_atlassian.utils.oauth import OAuthConfig
+
+    # Cloud OAuth uses the Atlassian gateway:
+    # https://api.atlassian.com/ex/confluence/<cloudId>/wiki/rest/api/user/current
+    gateway_base = "https://api.atlassian.com/ex/confluence/cloud-xyz"
+    oauth_cfg = OAuthConfig(
+        client_id="cid",
+        client_secret="csec",
+        redirect_uri="https://localhost/cb",
+        scope="read:confluence-user",
+        cloud_id="cloud-xyz",
+        access_token="tok",
+    )
+    oauth_fetcher = ConfluenceFetcher(
+        config=ConfluenceConfig(
+            url="https://example.atlassian.net/wiki",
+            auth_type="oauth",
+            oauth_config=oauth_cfg,
+            spaces_filter="~",
+        )
+    )
+    oauth_fetcher.confluence._session = MagicMock()
+    oauth_seen = _route(
+        oauth_fetcher,
+        {
+            f"{gateway_base}/wiki/rest/api/user/current": {
+                "accountId": "oauth-user",
+                "personalSpace": {"key": "~oauth-user", "type": "personal"},
+            },
+            f"{gateway_base}/api/v2/pages/1": {"spaceId": "7"},
+            f"{gateway_base}/api/v2/spaces/7": {
+                "key": "~oauth-user",
+                "type": "personal",
+            },
+        },
+    )
+    oauth_fetcher.ensure_content_allowed("1")
+    assert oauth_seen == [
+        f"{gateway_base}/api/v2/pages/1",
+        f"{gateway_base}/api/v2/spaces/7",
+        f"{gateway_base}/wiki/rest/api/user/current",
+    ]
+
+    # Server/DC PAT, Basic, OAuth, and context-path URLs omit /wiki
+    dc_configs = [
+        (
+            "https://confluence.internal",
+            {"auth_type": "pat", "personal_token": "pat-123"},
+        ),
+        (
+            "https://confluence.internal",
+            {"auth_type": "basic", "username": "jdoe", "api_token": "pw"},
+        ),
+        (
+            "https://confluence.internal/confluence",
+            {
+                "auth_type": "oauth",
+                "oauth_config": MagicMock(is_data_center=True, cloud_id=None),
+            },
+        ),
+    ]
+    for dc_base, auth_kwargs in dc_configs:
+        dc_fetcher = ConfluenceFetcher(
+            config=ConfluenceConfig(
+                url=dc_base,
+                spaces_filter="DEV, ~",
+                **auth_kwargs,
+            )
+        )
+        dc_backend = MagicMock()
+        dc_backend.url = dc_base
+        dc_fetcher.confluence = dc_backend
+        dc_seen = _route(
+            dc_fetcher,
+            {
+                f"{dc_base}/rest/api/user/current": {
+                    "username": "jdoe",
+                    "personalSpace": {"key": "~jdoe", "type": "personal"},
+                }
+            },
+        )
+        dc_fetcher.ensure_space_allowed("DEV")
+        assert dc_seen == []
+
+        dc_fetcher.ensure_space_allowed("~jdoe")
+        assert dc_seen == [f"{dc_base}/rest/api/user/current"]
+        with pytest.raises(ScopeViolationError):
+            dc_fetcher.ensure_space_allowed("~someoneelse")
+
+
+def test_current_user_personal_space_denies_when_missing_or_error_and_retries() -> None:
+    fetcher = _fetcher(spaces_filter="~")
+    # 1) HTTP 500 fails closed and is not cached
+    response = Response()
+    response.status_code = 500
+    _route(fetcher, {f"{BASE}/rest/api/user/current": HTTPError(response=response)})
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_space_allowed("~u1")
+    assert fetcher._cached_personal_space_key is None
+
+    # 2) Missing personalSpace fails closed and is not cached
+    _route(fetcher, {f"{BASE}/rest/api/user/current": {"accountId": "u1"}})
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_space_allowed("~u1")
+    assert fetcher._cached_personal_space_key is None
+
+    # 3) Subsequent valid response succeeds and caches
+    _route(
+        fetcher,
+        {
+            f"{BASE}/rest/api/user/current": {
+                "accountId": "u1",
+                "personalSpace": {"key": "~u1", "type": "personal"},
+            }
+        },
+    )
+    fetcher.ensure_space_allowed("~u1")
+    assert fetcher._cached_personal_space_key == "~u1"
+
+
+def test_whitespace_only_spaces_filter_is_unfiltered() -> None:
+    fetcher = _fetcher(spaces_filter="  ,  ")
+    fetcher.ensure_space_allowed("ANY")
+    fetcher.ensure_space_allowed("~anyone")
+    assert fetcher.confluence.method_calls == []
+
+
+def test_current_user_personal_space_isolated_across_fetchers() -> None:
+    alice = _fetcher(spaces_filter="~")
+    _route(
+        alice,
+        {
+            f"{BASE}/rest/api/user/current": {
+                "personalSpace": {"key": "~alice", "type": "personal"}
+            }
+        },
+    )
+    bob = _fetcher(spaces_filter="~")
+    _route(
+        bob,
+        {
+            f"{BASE}/rest/api/user/current": {
+                "personalSpace": {"key": "~bob", "type": "personal"}
+            }
+        },
+    )
+
+    alice.ensure_space_allowed("~alice")
+    bob.ensure_space_allowed("~bob")
+    with pytest.raises(ScopeViolationError):
+        alice.ensure_space_allowed("~bob")
+    with pytest.raises(ScopeViolationError):
+        bob.ensure_space_allowed("~alice")
+
+
+def test_session_default_timeout_applies_to_scope_session() -> None:
+    from requests import Response as RequestsResponse
+
+    fake_resp = RequestsResponse()
+    fake_resp.status_code = 200
+    fake_resp._content = (
+        b'{"type": "known", "personalSpace": {"key": "~alice", "type": "personal"}}'
+    )
+    with patch(
+        "mcp_atlassian.utils.ssrf_adapter.SsrfPinningAdapter.send",
+        return_value=fake_resp,
+    ) as mock_send:
+        fetcher = ConfluenceFetcher(
+            config=ConfluenceConfig(
+                url=BASE,
+                auth_type="basic",
+                username="u",
+                api_token="t",
+                spaces_filter="~",
+                timeout=12,
+            )
+        )
+        fetcher.ensure_space_allowed("~alice")
+    assert mock_send.call_args.kwargs["timeout"] == 12
