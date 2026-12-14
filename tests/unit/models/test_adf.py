@@ -407,6 +407,17 @@ class TestAdfToMarkdown:
         stored = back["content"][0]["content"][0]["marks"][0]["attrs"]["href"]
         assert stored == "https://e.x/Foo_%28bar%29"
 
+    def test_link_label_with_closing_bracket_renders_as_text(self):
+        doc = _doc(_para(_text("[PROJ-1] Fix login", _link("https://e.x/a_(b)"))))
+        markdown = adf_to_markdown(doc)
+        assert markdown == "[PROJ-1] Fix login (https://e.x/a_(b))"
+        back = markdown_to_adf(markdown or "")
+        assert back["content"][0]["content"] == [_text(markdown or "")]
+
+    def test_link_label_with_opening_bracket_stays_a_link(self):
+        doc = _doc(_para(_text("x[y", _link("/docs"))))
+        assert adf_to_markdown(doc) == "[x[y](/docs)"
+
     def test_link_with_code_label(self):
         doc = _doc(_para(_text("run_job", _link("https://e.x/j"), _CODE)))
         assert adf_to_markdown(doc) == "[`run_job`](https://e.x/j)"
@@ -1833,6 +1844,12 @@ def test_deeply_nested_adf_falls_back_to_text_in_markdown() -> None:
         node = {"type": "blockquote", "content": [node]}
     doc = {"type": "doc", "version": 1, "content": [node]}
     assert adf_to_markdown(doc) == "deep"
+
+
+def test_malformed_node_type_falls_back_to_text_in_markdown() -> None:
+    node = {"type": {"a": 1}, "content": [{"type": "text", "text": "x"}]}
+    assert adf_to_markdown(node) == "x"
+    assert adf_to_markdown({"type": "doc", "content": [node]}) == "x"
 
 
 def test_adf_to_text_keeps_little_memory_on_deep_branching_lists() -> None:

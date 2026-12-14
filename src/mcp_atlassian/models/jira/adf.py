@@ -1148,8 +1148,14 @@ def _render_inline(nodes: list[Any]) -> str:
         ):
             label_parts.append(_render_text_node(nodes[i]))
             i += 1
+        label = "".join(label_parts)
+        if "]" in label:
+            # `markdown_to_adf` doesn't read backslash escapes, and a `]`
+            # closes the label. Plain text is unchanged by a read and edit.
+            parts.append(f"{label} ({href})")
+            continue
         destination = href.replace("(", "%28").replace(")", "%29")
-        parts.append(f"[{''.join(label_parts)}]({destination})")
+        parts.append(f"[{label}]({destination})")
     return "".join(parts)
 
 
@@ -1327,9 +1333,10 @@ def adf_to_markdown(adf_content: dict | list | str | None) -> str | None:
             markdown = _render_blocks(adf_content.get("content") or [])
         else:
             markdown = _render_block(adf_content)
-    except RecursionError:
-        # The renderers recurse per nesting level; `adf_to_text` walks with an
-        # explicit stack, so deep content still reads, without marks.
+    except Exception:
+        # Deep nesting (RecursionError) or a malformed node must not fail the
+        # whole read. `adf_to_text` walks with an explicit stack and accepts
+        # odd nodes. Its output has no marks.
         return adf_to_text(adf_content)
     markdown = markdown.strip("\n")
     return markdown or None
