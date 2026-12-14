@@ -5,6 +5,8 @@ import re
 from typing import Any
 from urllib.parse import quote
 
+from requests.exceptions import HTTPError
+
 from ..models.confluence import (
     ConfluencePage,
     ConfluenceSearchResult,
@@ -20,6 +22,10 @@ from .client import ConfluenceClient
 from .utils import quote_cql_identifier_if_needed
 
 logger = logging.getLogger("mcp-atlassian")
+
+DEFAULT_USER_GROUP = "confluence-users"
+# Same CQL detection as the confluence_search_user tool
+CQL_MARKERS = ("=", "~", ">", "<", " AND ", " OR ", "user.")
 
 
 class SearchMixin(ConfluenceClient):
@@ -158,7 +164,7 @@ class SearchMixin(ConfluenceClient):
         self,
         cql: str,
         limit: int = 10,
-        group_name: str = "confluence-users",
+        group_name: str = DEFAULT_USER_GROUP,
     ) -> list[ConfluenceUserSearchResult]:
         """
         Search users using CQL (Cloud) or group member API (Server/DC).
@@ -191,8 +197,63 @@ class SearchMixin(ConfluenceClient):
             search_result = ConfluenceUserSearchResults.from_api_response(results)
             return search_result.results
 
-        # Server/DC: fall back to group member API
-        return self._search_user_server_dc(cql, group_name, limit)
+        # Server/DC: try group member API first; it needs admin rights,
+        # so fall back to CQL user search (type=user) on 403.
+        # A custom group scope cannot be kept in CQL, so only the default
+        # group falls back.
+        try:
+            return self._search_user_server_dc(cql, group_name, limit)
+        except HTTPError as e:
+            status = getattr(e.response, "status_code", None)
+            if status != 403 or group_name != DEFAULT_USER_GROUP:
+                raise
+            logger.info(
+                "Group member API forbidden (403) for group %r; "
+                "falling back to CQL user search",
+                group_name,
+            )
+            return self._search_user_server_dc_cql(cql, limit)
+
+    def _search_user_server_dc_cql(
+        self,
+        cql: str,
+        limit: int,
+    ) -> list[ConfluenceUserSearchResult]:
+        """Search users on Server/DC via rest/api/search with type=user CQL.
+
+        Works for non-admin users. Plain terms are wrapped into a
+        user.fullname clause.
+        """
+        if not any(x in cql for x in CQL_MARKERS):
+            escaped = cql.replace("\\", "\\\\").replace('"', '\\"')
+            cql = f'user.fullname ~ "{escaped}"'
+        # Always AND type=user (keeps any trailing ORDER BY)
+        user_cql = and_scope_clause(cql, "type = user", "CQL")
+
+        response = self.confluence.get(
+            "rest/api/search",
+            params={"cql": user_cql, "limit": limit},
+        )
+        validated = self._validate_search_response(response, "user search")
+        # Keep only user entities (results can mix in content types)
+        results: dict[str, Any] = {
+            **validated,
+            "results": [
+                r
+                for r in validated["results"]
+                if isinstance(r, dict)
+                and r.get("entityType", "user") == "user"
+                and r.get("user")
+            ],
+        }
+        search_result = ConfluenceUserSearchResults.from_api_response(results)
+        for raw, r in zip(results["results"], search_result.results, strict=False):
+            if r.title:
+                r.title = r.title.replace("@@@hl@@@", "").replace("@@@endhl@@@", "")
+            # Server/DC responses lack accountStatus; default to active
+            if r.user is not None and raw["user"].get("accountStatus") is None:
+                r.user.is_active = True
+        return search_result.results[:limit]
 
     def _search_user_server_dc(
         self,

@@ -1238,3 +1238,129 @@ class TestSearchUserServerDC:
 
         # Should only call once since there's no _links.next
         assert server_search_mixin.confluence.get.call_count == 1
+
+    @staticmethod
+    def _http_error(status):
+        response = MagicMock()
+        response.status_code = status
+        return HTTPError(response=response)
+
+    @staticmethod
+    def _cql_user_response():
+        return {
+            "results": [
+                {
+                    "user": {
+                        "type": "known",
+                        "username": "jdoe",
+                        "userKey": "abc123",
+                        "displayName": "John Doe",
+                    },
+                    "title": "John @@@hl@@@Doe@@@endhl@@@",
+                    "excerpt": "",
+                    "url": "/display/~jdoe",
+                    "entityType": "user",
+                },
+                {
+                    "content": {"id": "1", "type": "page", "title": "Doe notes"},
+                    "title": "Doe notes",
+                    "entityType": "content",
+                },
+            ],
+            "start": 0,
+            "limit": 10,
+            "size": 2,
+            "totalSize": 2,
+            "cqlQuery": 'type=user AND (user.fullname ~ "Doe")',
+        }
+
+    def test_server_dc_falls_back_to_cql_on_403(self, server_search_mixin):
+        server_search_mixin.confluence.get.side_effect = [
+            self._http_error(403),
+            self._cql_user_response(),
+        ]
+
+        results = server_search_mixin.search_user('user.fullname ~ "Doe"')
+
+        assert server_search_mixin.confluence.get.call_args_list[1] == call(
+            "rest/api/search",
+            params={"cql": '(user.fullname ~ "Doe") AND (type = user)', "limit": 10},
+        )
+        assert len(results) == 1
+        assert results[0].user.display_name == "John Doe"
+        assert results[0].user.is_active is True
+        assert results[0].title == "John Doe"
+
+    def test_server_dc_cql_fallback_wraps_plain_term(self, server_search_mixin):
+        server_search_mixin.confluence.get.side_effect = [
+            self._http_error(403),
+            {"results": []},
+        ]
+
+        server_search_mixin.search_user('John "JD" Doe')
+
+        assert server_search_mixin.confluence.get.call_args_list[1] == call(
+            "rest/api/search",
+            params={
+                "cql": '(user.fullname ~ "John \\"JD\\" Doe") AND (type = user)',
+                "limit": 10,
+            },
+        )
+
+    def test_server_dc_cql_fallback_always_adds_type_user(self, server_search_mixin):
+        server_search_mixin.confluence.get.side_effect = [
+            self._http_error(403),
+            {"results": []},
+        ]
+
+        server_search_mixin.search_user('space.type = personal AND user.fullname ~ "D"')
+
+        assert server_search_mixin.confluence.get.call_args_list[1] == call(
+            "rest/api/search",
+            params={
+                "cql": '(space.type = personal AND user.fullname ~ "D") '
+                "AND (type = user)",
+                "limit": 10,
+            },
+        )
+
+    def test_server_dc_cql_fallback_keeps_order_by(self, server_search_mixin):
+        server_search_mixin.confluence.get.side_effect = [
+            self._http_error(403),
+            {"results": []},
+        ]
+
+        server_search_mixin.search_user('user.fullname ~ "Doe" ORDER BY title')
+
+        assert server_search_mixin.confluence.get.call_args_list[1] == call(
+            "rest/api/search",
+            params={
+                "cql": '(user.fullname ~ "Doe") AND (type = user) ORDER BY title',
+                "limit": 10,
+            },
+        )
+
+    def test_server_dc_custom_group_does_not_fall_back(self, server_search_mixin):
+        server_search_mixin.confluence.get.side_effect = self._http_error(403)
+
+        with pytest.raises(MCPAtlassianAuthenticationError):
+            server_search_mixin.search_user(
+                'user.fullname ~ "Doe"', group_name="team-payments"
+            )
+        assert server_search_mixin.confluence.get.call_count == 1
+
+    def test_server_dc_non_403_error_is_not_swallowed(self, server_search_mixin):
+        server_search_mixin.confluence.get.side_effect = self._http_error(500)
+
+        with pytest.raises(Exception):
+            server_search_mixin.search_user('user.fullname ~ "Doe"')
+        assert server_search_mixin.confluence.get.call_count == 1
+
+    def test_server_dc_403_on_cql_fallback_raises_auth_error(self, server_search_mixin):
+        server_search_mixin.confluence.get.side_effect = [
+            self._http_error(403),
+            self._http_error(403),
+        ]
+
+        with pytest.raises(MCPAtlassianAuthenticationError):
+            server_search_mixin.search_user('user.fullname ~ "Doe"')
