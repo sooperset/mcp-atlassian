@@ -242,9 +242,11 @@ arguments follow `shlex` rules.
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `JIRA_PROJECTS_FILTER` | Limit to specific Jira projects | `PROJ,DEV,SUPPORT` |
-| `CONFLUENCE_SPACES_FILTER` | Limit to specific Confluence spaces | `DEV,TEAM,DOC` |
+| `CONFLUENCE_SPACES_FILTER` | Limit to specific Confluence spaces (`~*` for all personal spaces, `~` for current user's personal space) | `DEV,TEAM,DOC` or `DEV,~*` or `DEV,~` |
 | `ENABLED_TOOLS` | Enable only specific tools | `confluence_search,jira_get_issue` |
 | `TOOLSETS` | Enable tool groups (see [Toolset Filtering](#toolset-filtering)) | `default`, `legacy`, `all`, `default,jira_agile` |
+
+An unset, empty, or whitespace/comma-only `CONFLUENCE_SPACES_FILTER` imposes no space restriction.
 
 With `JIRA_PROJECTS_FILTER` set, search results are limited to the listed projects,
 and a JQL query is refused when it names an issue of another project where JQL

@@ -15,8 +15,13 @@ from ..models.confluence.common import ConfluenceUser
 from ..models.confluence.search import get_search_result_identifier
 from ..utils.decorators import handle_atlassian_api_errors
 from ..utils.pagination import clamp_limit
-from ..utils.query_scope import and_scope_clause
+from ..utils.query_scope import and_scope_clause, split_scoped_query
 from .client import ConfluenceClient
+from .scope import (
+    CURRENT_USER_PERSONAL_SPACE,
+    PERSONAL_SPACE_WILDCARD,
+    resolve_current_user_personal_space_key,
+)
 from .utils import quote_cql_identifier_if_needed
 
 logger = logging.getLogger("mcp-atlassian")
@@ -25,16 +30,57 @@ logger = logging.getLogger("mcp-atlassian")
 class SearchMixin(ConfluenceClient):
     """Mixin for Confluence search operations."""
 
-    def _and_spaces_filter(self, cql: str, filter_to_use: str) -> str:
+    def _and_spaces_filter(self, cql: str, filter_to_use: str) -> str | None:
         """AND a single comma-separated spaces allowlist into ``cql``.
 
         Always ANDs the allowlist, even when the caller's CQL already names a
         space, so a caller-supplied ``space = X`` cannot escape it.
+
+        Supports literal space keys as well as ``~*`` (all personal spaces via
+        ``space.type = personal``) and ``~`` (current user's personal space).
+
+        Returns:
+            The filtered CQL string, or ``None`` if the filter contained only
+            ``~`` and the current user has no personal space.
         """
-        spaces = [s.strip() for s in filter_to_use.split(",")]
-        space_query = " OR ".join(
-            [f"space = {quote_cql_identifier_if_needed(space)}" for space in spaces]
-        )
+        raw_tokens = filter_to_use.split(",")
+        for raw_token in raw_tokens:
+            if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_token):
+                msg = "CQL identifier contains unsupported control characters"
+                raise ValueError(msg)
+        tokens = [s.strip() for s in raw_tokens if s.strip()]
+        if not tokens:
+            return cql
+
+        has_wildcard = PERSONAL_SPACE_WILDCARD in tokens
+        clauses: list[str] = []
+        seen_clauses: set[str] = set()
+
+        for token in tokens:
+            if token == PERSONAL_SPACE_WILDCARD:
+                clause = "space.type = personal"
+            elif token == CURRENT_USER_PERSONAL_SPACE:
+                if has_wildcard:
+                    continue
+                personal_key = resolve_current_user_personal_space_key(self)
+                if personal_key is None:
+                    continue
+                clause = f"space = {quote_cql_identifier_if_needed(personal_key)}"
+            else:
+                clause = f"space = {quote_cql_identifier_if_needed(token)}"
+
+            if clause not in seen_clauses:
+                seen_clauses.add(clause)
+                clauses.append(clause)
+
+        if not clauses:
+            split_scoped_query(cql or "", "CQL")
+            logger.info(
+                "Spaces filter resolved to no accessible spaces for current user."
+            )
+            return None
+
+        space_query = " OR ".join(clauses)
         # The caller's CQL is validated as one balanced expression first, so a
         # stray `)` cannot close the wrapper and OR around the allowlist.
         cql = and_scope_clause(cql, space_query, "CQL")
@@ -106,7 +152,10 @@ class SearchMixin(ConfluenceClient):
         # operator's allowlist in shared-credential deployments.
         for filter_str in (self.config.spaces_filter, spaces_filter):
             if filter_str:
-                cql = self._and_spaces_filter(cql, filter_str)
+                filtered_cql = self._and_spaces_filter(cql, filter_str)
+                if filtered_cql is None:
+                    return []
+                cql = filtered_cql
 
         # Execute the CQL search query. Expand content.history and
         # content.version so each result carries created/updated/author and
