@@ -379,6 +379,12 @@ and DCR endpoints so MCP clients can onboard users through spec-aligned OAuth:
 
 Use this for remote clients like ChatGPT/Codex that expect discovery + DCR.
 
+The proxy needs an instance URL (`ATLASSIAN_OAUTH_INSTANCE_URL`, `JIRA_URL` or
+`CONFLUENCE_URL`), an OAuth client ID and client secret (each from the
+`ATLASSIAN_OAUTH_*`, `JIRA_OAUTH_*` or `CONFLUENCE_OAUTH_*` variables), and
+`ATLASSIAN_OAUTH_REDIRECT_URI`. If any is missing, the server refuses to start
+and names what is missing, rather than starting without authentication.
+
 <Warning>
 The DCR client's `redirect_uri` must be different from the OAuth proxy's own IdP
 callback. If a client tries to register the proxy callback as its redirect URI,
