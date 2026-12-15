@@ -1150,12 +1150,34 @@ def _build_auth_provider() -> HardenedOAuthProxy | None:
     redirect_uri = os.getenv("ATLASSIAN_OAUTH_REDIRECT_URI")
     scope_env = os.getenv("ATLASSIAN_OAUTH_SCOPE", "")
 
-    if not all([instance_url, client_id, client_secret, redirect_uri]):
-        logger.warning(
-            "OAuth proxy requested but required vars are missing. "
-            "Need instance URL + client credentials + redirect URI."
+    missing = [
+        name
+        for name, value in (
+            (
+                "instance URL (ATLASSIAN_OAUTH_INSTANCE_URL, JIRA_URL or CONFLUENCE_URL)",
+                instance_url,
+            ),
+            (
+                "client ID (ATLASSIAN_OAUTH_CLIENT_ID, JIRA_OAUTH_CLIENT_ID or "
+                "CONFLUENCE_OAUTH_CLIENT_ID)",
+                client_id,
+            ),
+            (
+                "client secret (ATLASSIAN_OAUTH_CLIENT_SECRET, "
+                "JIRA_OAUTH_CLIENT_SECRET or CONFLUENCE_OAUTH_CLIENT_SECRET)",
+                client_secret,
+            ),
+            ("ATLASSIAN_OAUTH_REDIRECT_URI", redirect_uri),
         )
-        return None
+        if not value
+    ]
+    if missing:
+        # Fail closed: starting without the proxy would serve every tool
+        # with no authentication while the operator believes OAuth is on.
+        raise ValueError(
+            f"{OAUTH_PROXY_ENABLE_ENV} is true but the OAuth proxy cannot be "
+            f"configured; missing: {', '.join(missing)}"
+        )
 
     scopes = [s for part in scope_env.replace(",", " ").split() if (s := part)]
     is_cloud = _is_cloud_instance(instance_url)
