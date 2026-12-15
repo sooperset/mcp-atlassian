@@ -183,6 +183,8 @@ JIRA_SCOPE_POLICY = ScopePolicy(
             "title",
             "relationship",
             "icon_url",
+            "application_name",
+            "global_id",
             "transition_id",
             "name",
             "state",
