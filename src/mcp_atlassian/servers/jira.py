@@ -3300,7 +3300,7 @@ async def create_issue_link(
 
 @jira_mcp.tool(
     tags={"jira", "write", "toolset:jira_links"},
-    annotations={"title": "Create Remote Issue Link", "destructiveHint": False},
+    annotations={"title": "Create Remote Issue Link", "destructiveHint": True},
 )
 @check_write_access
 async def create_remote_issue_link(
@@ -3336,8 +3336,24 @@ async def create_remote_issue_link(
     icon_url: Annotated[
         str | None, Field(description="(Optional) URL to a 16x16 icon for the link")
     ] = None,
+    application_type: Annotated[
+        str | None,
+        Field(description="Application type, e.g., 'com.atlassian.confluence'"),
+    ] = None,
+    application_name: Annotated[
+        str | None, Field(description="Application display name, e.g., 'Confluence'")
+    ] = None,
+    global_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Stable ID. Reusing it on this issue updates the link and clears "
+                "omitted fields."
+            )
+        ),
+    ] = None,
 ) -> str:
-    """Create a remote issue link (web link or Confluence link) for a Jira issue.
+    """Create or update a remote issue link (web or Confluence) for a Jira issue.
 
     This tool allows you to add web links and Confluence links to Jira issues.
     The links will appear in the issue's "Links" section and can be clicked to navigate to external resources.
@@ -3350,6 +3366,10 @@ async def create_remote_issue_link(
         summary: Optional description of what the link is for.
         relationship: Optional relationship description.
         icon_url: Optional URL to a 16x16 icon for the link.
+        application_type: Type of the application hosting the linked resource.
+        application_name: Display name of the application.
+        global_id: Stable identifier, e.g., 'appId=wiki&pageId=42'. Jira updates
+            an existing link with the same global ID on this issue.
 
     Returns:
         JSON string indicating success or failure.
@@ -3366,7 +3386,7 @@ async def create_remote_issue_link(
         raise ValueError("title is required.")
 
     # Build the remote link data structure
-    link_object = {
+    link_object: dict[str, Any] = {
         "url": url,
         "title": title,
     }
@@ -3377,7 +3397,17 @@ async def create_remote_issue_link(
     if icon_url:
         link_object["icon"] = {"url16x16": icon_url, "title": title}
 
-    link_data = {"object": link_object}
+    link_data: dict[str, Any] = {"object": link_object}
+
+    application = {}
+    if application_type:
+        application["type"] = application_type
+    if application_name:
+        application["name"] = application_name
+    if application:
+        link_data["application"] = application
+    if global_id:
+        link_data["globalId"] = global_id
 
     if relationship:
         link_data["relationship"] = relationship

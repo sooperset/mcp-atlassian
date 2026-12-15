@@ -1092,6 +1092,43 @@ async def test_create_issue(jira_client, mock_jira_fetcher):
             },
             id="confluence-link",
         ),
+        pytest.param(
+            {
+                "issue_key": "TEST-123",
+                "url": "https://wiki.example.com/pages/42",
+                "title": "Troubleshooting",
+                "application_type": "com.atlassian.confluence",
+                "application_name": "Confluence",
+                "global_id": "appId=wiki&pageId=42",
+                "relationship": "mentioned in",
+            },
+            {
+                "object": {
+                    "url": "https://wiki.example.com/pages/42",
+                    "title": "Troubleshooting",
+                },
+                "application": {
+                    "type": "com.atlassian.confluence",
+                    "name": "Confluence",
+                },
+                "globalId": "appId=wiki&pageId=42",
+                "relationship": "mentioned in",
+            },
+            id="confluence-application-link",
+        ),
+        pytest.param(
+            {
+                "issue_key": "TEST-123",
+                "url": "https://example.com/42",
+                "title": "Runbook",
+                "global_id": "runbook:42",
+            },
+            {
+                "object": {"url": "https://example.com/42", "title": "Runbook"},
+                "globalId": "runbook:42",
+            },
+            id="global-id-without-application",
+        ),
     ],
 )
 async def test_create_remote_issue_link(
