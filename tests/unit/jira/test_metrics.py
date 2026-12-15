@@ -187,6 +187,116 @@ class TestMetricsMixin:
         summary = {s.status: s.total_duration_minutes for s in result.status_summary}
         assert summary == {"Open": 60, "In Progress": 0}
 
+    @pytest.mark.parametrize(
+        ("include_status_changes", "include_status_summary"),
+        [
+            (True, False),
+            (False, True),
+            (True, True),
+        ],
+    )
+    def test_get_issue_dates_keeps_initial_status_without_created(
+        self,
+        metrics_mixin: MetricsMixin,
+        include_status_changes: bool,
+        include_status_summary: bool,
+    ):
+        """Keep initial status in history and summary when created is excluded."""
+        all_fields = {
+            "created": "2023-01-01T00:00:00.000+0000",
+            "status": {"name": "In Progress"},
+        }
+
+        def mock_get_issue(issue_key, *, expand=None, fields=""):
+            requested = set(fields.split(",")) if fields else set()
+            payload = {
+                "id": "10001",
+                "key": issue_key,
+                "fields": {k: v for k, v in all_fields.items() if k in requested},
+            }
+            if expand == "changelog":
+                payload["changelog"] = {
+                    "histories": [
+                        {
+                            "id": "1001",
+                            "created": "2023-01-01T01:00:00.000+0000",
+                            "items": [
+                                {
+                                    "field": "status",
+                                    "fromString": "Open",
+                                    "toString": "In Progress",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            return payload
+
+        metrics_mixin.jira.get_issue.side_effect = mock_get_issue
+
+        result = metrics_mixin.get_issue_dates(
+            "TEST-123",
+            include_created=False,
+            include_updated=False,
+            include_due_date=False,
+            include_resolution_date=False,
+            include_status_changes=include_status_changes,
+            include_status_summary=include_status_summary,
+        )
+
+        requested_fields = metrics_mixin.jira.get_issue.call_args.kwargs[
+            "fields"
+        ].split(",")
+        assert "created" in requested_fields
+        assert result.created is None
+        assert "created" not in result.to_simplified_dict()
+
+        if include_status_changes:
+            assert [(s.status, s.duration_minutes) for s in result.status_changes] == [
+                ("Open", 60),
+                ("In Progress", None),
+            ]
+            assert result.status_changes[0].entered_at == datetime(
+                2023, 1, 1, 0, 0, tzinfo=timezone.utc
+            )
+        else:
+            assert result.status_changes == []
+
+        if include_status_summary:
+            summary = {
+                s.status: s.total_duration_minutes for s in result.status_summary
+            }
+            assert summary == {"Open": 60, "In Progress": 0}
+        else:
+            assert result.status_summary == []
+
+    def test_get_issue_dates_skips_created_without_status_tracking(
+        self, metrics_mixin: MetricsMixin
+    ):
+        """Skip requesting created when created and status tracking are excluded."""
+        metrics_mixin.jira.get_issue.return_value = {
+            "id": "10001",
+            "key": "TEST-123",
+            "fields": {"status": {"name": "Open"}},
+        }
+
+        result = metrics_mixin.get_issue_dates(
+            "TEST-123",
+            include_created=False,
+            include_updated=False,
+            include_due_date=False,
+            include_resolution_date=False,
+            include_status_changes=False,
+            include_status_summary=False,
+        )
+
+        call_kwargs = metrics_mixin.jira.get_issue.call_args.kwargs
+        assert call_kwargs["fields"] == "status"
+        assert call_kwargs["expand"] is None
+        assert result.created is None
+        assert result.status_changes == []
+        assert result.status_summary == []
+
     def test_batch_get_issue_dates(self, metrics_mixin: MetricsMixin):
         """Test batch getting dates for multiple issues."""
 
