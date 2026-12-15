@@ -53,9 +53,13 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
             Exception: If there is an error retrieving the issue
         """
         try:
-            # Build fields list based on what we need
+            need_status_transitions = include_status_changes or include_status_summary
+
+            # Build fields list based on what we need. Status transitions also
+            # need `created` to compute the initial status and its duration
+            # even when `include_created` is False.
             fields_needed = ["status"]
-            if include_created:
+            if include_created or need_status_transitions:
                 fields_needed.append("created")
             if include_updated:
                 fields_needed.append("updated")
@@ -65,9 +69,7 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
                 fields_needed.append("resolutiondate")
 
             # Get issue with changelog if status changes are needed
-            expand = None
-            if include_status_changes or include_status_summary:
-                expand = "changelog"
+            expand = "changelog" if need_status_transitions else None
 
             issue = self.jira.get_issue(
                 path_segment(issue_key),
@@ -83,14 +85,16 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
             fields = issue.get("fields", {}) or {}
 
             # Parse dates
-            created = None
+            created_date = None
             updated = None
             due_date = None
             resolution_date = None
             current_status = None
 
-            if include_created and "created" in fields:
-                created = parse_date(fields["created"])
+            if (include_created or need_status_transitions) and "created" in fields:
+                created_date = parse_date(fields["created"])
+
+            created = created_date if include_created else None
 
             if include_updated and "updated" in fields:
                 updated = parse_date(fields["updated"])
@@ -111,7 +115,7 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
             status_changes: list[StatusChangeEntry] = []
             status_summary: list[StatusTimeSummary] = []
 
-            if include_status_changes or include_status_summary:
+            if need_status_transitions:
                 changelog_data = issue.get("changelog", {})
                 if changelog_data:
                     histories = changelog_data.get("histories", [])
@@ -120,7 +124,7 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
                     # The summary is built from the transitions, so parse them
                     # even when the history itself is not requested
                     transitions = self._parse_changelog_to_status_changes(
-                        issue_key, changelogs, created
+                        issue_key, changelogs, created_date
                     )
 
                     if include_status_changes:
