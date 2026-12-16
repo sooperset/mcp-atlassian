@@ -1090,3 +1090,28 @@ def test_deeply_nested_html_in_jira_text_converts_to_text(
     jira: JiraPreprocessor,
 ) -> None:
     assert jira.clean_jira_text("<span>" * 3000 + "deep") == "deep"
+
+
+VOID_TAG_INPUTS = {
+    "attributes_without_end": "<br" + " a" * 20000,
+    "unterminated_double_quotes": '<br a="' * 20000,
+    "attributes_without_values": "<br a=" * 20000,
+    "tag_names_only": "<br" * 20000,
+    "quoted_greater_than_run": '<br a="' + ">" * 40000,
+    "cdata_sections": "<![CDATA[x]]><br>" * 20000,
+    "comments": "<!--x--><br>" * 20000,
+    "unterminated_cdata": "<![CDATA[" * 20000,
+    "unquoted_values_without_end": "<br a=b" * 20000,
+    "unquoted_attributes_without_end": "<br" + " a=b" * 20000,
+}
+
+
+@pytest.mark.parametrize(
+    "text",
+    list(VOID_TAG_INPUTS.values()),
+    ids=list(VOID_TAG_INPUTS),
+)
+def test_void_tag_normalization_finishes_in_budget(text: str) -> None:
+    from mcp_atlassian.preprocessing.confluence import _self_close_void_tags
+
+    _finishes_in_budget(lambda: _self_close_void_tags(text))
