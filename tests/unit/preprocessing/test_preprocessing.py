@@ -2175,3 +2175,82 @@ def test_deque_blocks_pop_matches_list(index: int) -> None:
         expected_error,
         reference,
     )
+
+
+@pytest.mark.parametrize(
+    ("markdown_text", "expected"),
+    [
+        ("| Step | Notes |\n|---|---|\n| 1 | a<br>b |", "<td><p>a<br/>b</p></td>"),
+        ("line one<br>line two", "<p>line one<br/>line two</p>"),
+        ("a<BR>b", "a<br/>b"),
+        ("a<br >b", "a<br/>b"),
+        ("a<wbr>b", "a<wbr/>b"),
+        ("a\n\n<hr>\n\nb", "<hr/>"),
+    ],
+)
+def test_markdown_to_confluence_storage_self_closes_raw_void_tags(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+    caplog: pytest.LogCaptureFixture,
+    markdown_text: str,
+    expected: str,
+) -> None:
+    """Raw HTML void tags (``<br>``) must not push conversion onto the fallback.
+
+    The fallback wraps unparsed HTML in ``<p>``, which leaves the unclosed tag
+    in the page and nests block elements in a paragraph.
+    """
+    result = preprocessor_with_confluence.markdown_to_confluence_storage(markdown_text)
+
+    assert "Error converting markdown" not in caplog.text
+    assert expected in result
+    assert not result.startswith("<p><p>")
+    assert "<p><table>" not in result
+
+
+def test_markdown_to_confluence_storage_keeps_void_tag_text_in_code(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    result = preprocessor_with_confluence.markdown_to_confluence_storage(
+        "Use `<br>` here\n\n```html\n<br>\n<img src=x>\n```"
+    )
+
+    assert "<code>&lt;br&gt;</code>" in result
+    assert "<![CDATA[<br>\n<img src=x>" in result
+
+
+@pytest.mark.parametrize(
+    ("html_content", "expected"),
+    [
+        ('a<br title="x > y">b', 'a<br title="x > y"/>b'),
+        ("a<br></br>b", "a<br/>b"),
+        ("a<BR></BR>b", "a<br/>b"),
+        ("<![CDATA[<BR>]]><br>", "<![CDATA[<BR>]]><br/>"),
+        ("<!-- <br> --><br>", "<!-- <br> --><br/>"),
+        ("<br><![CDATA[<br>", "<br/><![CDATA[<br>"),
+        ("<brx> <b>x</b> <br/>", "<brx> <b>x</b> <br/>"),
+        ("a<br class=gap>b", 'a<br class="gap"/>b'),
+        (
+            "<input disabled type=checkbox>",
+            '<input disabled="disabled" type="checkbox"/>',
+        ),
+        ('<img alt=\'it"s\' src="a.png">', '<img alt=\'it"s\' src="a.png"/>'),
+        ('<param name="q" value="x">', '<param name="q" value="x"/>'),
+        ('<br title="A & B &amp; C &#38;">', '<br title="A &amp; B &amp; C &#38;"/>'),
+        ('<img src="a.png?x=1&y=2">', '<img src="a.png?x=1&amp;y=2"/>'),
+        ('<IMG SRC="photo.png">', '<img src="photo.png"/>'),
+    ],
+)
+def test_self_close_void_tags(html_content: str, expected: str) -> None:
+    from mcp_atlassian.preprocessing.confluence import _self_close_void_tags
+
+    assert _self_close_void_tags(html_content) == expected
+
+
+def test_markdown_to_confluence_storage_keeps_well_formed_void_pairs(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    result = preprocessor_with_confluence.markdown_to_confluence_storage("a<br></br>b")
+
+    assert "Error converting markdown" not in caplog.text
+    assert result == "<p>a<br/>b</p>"
