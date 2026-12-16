@@ -74,6 +74,35 @@ def test_lookup_failure_denies() -> None:
         fetcher.ensure_content_allowed("404")
 
 
+def test_page_reference_is_resolved_before_the_space_check() -> None:
+    fetcher = _fetcher()
+    seen = _route(
+        fetcher,
+        {
+            f"{BASE}/rest/api/content/42": {"space": {"key": "ALLOWED"}},
+            f"{BASE}/rest/api/content/43": {"space": {"key": "SECRET"}},
+        },
+    )
+    fetcher.ensure_page_reference_allowed(f"{BASE}/spaces/ALLOWED/pages/42/Title")
+    assert seen == [f"{BASE}/rest/api/content/42"]
+    with pytest.raises(ScopeViolationError, match="/pages/43/Title"):
+        fetcher.ensure_page_reference_allowed(f"{BASE}/spaces/ALLOWED/pages/43/Title")
+
+
+@pytest.mark.parametrize("reference", [None, 42, "", f"{BASE}/spaces/ALLOWED"])
+def test_unresolvable_page_reference_denies(reference: object) -> None:
+    fetcher = _fetcher()
+    _route(fetcher, {f"{BASE}/rest/api/content/42": {"space": {"key": "ALLOWED"}}})
+    with pytest.raises(ScopeViolationError, match="could not be verified"):
+        fetcher.ensure_page_reference_allowed(reference)
+
+
+def test_page_reference_without_filter_makes_no_api_calls() -> None:
+    fetcher = _fetcher(None)
+    fetcher.ensure_page_reference_allowed(f"{BASE}/spaces/X/pages/42")
+    assert fetcher.confluence.method_calls == []
+
+
 def test_v2_attachment_resolves_through_parent_page() -> None:
     fetcher = _fetcher(auth_type="oauth")
     seen = _route(
