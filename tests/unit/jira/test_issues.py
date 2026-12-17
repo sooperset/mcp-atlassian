@@ -2803,6 +2803,45 @@ class TestIssuesMixin:
             source_adf=source_adf,
         )
 
+    def test_get_issue_description_adf_returns_doc(
+        self, issues_mixin: IssuesMixin
+    ):
+        """API v3 description docs are returned for Cloud ADF round-trips."""
+        adf = {
+            "type": "doc",
+            "version": 1,
+            "content": [
+                {
+                    "type": "paragraph",
+                    "content": [{"type": "text", "text": "Native"}],
+                }
+            ],
+        }
+        issues_mixin.jira.get.return_value = {"fields": {"description": adf}}
+
+        result = issues_mixin.get_issue_description_adf("TEST-123")
+
+        assert result == adf
+        issues_mixin.jira.get.assert_called_once_with(
+            "rest/api/3/issue/TEST-123",
+            params={"fields": "description", "updateHistory": "false"},
+        )
+
+    def test_get_issue_description_adf_returns_none_when_empty(
+        self, issues_mixin: IssuesMixin
+    ):
+        """Missing or non-document descriptions yield None."""
+        issues_mixin.jira.get.return_value = {"fields": {"description": None}}
+        assert issues_mixin.get_issue_description_adf("TEST-123") is None
+
+    def test_get_issue_description_adf_requires_cloud(
+        self, issues_mixin: IssuesMixin
+    ):
+        """Server/DC clients cannot read native ADF descriptions."""
+        issues_mixin.config.url = "https://jira.example.com"
+        with pytest.raises(ValueError, match="Jira Cloud"):
+            issues_mixin.get_issue_description_adf("TEST-123")
+
     def test_extract_epic_information_for_linked_issue(self, issues_mixin: IssuesMixin):
         """Test linked Epic metadata is extracted from the referenced Epic."""
         issues_mixin.get_field_ids_to_epic = MagicMock(

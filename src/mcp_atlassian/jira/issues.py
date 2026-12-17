@@ -53,6 +53,61 @@ class IssuesMixin(
 ):
     """Mixin for Jira issue operations."""
 
+    def get_issue_description_adf(self, issue_key: str) -> dict[str, Any] | None:
+        """Fetch a Cloud issue description as a native ADF document.
+
+        ``get_issue`` uses the atlassian client's default REST API v2 path,
+        which returns ``description`` as a rendered/wiki string. Native ADF
+        round-trips need REST API v3 so ``fields.description`` is the document
+        object (``{"type": "doc", "version": 1, "content": [...]}``).
+
+        Args:
+            issue_key: Jira issue key (e.g. ``PROJ-123``).
+
+        Returns:
+            The ADF document, or ``None`` when the description is empty /
+            missing / not an ADF object.
+
+        Raises:
+            ValueError: If the client is not configured for Jira Cloud.
+            MCPAtlassianAuthenticationError: On 401/403 from the Jira API.
+            HTTPError: On other HTTP failures from the Jira API.
+        """
+        if not self.config.is_cloud:
+            raise ValueError(
+                "Native ADF description reads require Jira Cloud (REST API v3)."
+            )
+
+        try:
+            issue_data = self.jira.get(
+                f"rest/api/3/issue/{path_segment(issue_key)}",
+                params={"fields": "description", "updateHistory": "false"},
+            )
+        except HTTPError as http_err:
+            if http_err.response is not None and http_err.response.status_code in [
+                401,
+                403,
+            ]:
+                error_msg = (
+                    f"Authentication failed for Jira API ({http_err.response.status_code}). "
+                    "Token may be expired or invalid. Please verify credentials."
+                )
+                logger.error(error_msg)
+                raise MCPAtlassianAuthenticationError(error_msg) from http_err
+            raise
+
+        if not isinstance(issue_data, dict):
+            return None
+        issue_fields = issue_data.get("fields")
+        if not isinstance(issue_fields, dict):
+            return None
+        current_description = issue_fields.get("description")
+        if isinstance(current_description, dict) and current_description.get(
+            "type"
+        ) == "doc":
+            return current_description
+        return None
+
     def _preserve_cloud_description_media(
         self,
         issue_key: str,
@@ -60,18 +115,7 @@ class IssuesMixin(
     ) -> dict[str, Any]:
         """Preserve existing Cloud description media during Markdown rewrites."""
         try:
-            issue_data = self.jira.get(
-                f"rest/api/3/issue/{path_segment(issue_key)}",
-                params={"fields": "description", "updateHistory": "false"},
-            )
-            if not isinstance(issue_data, dict):
-                return description_adf
-
-            issue_fields = issue_data.get("fields")
-            if not isinstance(issue_fields, dict):
-                return description_adf
-
-            current_description = issue_fields.get("description")
+            current_description = self.get_issue_description_adf(issue_key)
             if not isinstance(current_description, dict):
                 return description_adf
 
@@ -79,7 +123,13 @@ class IssuesMixin(
                 target_adf=description_adf,
                 source_adf=current_description,
             )
-        except (HTTPError, OSError, TypeError, ValueError) as exc:
+        except (
+            HTTPError,
+            MCPAtlassianAuthenticationError,
+            OSError,
+            TypeError,
+            ValueError,
+        ) as exc:
             logger.warning(
                 "Failed to preserve existing Jira media nodes for %s: %s",
                 issue_key,

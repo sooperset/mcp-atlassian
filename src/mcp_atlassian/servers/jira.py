@@ -1027,8 +1027,17 @@ async def get_issue(
                 "Use the default 'text' format on Server/Data Center."
             )
             raise ValueError(msg)
-        if issue.description_adf is not None:
-            result["description"] = issue.description_adf
+        # Prefer ADF captured from the primary get_issue payload (API v3).
+        # The atlassian client defaults to API v2, which returns description as
+        # a string — then description_adf is None even when a document exists.
+        # Fall back to an explicit REST API v3 read in that case.
+        description_adf = issue.description_adf
+        if description_adf is None:
+            description_adf = await run_fetcher_call(
+                jira.get_issue_description_adf, issue_key
+            )
+        if description_adf is not None:
+            result["description"] = description_adf
         else:
             # Empty / missing description: match text mode (omit the key).
             result.pop("description", None)
