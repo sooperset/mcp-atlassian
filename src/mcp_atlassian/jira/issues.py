@@ -877,9 +877,12 @@ class IssuesMixin(
                 else {"id": actual_issue_id, "name": issue_type},
             }
 
-            # Add description if provided (convert from Markdown to Jira format)
+            # Add description if provided (Markdown string → Jira format).
+            # ADF documents belong in additional_fields / kwargs instead.
             if description:
-                fields["description"] = self._markdown_to_jira(description)
+                fields["description"], _ = self._coerce_description_for_write(
+                    description
+                )
 
             # Resolve and set assignee in the create fields, and also store
             # the identifier for a post-creation assign_issue() call.
@@ -936,10 +939,20 @@ class IssuesMixin(
             # Process **kwargs using the dynamic field map
             self._process_additional_fields(fields, kwargs_copy)
 
+            # Named Markdown description runs first; an ADF document in kwargs
+            # (additional_fields) wins so create can round-trip Cloud ADF.
+            if "description" in kwargs_copy and not isinstance(
+                kwargs_copy["description"], str
+            ):
+                fields["description"], _ = self._coerce_description_for_write(
+                    kwargs_copy["description"]
+                )
+
             # The parent and epic link must not point outside the allowlist.
             self.ensure_issue_relations_allowed(fields)
 
             # Create the issue (use v3 API on Cloud for any ADF field)
+            self._ensure_cloud_for_adf(fields)
             has_adf = self._contains_adf_document(fields)
             if has_adf and self.config.is_cloud:
                 response = self._post_api3("issue", {"fields": fields})
@@ -1379,7 +1392,23 @@ class IssuesMixin(
             logger.error(f"Error creating {issue_type}: {error_msg}")
 
     @staticmethod
-    def _contains_adf_document(fields: dict[str, Any]) -> bool:
+    def _is_adf_document(value: Any) -> bool:
+        """Return True when ``value`` is an Atlassian Document Format document.
+
+        Args:
+            value: Candidate field value.
+
+        Returns:
+            True when the value is a ``type=doc``, ``version=1`` ADF object.
+        """
+        return (
+            isinstance(value, dict)
+            and value.get("version") == 1
+            and value.get("type") == "doc"
+        )
+
+    @classmethod
+    def _contains_adf_document(cls, fields: dict[str, Any]) -> bool:
         """Check whether issue fields contain an Atlassian Document Format value.
 
         Args:
@@ -1388,12 +1417,57 @@ class IssuesMixin(
         Returns:
             True when a top-level field is an ADF document.
         """
-        return any(
-            isinstance(value, dict)
-            and value.get("version") == 1
-            and value.get("type") == "doc"
-            for value in fields.values()
+        return any(cls._is_adf_document(value) for value in fields.values())
+
+    def _ensure_cloud_for_adf(self, fields: dict[str, Any]) -> None:
+        """Reject ADF field values on Server/Data Center.
+
+        Args:
+            fields: Issue fields prepared for a create or update request.
+
+        Raises:
+            ValueError: When fields include ADF and the site is not Cloud.
+        """
+        if self._contains_adf_document(fields) and not self.config.is_cloud:
+            msg = (
+                "ADF documents are only supported on Jira Cloud. "
+                "Use Markdown (or wiki markup when translation is disabled) "
+                "for Server/Data Center descriptions."
+            )
+            raise ValueError(msg)
+
+    def _coerce_description_for_write(
+        self, value: Any
+    ) -> tuple[str | dict[str, Any], bool]:
+        """Normalize a description value for create/update writes.
+
+        Args:
+            value: Markdown string or Cloud ADF document object.
+
+        Returns:
+            Tuple of (API-ready description, whether Cloud media should be
+            preserved after a Markdown rewrite).
+
+        Raises:
+            ValueError: When ``value`` is neither a string nor a valid ADF
+                document, or when ADF is used on Server/Data Center.
+        """
+        if isinstance(value, str):
+            return self._markdown_to_jira(value), bool(value.strip())
+        if self._is_adf_document(value):
+            if not self.config.is_cloud:
+                msg = (
+                    "ADF documents are only supported on Jira Cloud. "
+                    "Use Markdown (or wiki markup when translation is disabled) "
+                    "for Server/Data Center descriptions."
+                )
+                raise ValueError(msg)
+            return value, False
+        msg = (
+            "description must be a Markdown string or an ADF document "
+            'object ({"type": "doc", "version": 1, "content": [...]}).'
         )
+        raise ValueError(msg)
 
     @staticmethod
     def _normalize_return_fields(
@@ -1500,16 +1574,14 @@ class IssuesMixin(
                 kwargs_mutable.pop("replace_description_media", False)
             )
 
-            # Convert description from Markdown to Jira format if present
-            if "description" in update_fields and isinstance(
-                update_fields["description"], str
-            ):
-                preserve_description_media = (
-                    bool(update_fields["description"].strip())
-                    and not replace_description_media
-                )
-                update_fields["description"] = self._markdown_to_jira(
+            # Convert Markdown descriptions; pass ADF documents through as-is.
+            if "description" in update_fields:
+                coerced, preserve_media = self._coerce_description_for_write(
                     update_fields["description"]
+                )
+                update_fields["description"] = coerced
+                preserve_description_media = (
+                    preserve_media and not replace_description_media
                 )
 
             self._prepare_epic_link_fields(update_fields, kwargs_mutable)
@@ -1580,13 +1652,12 @@ class IssuesMixin(
                             f"Invalid parent value for issue {issue_key}: {value}"
                         )
                 elif key == "description":
-                    # Handle description with markdown conversion
+                    # Markdown → convert; ADF document → pass through as-is.
+                    coerced, preserve_media = self._coerce_description_for_write(value)
+                    update_fields["description"] = coerced
                     preserve_description_media = (
-                        isinstance(value, str)
-                        and bool(value.strip())
-                        and not replace_description_media
+                        preserve_media and not replace_description_media
                     )
-                    update_fields["description"] = self._markdown_to_jira(value)
                 else:
                     # Process regular fields using _process_additional_fields
                     # Create a temporary dict with just this field
@@ -1596,6 +1667,7 @@ class IssuesMixin(
             # Update the issue fields (use v3 API on Cloud for any ADF field)
             if update_fields:
                 self.ensure_issue_relations_allowed(update_fields)
+                self._ensure_cloud_for_adf(update_fields)
                 has_adf = self._contains_adf_document(update_fields)
                 if has_adf and self.config.is_cloud:
                     if preserve_description_media:
@@ -2278,9 +2350,11 @@ class IssuesMixin(
                     "issuetype": {"name": issue_type},
                 }
 
-                # Add optional fields
+                # Add optional fields (Markdown or ADF via remaining issue_data)
                 if description:
-                    fields["description"] = self._markdown_to_jira(description)
+                    fields["description"], _ = self._coerce_description_for_write(
+                        description
+                    )
 
                 # Add assignee if provided
                 if assignee:
@@ -2306,7 +2380,14 @@ class IssuesMixin(
 
                 # Add any remaining custom fields
                 self._process_additional_fields(fields, issue_data)
+                if "description" in issue_data and not isinstance(
+                    issue_data["description"], str
+                ):
+                    fields["description"], _ = self._coerce_description_for_write(
+                        issue_data["description"]
+                    )
                 self.ensure_issue_relations_allowed(fields)
+                self._ensure_cloud_for_adf(fields)
 
                 if validate_only:
                     # For validation, just log the issue that would be created
@@ -2330,6 +2411,8 @@ class IssuesMixin(
 
         try:
             # Call Jira's bulk create endpoint, using v3 when any field is ADF.
+            for issue_update in issue_updates:
+                self._ensure_cloud_for_adf(issue_update["fields"])
             has_adf = any(
                 self._contains_adf_document(issue_update["fields"])
                 for issue_update in issue_updates

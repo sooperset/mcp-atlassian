@@ -4,7 +4,7 @@ import base64
 import binascii
 import json
 import logging
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastmcp import Context
 from mcp.types import BlobResourceContents, EmbeddedResource, ImageContent, TextContent
@@ -107,13 +107,20 @@ _MARKDOWN_FIELDS_EXAMPLE = (
     '\'{"assignee": "user@example.com", "summary": "New Summary", '
     '"description": "## Updated\\nMarkdown text"}\''
 )
+_ADF_FIELDS_EXAMPLE = (
+    'Cloud ADF example: \'{"description": {"type": "doc", "version": 1, '
+    '"content": [{"type": "paragraph", "content": '
+    '[{"type": "text", "text": "Exact ADF"}]}]}}\''
+)
 _UPDATE_FIELDS_EXAMPLE = (
-    "Example (Server/DC): "
-    '\'{"assignee": "user@example.com", "summary": "New Summary", '
-    '"description": "h2. Updated\\nWiki text"}\'. '
-    "Example (Cloud): " + _MARKDOWN_FIELDS_EXAMPLE
+    (
+        "Example (Server/DC): "
+        '\'{"assignee": "user@example.com", "summary": "New Summary", '
+        '"description": "h2. Updated\\nWiki text"}\'. '
+        "Example (Cloud): " + _MARKDOWN_FIELDS_EXAMPLE + ". " + _ADF_FIELDS_EXAMPLE
+    )
     if _MARKUP_TRANSLATION_DISABLED
-    else "Example: " + _MARKDOWN_FIELDS_EXAMPLE
+    else "Example: " + _MARKDOWN_FIELDS_EXAMPLE + ". " + _ADF_FIELDS_EXAMPLE
 )
 
 jira_mcp = ErrorPreservingFastMCP(
@@ -926,6 +933,19 @@ async def get_issue(
             default=False,
         ),
     ] = False,
+    description_format: Annotated[
+        Literal["text", "adf"],
+        Field(
+            description=(
+                "(Optional, Jira Cloud) How to return the issue description. "
+                "'text' (default) is the usual plain/Markdown-ish text. "
+                "'adf' returns the native Atlassian Document Format object "
+                "for exact round-trips with jira_update_issue. "
+                "ADF is Cloud-only; Server/Data Center must use 'text'."
+            ),
+            default="text",
+        ),
+    ] = "text",
 ) -> str:
     """Get details of a specific Jira issue.
 
@@ -951,12 +971,15 @@ async def get_issue(
             ``epic_summary`` (aggregate-only by default).
         max_epic_children: Cap on children aggregated for ``epic_summary``.
         use_display_names: Opt into human-readable custom field keys.
+        description_format: ``text`` (default) or Cloud ``adf`` for
+            native document round-trips.
 
     Returns:
         JSON string representing the Jira issue object.
 
     Raises:
-        ValueError: If the Jira client is not configured.
+        ValueError: If the Jira client is not configured, or if
+            ``description_format='adf'`` is used on Server/Data Center.
     """
     jira = await get_jira_fetcher(ctx)
     fields_list: str | list[str] | None = fields
@@ -996,6 +1019,19 @@ async def get_issue(
         result = issue.to_display_name_dict(extra_reserved_keys=include_output_keys)
     else:
         result = issue.to_simplified_dict()
+
+    if description_format == "adf":
+        if not getattr(jira.config, "is_cloud", False):
+            msg = (
+                "description_format='adf' is only supported on Jira Cloud. "
+                "Use the default 'text' format on Server/Data Center."
+            )
+            raise ValueError(msg)
+        if issue.description_adf is not None:
+            result["description"] = issue.description_adf
+        else:
+            # Empty / missing description: match text mode (omit the key).
+            result.pop("description", None)
 
     if "comments" in include_sections:
         result.setdefault("comments", [])
@@ -2396,7 +2432,10 @@ async def create_issue(
                 '- Link to parent (for any issue type): {"parent": "PROJ-123"}\n'
                 '- Link to epic: {"epicKey": "EPIC-123"} or {"epic_link": "EPIC-123"}\n'
                 '- Set Fix Version/s: {"fixVersions": [{"id": "10020"}]}\n'
-                '- Custom fields: {"customfield_10010": "value"}'
+                '- Custom fields: {"customfield_10010": "value"}\n'
+                "- Cloud ADF description (exact document; overrides the Markdown "
+                "'description' parameter): "
+                '{"description": {"type": "doc", "version": 1, "content": [...]}}'
             ),
             default=None,
         ),
@@ -2642,15 +2681,21 @@ async def update_issue(
             description=(
                 "JSON string of fields to update. For 'assignee', provide a string identifier (email, name, or accountId). "
                 + _body_format(
-                    "For 'description', provide text in Markdown format; on Jira Cloud, ",
-                    "For 'description': provide text",
+                    "For 'description', provide Markdown text (converted to ADF on "
+                    "Cloud) or, on Jira Cloud, an ADF document object "
+                    '({"type":"doc","version":1,"content":[...]}) for an exact '
+                    "replace with no Markdown conversion; on Jira Cloud, ",
+                    "For 'description': provide text, or on Jira Cloud an ADF "
+                    "document object for an exact replace; ",
                 )
                 + ("" if not _MARKUP_TRANSLATION_DISABLED else " On Jira Cloud, ")
                 + "use '{expand:Title}...{expand}' for a collapsible section "
                 "and '{status:color=green|title=Done}' for an inline status "
                 "lozenge. "
                 "Markdown image syntax (![…](…)) does not create Cloud inline "
-                "media; use jira_embed_attachment after the text update. "
+                "media; use jira_embed_attachment after a Markdown text update, "
+                "or edit media nodes in the ADF when writing ADF. "
+                "Fetch ADF with jira_get_issue description_format='adf'. "
                 "On Jira Cloud only, for 'parent', provide an issue key or "
                 '{"key": "PROJ-123"} to set the parent, or null to clear it. '
                 "On Server/DC, clear an Epic Link by updating its custom field "
@@ -2720,9 +2765,10 @@ async def update_issue(
                 "replaces the description document wholesale and does not "
                 "re-append existing inline media. Default false keeps prior "
                 "description media (Markdown cannot represent media nodes). "
-                "Dropping media nodes may cause Jira to delete the underlying "
-                "attachment files. Prefer jira_remove_description_media for "
-                "surgical orphan cleanup."
+                "Ignored when 'description' is an ADF document object (exact "
+                "replace). Dropping media nodes may cause Jira to delete the "
+                "underlying attachment files. Prefer "
+                "jira_remove_description_media for surgical orphan cleanup."
             ),
             default=False,
         ),

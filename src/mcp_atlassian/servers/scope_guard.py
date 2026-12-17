@@ -151,6 +151,7 @@ JIRA_SCOPE_POLICY = ScopePolicy(
             "epic_summary_children",
             "max_epic_children",
             "use_display_names",
+            "description_format",
             "issue_type",
             "summary",
             "assignee",

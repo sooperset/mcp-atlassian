@@ -1010,6 +1010,100 @@ class TestIssuesMixin:
         )
         issues_mixin.jira.get_issue.assert_called_once_with("TEST-123", fields=None)
 
+    def test_update_issue_kwargs_adf_passthrough_skips_media_prefetch(
+        self, issues_mixin: IssuesMixin, make_issue_data
+    ):
+        """Kwargs description=ADF (MCP path) passes through without conversion."""
+        explicit_adf = {
+            "version": 1,
+            "type": "doc",
+            "content": [
+                {
+                    "type": "paragraph",
+                    "content": [{"type": "text", "text": "Kwargs ADF"}],
+                }
+            ],
+        }
+        issues_mixin._put_api3 = MagicMock(return_value={})
+        issues_mixin.jira.get_issue.return_value = make_issue_data(
+            description=explicit_adf
+        )
+
+        issues_mixin.update_issue(
+            issue_key="TEST-123",
+            description=explicit_adf,
+        )
+
+        issues_mixin._put_api3.assert_called_once_with(
+            "issue/TEST-123",
+            {"fields": {"description": explicit_adf}},
+        )
+        issues_mixin.jira.get.assert_not_called()
+        issues_mixin.jira.get_issue.assert_called_once_with("TEST-123", fields=None)
+
+    def test_update_issue_rejects_non_adf_description_dict(
+        self, issues_mixin: IssuesMixin
+    ):
+        """Non-ADF description objects raise a clear ValueError."""
+        with pytest.raises(ValueError, match="Markdown string or an ADF document"):
+            issues_mixin.update_issue(
+                issue_key="TEST-123",
+                description={"type": "paragraph", "content": []},
+            )
+
+    def test_update_issue_rejects_adf_on_server_dc(self, issues_mixin: IssuesMixin):
+        """ADF description writes are Cloud-only."""
+        issues_mixin.config = MagicMock()
+        issues_mixin.config.is_cloud = False
+        explicit_adf = {
+            "version": 1,
+            "type": "doc",
+            "content": [
+                {
+                    "type": "paragraph",
+                    "content": [{"type": "text", "text": "Server ADF"}],
+                }
+            ],
+        }
+
+        with pytest.raises(ValueError, match="only supported on Jira Cloud"):
+            issues_mixin.update_issue(
+                issue_key="TEST-123",
+                description=explicit_adf,
+            )
+
+    def test_create_issue_additional_fields_adf_passthrough(
+        self, issues_mixin: IssuesMixin, make_issue_data
+    ):
+        """ADF description via kwargs (additional_fields) is written as-is on Cloud."""
+        explicit_adf = {
+            "version": 1,
+            "type": "doc",
+            "content": [
+                {
+                    "type": "paragraph",
+                    "content": [{"type": "text", "text": "Create ADF"}],
+                }
+            ],
+        }
+        create_response = {"id": "12345", "key": "TEST-123"}
+        issues_mixin._post_api3 = MagicMock(return_value=create_response)
+        issues_mixin.jira.get_issue.return_value = make_issue_data(
+            description=explicit_adf
+        )
+
+        result = issues_mixin.create_issue(
+            project_key="TEST",
+            summary="ADF create",
+            issue_type="Task",
+            description=explicit_adf,
+        )
+
+        issues_mixin._post_api3.assert_called_once()
+        sent_fields = issues_mixin._post_api3.call_args.args[1]["fields"]
+        assert sent_fields["description"] == explicit_adf
+        assert result.key == "TEST-123"
+
     def test_update_issue_textarea_custom_field_uses_cloud_v3(
         self, issues_mixin: IssuesMixin, make_issue_data
     ):

@@ -599,6 +599,9 @@ class JiraIssue(ApiModel, TimestampMixin):
     key: str = JIRA_DEFAULT_KEY
     summary: str = EMPTY_STRING
     description: str | None = None
+    # Cloud ADF document preserved for round-trip reads (description_format=adf).
+    # Text conversion still lands in ``description``; defaults stay text-only.
+    description_adf: dict[str, Any] | None = None
     environment: str | None = None
     created: str = EMPTY_STRING
     updated: str = EMPTY_STRING
@@ -821,8 +824,10 @@ class JiraIssue(ApiModel, TimestampMixin):
 
         # Handle description - can be string (legacy) or ADF dict (Jira Cloud new editor)
         raw_description = fields.get("description")
+        description_adf: dict[str, Any] | None = None
         if isinstance(raw_description, dict):
-            # Convert ADF to plain text
+            # Keep the ADF document for round-trip reads; still expose text.
+            description_adf = raw_description
             description = adf_to_text(raw_description)
         else:
             description = raw_description
@@ -1025,6 +1030,7 @@ class JiraIssue(ApiModel, TimestampMixin):
             key=key,
             summary=summary,
             description=description,
+            description_adf=description_adf,
             environment=environment,
             created=created,
             updated=updated,
