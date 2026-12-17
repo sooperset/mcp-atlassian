@@ -161,6 +161,13 @@ JIRA_SCOPE_POLICY = ScopePolicy(
             "attachments",
             "attachments_base64",
             "decode_text",
+            # Attachment embeds: issue_key is checked; these are payload /
+            # placement options or opaque media identifiers.
+            "attachment_id",
+            "media_id",
+            "after_heading",
+            "replace_same_filename",
+            "layout",
             "transition",
             "comment",
             "comment_visibility",

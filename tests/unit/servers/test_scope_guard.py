@@ -41,6 +41,7 @@ JIRA_TOOLS_WITHOUT_SCOPED_ARGS = {
     "get_link_types",
     "get_all_projects",
     "search_projects",
+    "get_attachment_reference",
 }
 CONFLUENCE_TOOLS_WITHOUT_SCOPED_ARGS = {"search", "search_user"}
 
