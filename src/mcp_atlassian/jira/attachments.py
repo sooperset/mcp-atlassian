@@ -202,10 +202,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             return None
 
         try:
-            url = self.jira.resource_url(
-                f"attachment/content/{path_segment(str(attachment_id))}",
-                api_version="3",
-            )
+            url = self._attachment_content_url(str(attachment_id))
             self._ensure_same_origin(url)
             response = self._session_get(url, headers=None)
             try:
@@ -223,6 +220,20 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             )
             return None
 
+    def _attachment_content_url(self, attachment_id: str) -> str:
+        """Absolute Cloud content URL for an attachment id.
+
+        ``Jira.resource_url`` returns a relative ``rest/api/…`` path; the
+        authenticated session and origin checks need an absolute URL on the
+        client's base (for example ``https://api.atlassian.com/ex/jira/…``).
+        """
+        relative = self.jira.resource_url(
+            f"attachment/content/{path_segment(attachment_id)}",
+            api_version="3",
+        )
+        base = getattr(self.jira, "url", None) or self.config.url
+        return urljoin(f"{str(base).rstrip('/')}/", relative.lstrip("/"))
+
     def get_attachment_reference(self, attachment_id: str) -> dict[str, Any]:
         """Return metadata and Media Services UUID for an existing attachment.
 
@@ -233,12 +244,12 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             return {"success": False, "error": "No attachment id provided"}
 
         try:
-            meta_url = self.jira.resource_url(
+            # Relative path is fine for the Atlassian client's get().
+            meta_path = self.jira.resource_url(
                 f"attachment/{path_segment(str(attachment_id))}",
                 api_version="3",
             )
-            self._ensure_same_origin(meta_url)
-            meta = self.jira.get(meta_url)
+            meta = self.jira.get(meta_path)
             if not isinstance(meta, dict):
                 return {
                     "success": False,

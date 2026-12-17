@@ -2595,8 +2595,9 @@ class TestResolveAttachmentMediaId:
     def test_resolve_attachment_media_id_from_redirect(
         self, attachments_mixin: AttachmentsMixin
     ):
+        # resource_url returns a relative path; resolve joins the client base.
         attachments_mixin.jira.resource_url.return_value = (
-            "https://example.atlassian.net/rest/api/3/attachment/content/508500"
+            "rest/api/3/attachment/content/508500"
         )
         response = MagicMock()
         response.status_code = 303
@@ -2612,6 +2613,10 @@ class TestResolveAttachmentMediaId:
 
         assert media_id == "6df94659-caa7-4561-bbe3-6384ec534bba"
         response.close.assert_called_once()
+        called_url = attachments_mixin.jira._session.get.call_args.args[0]
+        assert called_url == (
+            "https://example.atlassian.net/rest/api/3/attachment/content/508500"
+        )
         call_kwargs = attachments_mixin.jira._session.get.call_args.kwargs
         assert call_kwargs["allow_redirects"] is False
 
