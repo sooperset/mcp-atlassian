@@ -3639,8 +3639,6 @@ class TestEmbedAttachmentInDescription:
 
     def test_remove_description_media_requires_cloud(self, issues_mixin: IssuesMixin):
         issues_mixin.config.url = "https://jira.example.com"
-        result = issues_mixin.remove_description_media(
-            "TEST-123", filename="x.png"
-        )
+        result = issues_mixin.remove_description_media("TEST-123", filename="x.png")
         assert result["success"] is False
         assert "Cloud" in result["error"]

@@ -268,9 +268,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 "media_id": media_id,
             }
         except Exception as e:
-            logger.error(
-                "Error fetching attachment reference %s: %s", attachment_id, e
-            )
+            logger.error("Error fetching attachment reference %s: %s", attachment_id, e)
             return {"success": False, "error": str(e)}
 
     def _own_origins(self) -> set[Any]:
