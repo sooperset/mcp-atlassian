@@ -15,7 +15,9 @@ import pytest
 
 from src.mcp_atlassian.models.jira.adf import (
     adf_to_text,
+    build_media_single_node,
     extract_top_level_media_nodes,
+    insert_media_into_adf,
     markdown_to_adf,
     merge_adf_with_preserved_media,
 )
@@ -1238,6 +1240,77 @@ class TestAdfMediaPreservation:
         merged = merge_adf_with_preserved_media(target_adf, source_adf)
 
         assert merged["content"] == [media_single]
+
+
+class TestAdfMediaEmbedHelpers:
+    """Tests for building and inserting mediaSingle nodes."""
+
+    def test_build_media_single_node(self):
+        node = build_media_single_node(
+            "6df94659-caa7-4561-bbe3-6384ec534bba",
+            alt="screen.png",
+            layout="align-start",
+        )
+        assert node["type"] == "mediaSingle"
+        assert node["attrs"]["layout"] == "align-start"
+        media = node["content"][0]
+        assert media["type"] == "media"
+        assert media["attrs"]["id"] == "6df94659-caa7-4561-bbe3-6384ec534bba"
+        assert media["attrs"]["type"] == "file"
+        assert media["attrs"]["collection"] == ""
+        assert media["attrs"]["alt"] == "screen.png"
+
+    def test_insert_media_after_heading(self):
+        media = build_media_single_node("uuid-1", alt="a.png")
+        doc = {
+            "version": 1,
+            "type": "doc",
+            "content": [
+                {
+                    "type": "heading",
+                    "attrs": {"level": 2},
+                    "content": [{"type": "text", "text": "Screen design"}],
+                },
+                {
+                    "type": "paragraph",
+                    "content": [{"type": "text", "text": "Notes"}],
+                },
+            ],
+        }
+        updated = insert_media_into_adf(doc, media, after_heading="screen design")
+        assert [n["type"] for n in updated["content"]] == [
+            "heading",
+            "mediaSingle",
+            "paragraph",
+        ]
+
+    def test_insert_media_appends_when_heading_missing(self):
+        media = build_media_single_node("uuid-1")
+        doc = {
+            "version": 1,
+            "type": "doc",
+            "content": [
+                {"type": "paragraph", "content": [{"type": "text", "text": "Hi"}]},
+            ],
+        }
+        updated = insert_media_into_adf(doc, media, after_heading="Missing")
+        assert updated["content"][-1]["type"] == "mediaSingle"
+
+    def test_insert_media_replaces_same_filename(self):
+        old = build_media_single_node("old-uuid", alt="shot.png")
+        new = build_media_single_node("new-uuid", alt="shot.png")
+        doc = {
+            "version": 1,
+            "type": "doc",
+            "content": [
+                {"type": "paragraph", "content": [{"type": "text", "text": "Intro"}]},
+                old,
+            ],
+        }
+        updated = insert_media_into_adf(doc, new, replace_filename="shot.png")
+        media_nodes = [n for n in updated["content"] if n["type"] == "mediaSingle"]
+        assert len(media_nodes) == 1
+        assert media_nodes[0]["content"][0]["attrs"]["id"] == "new-uuid"
 
 
 class TestMarkdownToAdfPanels:

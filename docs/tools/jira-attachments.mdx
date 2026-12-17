@@ -1,6 +1,6 @@
 ---
 title: "Jira Attachments"
-description: "Download attachments and render issue images"
+description: "Download attachments, resolve Media Services UUIDs, and embed files in Cloud issue descriptions"
 ---
 
 ### Download Attachments
@@ -34,5 +34,37 @@ Get all images attached to a Jira issue as inline image content.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123'). Returns image attachments as inline ImageContent for LLM vision. |
+
+---
+
+### Get Attachment Reference
+
+Resolve an existing attachment to its Media Services UUID.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `attachment_id` | `string` | Yes | Jira attachment id (numeric string from the issue's attachment metadata). Returns filename, mime type, and the Media Services UUID (media_id) needed for ADF media embeds on Jira Cloud. |
+
+---
+
+### Embed Attachment
+
+Embed an attachment into a Jira Cloud issue description as ADF media.
+
+<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `issue_key` | `string` | Yes | Jira issue key whose description should embed the file |
+| `attachment_id` | `string` | No | (Optional) Existing attachment id. Ignored when attachments_base64 uploads a new file. Prefer this or media_id over Markdown image syntax. |
+| `media_id` | `string` | No | (Optional) Media Services UUID from upload results or jira_get_attachment_reference. Skips redirect lookup when set. |
+| `attachments_base64` | `string` | No | (Optional) JSON array with one `{'filename','content_base64'}` object to upload then embed. Prefer this in Docker/containers instead of host file paths. |
+| `after_heading` | `string` | No | (Optional) Insert the media block immediately after the first description heading whose text matches this value (case-insensitive). Appends at the end when no heading matches. |
+| `replace_same_filename` | `boolean` | No | When true, remove existing description media nodes whose alt matches the embedded filename before inserting. |
+| `layout` | `string` | No | mediaSingle layout: center, align-start, align-end, wrap-left, wrap-right, wide, or full-width. Default center. |
 
 ---

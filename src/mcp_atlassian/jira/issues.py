@@ -11,7 +11,11 @@ from requests.exceptions import HTTPError
 
 from ..exceptions import MCPAtlassianAuthenticationError, ScopeViolationError
 from ..models.jira import JiraIssue
-from ..models.jira.adf import merge_adf_with_preserved_media
+from ..models.jira.adf import (
+    build_media_single_node,
+    insert_media_into_adf,
+    merge_adf_with_preserved_media,
+)
 from ..models.jira.common import JiraChangelog
 from ..models.jira.issue import restrict_changelogs
 from ..utils import parse_date
@@ -81,6 +85,108 @@ class IssuesMixin(
                 exc,
             )
             return description_adf
+
+    def embed_attachment_in_description(
+        self,
+        issue_key: str,
+        *,
+        attachment_id: str | None = None,
+        media_id: str | None = None,
+        filename: str | None = None,
+        after_heading: str | None = None,
+        replace_same_filename: bool = False,
+        layout: str = "center",
+    ) -> dict[str, Any]:
+        """Embed a Cloud attachment into an issue description as ADF media.
+
+        Resolves a Media Services UUID when only ``attachment_id`` is given,
+        loads the current description ADF, inserts a ``mediaSingle`` node, and
+        PUTs the full document. Placement: after a matching heading when
+        ``after_heading`` is set, otherwise at the end. When
+        ``replace_same_filename`` is true, existing media nodes whose ``alt``
+        matches ``filename`` are removed first.
+        """
+        if not issue_key:
+            return {"success": False, "error": "No issue key provided"}
+        if not self.config.is_cloud:
+            return {
+                "success": False,
+                "error": (
+                    "Embedding attachments into the description requires "
+                    "Jira Cloud ADF media nodes."
+                ),
+            }
+
+        resolved_media_id = media_id
+        resolved_filename = filename
+        if not resolved_media_id:
+            if not attachment_id:
+                return {
+                    "success": False,
+                    "error": "Provide attachment_id or media_id",
+                }
+            reference = self.get_attachment_reference(attachment_id)
+            if not reference.get("success"):
+                return reference
+            resolved_media_id = reference.get("media_id")
+            if not resolved_filename:
+                resolved_filename = reference.get("filename")
+            if not resolved_media_id:
+                return {
+                    "success": False,
+                    "error": (
+                        f"Could not resolve Media Services UUID for "
+                        f"attachment {attachment_id}"
+                    ),
+                    "attachment_id": attachment_id,
+                }
+
+        try:
+            issue_data = self.jira.get(
+                f"rest/api/3/issue/{path_segment(issue_key)}",
+                params={"fields": "description", "updateHistory": "false"},
+            )
+            if not isinstance(issue_data, dict):
+                return {
+                    "success": False,
+                    "error": f"Unexpected issue payload for {issue_key}",
+                }
+            fields = issue_data.get("fields")
+            current_description = (
+                fields.get("description") if isinstance(fields, dict) else None
+            )
+
+            media_node = build_media_single_node(
+                resolved_media_id,
+                alt=resolved_filename,
+                layout=layout,
+            )
+            updated_description = insert_media_into_adf(
+                current_description if isinstance(current_description, dict) else None,
+                media_node,
+                after_heading=after_heading,
+                replace_filename=resolved_filename if replace_same_filename else None,
+            )
+            self._put_api3(
+                f"issue/{path_segment(issue_key)}",
+                {"fields": {"description": updated_description}},
+            )
+            return {
+                "success": True,
+                "issue_key": issue_key,
+                "attachment_id": attachment_id,
+                "media_id": resolved_media_id,
+                "filename": resolved_filename,
+                "after_heading": after_heading,
+                "replace_same_filename": replace_same_filename,
+            }
+        except (HTTPError, OSError, TypeError, ValueError) as exc:
+            logger.error(
+                "Failed to embed attachment in description for %s: %s",
+                issue_key,
+                exc,
+            )
+            return {"success": False, "error": str(exc)}
 
     def get_issue(
         self,

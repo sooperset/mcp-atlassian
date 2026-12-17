@@ -1796,6 +1796,192 @@ async def get_issue_images(
 
 
 @jira_mcp.tool(
+    tags={"jira", "read", "cloud_only", "toolset:jira_attachments"},
+    annotations={"title": "Get Attachment Reference", "readOnlyHint": True},
+)
+async def get_attachment_reference(
+    ctx: Context,
+    attachment_id: Annotated[
+        str,
+        Field(
+            description=(
+                "Jira attachment id (numeric string from the issue's attachment "
+                "metadata). Returns filename, mime type, and the Media Services "
+                "UUID (media_id) needed for ADF media embeds on Jira Cloud."
+            ),
+        ),
+    ],
+) -> str:
+    """Resolve an existing attachment to its Media Services UUID.
+
+    ADF ``media`` / ``mediaSingle`` nodes identify files by Media Services
+    UUID, not by the numeric attachment id. This tool reads the content
+    redirect ``Location`` header without downloading the file.
+
+    Args:
+        ctx: The FastMCP context.
+        attachment_id: Numeric Jira attachment id.
+
+    Returns:
+        JSON with attachment metadata and ``media_id`` (may be null if
+        resolution failed).
+    """
+    jira = await get_jira_fetcher(ctx)
+    result = await run_fetcher_call(jira.get_attachment_reference, attachment_id)
+    return json.dumps(result, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
+    tags={"jira", "write", "cloud_only", "toolset:jira_attachments"},
+    annotations={"title": "Embed Attachment", "readOnlyHint": False},
+)
+async def embed_attachment(
+    ctx: Context,
+    issue_key: Annotated[
+        str,
+        Field(
+            description="Jira issue key whose description should embed the file",
+            pattern=ISSUE_KEY_PATTERN,
+        ),
+    ],
+    attachment_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) Existing attachment id. Ignored when "
+                "attachments_base64 uploads a new file. Prefer this or "
+                "media_id over Markdown image syntax."
+            ),
+            default=None,
+        ),
+    ] = None,
+    media_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) Media Services UUID from upload results or "
+                "jira_get_attachment_reference. Skips redirect lookup when set."
+            ),
+            default=None,
+        ),
+    ] = None,
+    attachments_base64: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) JSON array with one {'filename','content_base64'} "
+                "object to upload then embed. Prefer this in Docker/containers "
+                "instead of host file paths."
+            ),
+            default=None,
+        ),
+    ] = None,
+    after_heading: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) Insert the media block immediately after the first "
+                "description heading whose text matches this value "
+                "(case-insensitive). Appends at the end when no heading matches."
+            ),
+            default=None,
+        ),
+    ] = None,
+    replace_same_filename: Annotated[
+        bool,
+        Field(
+            description=(
+                "When true, remove existing description media nodes whose alt "
+                "matches the embedded filename before inserting."
+            ),
+            default=False,
+        ),
+    ] = False,
+    layout: Annotated[
+        str,
+        Field(
+            description=(
+                "mediaSingle layout: center, align-start, align-end, wrap-left, "
+                "wrap-right, wide, or full-width. Default center."
+            ),
+            default="center",
+        ),
+    ] = "center",
+) -> str:
+    """Embed an attachment into a Jira Cloud issue description as ADF media.
+
+    Markdown ``![…](…)`` does not create inline media on Cloud. Use this tool
+    after uploading (or pass ``attachments_base64`` to upload and embed in one
+    call). Placement: after ``after_heading`` when set, otherwise at the end.
+
+    Args:
+        ctx: The FastMCP context.
+        issue_key: Issue to update.
+        attachment_id: Existing attachment id.
+        media_id: Known Media Services UUID.
+        attachments_base64: Optional single-file upload payload.
+        after_heading: Optional heading text to insert after.
+        replace_same_filename: Replace prior embeds of the same filename.
+        layout: ADF mediaSingle layout.
+
+    Returns:
+        JSON describing the embed result.
+    """
+    jira = await get_jira_fetcher(ctx)
+
+    resolved_attachment_id = attachment_id
+    resolved_media_id = media_id
+    resolved_filename: str | None = None
+
+    inline_attachments = _parse_base64_attachments(attachments_base64)
+    if inline_attachments:
+        upload_result = await run_fetcher_call(
+            jira.upload_attachments_from_content,
+            issue_key,
+            inline_attachments,
+        )
+        if not upload_result.get("success") or not upload_result.get("uploaded"):
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": "Attachment upload failed",
+                    "upload": upload_result,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        first = upload_result["uploaded"][0]
+        resolved_attachment_id = first.get("id") or resolved_attachment_id
+        resolved_media_id = first.get("media_id") or resolved_media_id
+        resolved_filename = first.get("filename")
+
+    if not resolved_attachment_id and not resolved_media_id:
+        return json.dumps(
+            {
+                "success": False,
+                "error": (
+                    "Provide attachment_id, media_id, or attachments_base64 "
+                    "with one file to upload."
+                ),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    result = await run_fetcher_call(
+        jira.embed_attachment_in_description,
+        issue_key,
+        attachment_id=resolved_attachment_id,
+        media_id=resolved_media_id,
+        filename=resolved_filename,
+        after_heading=after_heading,
+        replace_same_filename=replace_same_filename,
+        layout=layout,
+    )
+    return json.dumps(result, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
     tags={"jira", "read", "toolset:jira_agile"},
     annotations={"title": "Get Agile Boards", "readOnlyHint": True},
 )

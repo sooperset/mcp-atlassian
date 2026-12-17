@@ -46,6 +46,16 @@ _STRIP_AUTH: dict[str, str | None] = {
     "Cookie": None,
     "Proxy-Authorization": None,
 }
+# ADF media nodes identify files by Media Services UUID, not attachment id.
+_MEDIA_ID_RE = re.compile(r"/file/([0-9a-fA-F-]{36})(?:/|$)")
+
+
+def media_id_from_location(location: str | None) -> str | None:
+    """Extract a Media Services UUID from an attachment content redirect URL."""
+    if not location:
+        return None
+    match = _MEDIA_ID_RE.search(location)
+    return match.group(1) if match else None
 
 
 class _Peeked:
@@ -174,6 +184,83 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             headers=self.jira.no_check_headers,
             files={"file": (filename, content, mime_type)},
         )
+
+    def resolve_attachment_media_id(self, attachment_id: str) -> str | None:
+        """Return the Media Services UUID for a Jira Cloud attachment.
+
+        ADF ``media`` nodes reference this UUID, not the numeric attachment id.
+        No metadata endpoint exposes it; ``GET …/attachment/content/{id}``
+        answers with a redirect whose ``Location`` contains
+        ``/file/{uuid}/…``. This method does not follow that redirect or
+        download bytes.
+
+        Returns ``None`` when the id cannot be resolved (Server/DC, missing
+        redirect, network error). Callers that already uploaded or located the
+        attachment should treat a missing id as best-effort failure.
+        """
+        if not attachment_id or not self.config.is_cloud:
+            return None
+
+        try:
+            url = self.jira.resource_url(
+                f"attachment/content/{path_segment(str(attachment_id))}",
+                api_version="3",
+            )
+            self._ensure_same_origin(url)
+            response = self._session_get(url, headers=None)
+            try:
+                status = _status(response)
+                if status not in _REDIRECTS:
+                    return None
+                return media_id_from_location(_header(response, "Location"))
+            finally:
+                response.close()
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning(
+                "Failed to resolve media id for attachment %s: %s",
+                attachment_id,
+                exc,
+            )
+            return None
+
+    def get_attachment_reference(self, attachment_id: str) -> dict[str, Any]:
+        """Return metadata and Media Services UUID for an existing attachment.
+
+        Cloud only for ``media_id`` resolution. Metadata still comes from the
+        attachment REST resource when available.
+        """
+        if not attachment_id:
+            return {"success": False, "error": "No attachment id provided"}
+
+        try:
+            meta_url = self.jira.resource_url(
+                f"attachment/{path_segment(str(attachment_id))}",
+                api_version="3",
+            )
+            self._ensure_same_origin(meta_url)
+            meta = self.jira.get(meta_url)
+            if not isinstance(meta, dict):
+                return {
+                    "success": False,
+                    "error": f"Unexpected attachment metadata for {attachment_id}",
+                }
+
+            media_id = self.resolve_attachment_media_id(attachment_id)
+            filename = meta.get("filename") or str(attachment_id)
+            return {
+                "success": True,
+                "attachment_id": str(meta.get("id") or attachment_id),
+                "filename": filename,
+                "mime_type": meta.get("mimeType"),
+                "size": meta.get("size"),
+                "content_url": meta.get("content"),
+                "media_id": media_id,
+            }
+        except Exception as e:
+            logger.error(
+                "Error fetching attachment reference %s: %s", attachment_id, e
+            )
+            return {"success": False, "error": str(e)}
 
     def _own_origins(self) -> set[Any]:
         origins = {
@@ -755,6 +842,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
 
             if attachment:
                 file_size = os.path.getsize(file_path)
+                attachment_id = _attachment_id(attachment)
                 logger.info(
                     f"Successfully uploaded attachment {filename} to {issue_key} (size: {file_size} bytes)"
                 )
@@ -763,7 +851,10 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                     "issue_key": issue_key,
                     "filename": filename,
                     "size": file_size,
-                    "id": _attachment_id(attachment),
+                    "id": attachment_id,
+                    "media_id": self.resolve_attachment_media_id(attachment_id)
+                    if attachment_id
+                    else None,
                 }
             else:
                 logger.error(f"Failed to upload attachment {filename} to {issue_key}")
@@ -813,6 +904,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                         "filename": result.get("filename"),
                         "size": result.get("size"),
                         "id": result.get("id"),
+                        "media_id": result.get("media_id"),
                     }
                 )
             else:
@@ -876,6 +968,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 if isinstance(attachment, list):
                     attachment = attachment[0]
 
+                attachment_id = _attachment_id(attachment)
                 logger.info(
                     f"Successfully uploaded attachment {filename} to "
                     f"{issue_key} (size: {len(content)} bytes)"
@@ -885,7 +978,10 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                     "issue_key": issue_key,
                     "filename": filename,
                     "size": len(content),
-                    "id": _attachment_id(attachment),
+                    "id": attachment_id,
+                    "media_id": self.resolve_attachment_media_id(attachment_id)
+                    if attachment_id
+                    else None,
                 }
 
             logger.error(f"Failed to upload attachment {filename} to {issue_key}")
@@ -938,6 +1034,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                         "filename": result.get("filename"),
                         "size": result.get("size"),
                         "id": result.get("id"),
+                        "media_id": result.get("media_id"),
                     }
                 )
             else:

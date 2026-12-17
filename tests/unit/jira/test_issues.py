@@ -3352,3 +3352,64 @@ class TestMoveIssue:
 
         assert result.key == "DST-99"
         assert cloud_mixin.jira.get_issue.call_args_list[1].args == ("SRC-1",)
+
+
+class TestEmbedAttachmentInDescription:
+    """Tests for Cloud description media embeds."""
+
+    @pytest.fixture
+    def issues_mixin(self, jira_fetcher: JiraFetcher) -> IssuesMixin:
+        mixin = jira_fetcher
+        mixin.config.url = "https://test.atlassian.net"
+        setup_api3_passthrough_mocks(mixin)
+        return mixin
+
+    def test_embed_attachment_inserts_after_heading(self, issues_mixin: IssuesMixin):
+        issues_mixin.jira.get.return_value = {
+            "fields": {
+                "description": {
+                    "version": 1,
+                    "type": "doc",
+                    "content": [
+                        {
+                            "type": "heading",
+                            "attrs": {"level": 2},
+                            "content": [{"type": "text", "text": "Screen design"}],
+                        },
+                        {
+                            "type": "paragraph",
+                            "content": [{"type": "text", "text": "Notes"}],
+                        },
+                    ],
+                }
+            }
+        }
+        issues_mixin.get_attachment_reference = MagicMock(
+            return_value={
+                "success": True,
+                "attachment_id": "508500",
+                "filename": "screen.png",
+                "media_id": "6df94659-caa7-4561-bbe3-6384ec534bba",
+            }
+        )
+
+        result = issues_mixin.embed_attachment_in_description(
+            "TEST-123",
+            attachment_id="508500",
+            after_heading="Screen design",
+        )
+
+        assert result["success"] is True
+        assert result["media_id"] == "6df94659-caa7-4561-bbe3-6384ec534bba"
+        issues_mixin._put_api3.assert_called_once()
+        payload = issues_mixin._put_api3.call_args.args[1]
+        types = [n["type"] for n in payload["fields"]["description"]["content"]]
+        assert types == ["heading", "mediaSingle", "paragraph"]
+
+    def test_embed_attachment_requires_cloud(self, issues_mixin: IssuesMixin):
+        issues_mixin.config.url = "https://jira.example.com"
+        result = issues_mixin.embed_attachment_in_description(
+            "TEST-123", attachment_id="1"
+        )
+        assert result["success"] is False
+        assert "Cloud" in result["error"]
