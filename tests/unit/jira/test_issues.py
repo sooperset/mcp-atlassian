@@ -929,6 +929,57 @@ class TestIssuesMixin:
         issues_mixin.jira.get_issue.assert_called_once_with("TEST-123", fields=None)
         assert document.key == "TEST-123"
 
+    def test_update_issue_replace_description_media_skips_preserve(
+        self, issues_mixin: IssuesMixin, make_issue_data
+    ):
+        """replace_description_media=True skips Cloud media re-append."""
+        media_single = {
+            "type": "mediaSingle",
+            "attrs": {"layout": "center"},
+            "content": [
+                {
+                    "type": "media",
+                    "attrs": {
+                        "id": "video-123",
+                        "type": "file",
+                        "collection": "",
+                        "alt": "old.png",
+                    },
+                }
+            ],
+        }
+        current_description = {
+            "version": 1,
+            "type": "doc",
+            "content": [
+                {"type": "paragraph", "content": [{"type": "text", "text": "Old"}]},
+                media_single,
+            ],
+        }
+        issues_mixin._put_api3 = MagicMock(return_value={})
+        issues_mixin.jira.get.return_value = {
+            "key": "TEST-123",
+            "fields": {"description": current_description},
+        }
+        issues_mixin.jira.get_issue.return_value = make_issue_data(
+            description={"version": 1, "type": "doc", "content": []}
+        )
+
+        issues_mixin.update_issue(
+            issue_key="TEST-123",
+            fields={"description": "Updated text only"},
+            replace_description_media=True,
+        )
+
+        issues_mixin._put_api3.assert_called_once()
+        sent_description = issues_mixin._put_api3.call_args[0][1]["fields"][
+            "description"
+        ]
+        assert not any(
+            node.get("type") == "mediaSingle" for node in sent_description["content"]
+        )
+        issues_mixin.jira.get.assert_not_called()
+
     def test_update_issue_with_explicit_adf_does_not_fetch_current_description(
         self, issues_mixin: IssuesMixin, make_issue_data
     ):
@@ -3410,6 +3461,186 @@ class TestEmbedAttachmentInDescription:
         issues_mixin.config.url = "https://jira.example.com"
         result = issues_mixin.embed_attachment_in_description(
             "TEST-123", attachment_id="1"
+        )
+        assert result["success"] is False
+        assert "Cloud" in result["error"]
+
+    def test_embed_attachment_replaces_same_filename(self, issues_mixin: IssuesMixin):
+        """replace_same_filename swaps media.attrs.id to the new UUID."""
+        old_media = {
+            "type": "mediaSingle",
+            "attrs": {"layout": "center"},
+            "content": [
+                {
+                    "type": "media",
+                    "attrs": {
+                        "id": "old-uuid",
+                        "type": "file",
+                        "collection": "",
+                        "alt": "shot.png",
+                    },
+                }
+            ],
+        }
+        issues_mixin.jira.get.return_value = {
+            "fields": {
+                "description": {
+                    "version": 1,
+                    "type": "doc",
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [{"type": "text", "text": "Intro"}],
+                        },
+                        old_media,
+                    ],
+                }
+            }
+        }
+        issues_mixin.get_attachment_reference = MagicMock(
+            return_value={
+                "success": True,
+                "attachment_id": "508583",
+                "filename": "shot.png",
+                "media_id": "new-uuid",
+            }
+        )
+
+        result = issues_mixin.embed_attachment_in_description(
+            "TEST-123",
+            attachment_id="508583",
+            replace_same_filename=True,
+        )
+
+        assert result["success"] is True
+        assert result["media_id"] == "new-uuid"
+        payload = issues_mixin._put_api3.call_args.args[1]
+        media_nodes = [
+            n
+            for n in payload["fields"]["description"]["content"]
+            if n["type"] == "mediaSingle"
+        ]
+        assert len(media_nodes) == 1
+        assert media_nodes[0]["content"][0]["attrs"]["id"] == "new-uuid"
+        assert media_nodes[0]["content"][0]["attrs"]["alt"] == "shot.png"
+
+    def test_remove_description_media_by_filename(self, issues_mixin: IssuesMixin):
+        keep = {
+            "type": "mediaSingle",
+            "attrs": {"layout": "center"},
+            "content": [
+                {
+                    "type": "media",
+                    "attrs": {
+                        "id": "keep-uuid",
+                        "type": "file",
+                        "collection": "",
+                        "alt": "keep.png",
+                    },
+                }
+            ],
+        }
+        drop = {
+            "type": "mediaSingle",
+            "attrs": {"layout": "center"},
+            "content": [
+                {
+                    "type": "media",
+                    "attrs": {
+                        "id": "drop-uuid",
+                        "type": "file",
+                        "collection": "",
+                        "alt": "orphan.png",
+                    },
+                }
+            ],
+        }
+        issues_mixin.jira.get.return_value = {
+            "fields": {
+                "description": {
+                    "version": 1,
+                    "type": "doc",
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [{"type": "text", "text": "Body"}],
+                        },
+                        keep,
+                        drop,
+                    ],
+                }
+            }
+        }
+
+        result = issues_mixin.remove_description_media(
+            "TEST-123", filename="orphan.png"
+        )
+
+        assert result["success"] is True
+        assert result["removed_count"] == 1
+        payload = issues_mixin._put_api3.call_args.args[1]
+        content = payload["fields"]["description"]["content"]
+        assert [n["type"] for n in content] == ["paragraph", "mediaSingle"]
+        assert content[1]["content"][0]["attrs"]["alt"] == "keep.png"
+
+    def test_remove_description_media_remove_all(self, issues_mixin: IssuesMixin):
+        issues_mixin.jira.get.return_value = {
+            "fields": {
+                "description": {
+                    "version": 1,
+                    "type": "doc",
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [{"type": "text", "text": "Body"}],
+                        },
+                        {
+                            "type": "mediaSingle",
+                            "attrs": {"layout": "center"},
+                            "content": [
+                                {
+                                    "type": "media",
+                                    "attrs": {
+                                        "id": "a",
+                                        "type": "file",
+                                        "collection": "",
+                                        "alt": "a.png",
+                                    },
+                                }
+                            ],
+                        },
+                        {
+                            "type": "mediaSingle",
+                            "attrs": {"layout": "center"},
+                            "content": [
+                                {
+                                    "type": "media",
+                                    "attrs": {
+                                        "id": "b",
+                                        "type": "file",
+                                        "collection": "",
+                                        "alt": "b.png",
+                                    },
+                                }
+                            ],
+                        },
+                    ],
+                }
+            }
+        }
+
+        result = issues_mixin.remove_description_media("TEST-123", remove_all=True)
+
+        assert result["success"] is True
+        assert result["removed_count"] == 2
+        payload = issues_mixin._put_api3.call_args.args[1]
+        content = payload["fields"]["description"]["content"]
+        assert [n["type"] for n in content] == ["paragraph"]
+
+    def test_remove_description_media_requires_cloud(self, issues_mixin: IssuesMixin):
+        issues_mixin.config.url = "https://jira.example.com"
+        result = issues_mixin.remove_description_media(
+            "TEST-123", filename="x.png"
         )
         assert result["success"] is False
         assert "Cloud" in result["error"]

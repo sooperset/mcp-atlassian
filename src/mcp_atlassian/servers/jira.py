@@ -286,7 +286,7 @@ def _merge_named_create_fields(
 # Parameter names of JiraFetcher.update_issue, which receives the update
 # fields as **kwargs; a field with one of these names cannot be passed on.
 _RESERVED_ISSUE_UPDATE_KEYS = frozenset(
-    {"self", "issue_key", "fields", "return_fields"}
+    {"self", "issue_key", "fields", "return_fields", "replace_description_media"}
 )
 
 
@@ -1982,6 +1982,80 @@ async def embed_attachment(
 
 
 @jira_mcp.tool(
+    tags={"jira", "write", "cloud_only", "toolset:jira_attachments"},
+    annotations={"title": "Remove Description Media", "destructiveHint": True},
+)
+@check_write_access
+async def remove_description_media(
+    ctx: Context,
+    issue_key: Annotated[
+        str,
+        Field(
+            description="Jira issue key whose description media should be removed",
+            pattern=ISSUE_KEY_PATTERN,
+        ),
+    ],
+    filename: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) Remove top-level description media whose alt equals "
+                "this filename (case-sensitive)."
+            ),
+            default=None,
+        ),
+    ] = None,
+    media_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) Remove top-level description media whose Media "
+                "Services UUID equals this value."
+            ),
+            default=None,
+        ),
+    ] = None,
+    remove_all: Annotated[
+        bool,
+        Field(
+            description=(
+                "When true, remove every top-level description media node. "
+                "Dropping media may cause Jira to delete the underlying "
+                "attachment files."
+            ),
+            default=False,
+        ),
+    ] = False,
+) -> str:
+    """Remove media nodes from a Jira Cloud issue description.
+
+    Use this for orphan cleanup when ``replace_same_filename`` on
+    ``jira_embed_attachment`` cannot clear a different filename. Provide
+    ``filename``, ``media_id``, and/or ``remove_all``. Removing nodes may
+    cause Jira to delete orphaned attachment files.
+
+    Args:
+        ctx: The FastMCP context.
+        issue_key: Issue to update.
+        filename: Optional media alt / filename to match.
+        media_id: Optional Media Services UUID to match.
+        remove_all: Drop every description media node when true.
+
+    Returns:
+        JSON describing how many media nodes were removed.
+    """
+    jira = await get_jira_fetcher(ctx)
+    result = await run_fetcher_call(
+        jira.remove_description_media,
+        issue_key,
+        filename=filename,
+        media_id=media_id,
+        remove_all=remove_all,
+    )
+    return json.dumps(result, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
     tags={"jira", "read", "toolset:jira_agile"},
     annotations={"title": "Get Agile Boards", "readOnlyHint": True},
 )
@@ -2575,6 +2649,8 @@ async def update_issue(
                 + "use '{expand:Title}...{expand}' for a collapsible section "
                 "and '{status:color=green|title=Done}' for an inline status "
                 "lozenge. "
+                "Markdown image syntax (![…](…)) does not create Cloud inline "
+                "media; use jira_embed_attachment after the text update. "
                 "On Jira Cloud only, for 'parent', provide an issue key or "
                 '{"key": "PROJ-123"} to set the parent, or null to clear it. '
                 "On Server/DC, clear an Epic Link by updating its custom field "
@@ -2636,6 +2712,21 @@ async def update_issue(
             default=None,
         ),
     ] = None,
+    replace_description_media: Annotated[
+        bool,
+        Field(
+            description=(
+                "(Optional, Jira Cloud) When true, a Markdown description update "
+                "replaces the description document wholesale and does not "
+                "re-append existing inline media. Default false keeps prior "
+                "description media (Markdown cannot represent media nodes). "
+                "Dropping media nodes may cause Jira to delete the underlying "
+                "attachment files. Prefer jira_remove_description_media for "
+                "surgical orphan cleanup."
+            ),
+            default=False,
+        ),
+    ] = False,
     transition: Annotated[
         str | None,
         Field(
@@ -2717,6 +2808,8 @@ async def update_issue(
         attachments: Optional JSON array string or comma-separated list of file paths.
         attachments_base64: Optional JSON array string of {'filename',
             'content_base64'} objects uploaded without server filesystem access.
+        replace_description_media: When true on Cloud, skip re-appending
+            existing description media after a Markdown description rewrite.
         transition: Optional transition name or ID.
         comment: Optional issue comment, in the markup format the parameter schema states.
         comment_visibility: Optional JSON string restricting comment visibility.
@@ -2804,6 +2897,7 @@ async def update_issue(
                 jira.update_issue,
                 issue_key=issue_key,
                 return_fields=return_fields_list,
+                replace_description_media=replace_description_media,
                 **all_updates,
             )
             if any(

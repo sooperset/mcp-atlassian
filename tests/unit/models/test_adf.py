@@ -20,6 +20,7 @@ from src.mcp_atlassian.models.jira.adf import (
     insert_media_into_adf,
     markdown_to_adf,
     merge_adf_with_preserved_media,
+    remove_media_from_adf,
 )
 
 
@@ -1311,6 +1312,60 @@ class TestAdfMediaEmbedHelpers:
         media_nodes = [n for n in updated["content"] if n["type"] == "mediaSingle"]
         assert len(media_nodes) == 1
         assert media_nodes[0]["content"][0]["attrs"]["id"] == "new-uuid"
+
+    def test_remove_media_by_filename(self):
+        keep = build_media_single_node("keep-uuid", alt="keep.png")
+        drop = build_media_single_node("drop-uuid", alt="orphan.png")
+        doc = {
+            "version": 1,
+            "type": "doc",
+            "content": [
+                {"type": "paragraph", "content": [{"type": "text", "text": "Body"}]},
+                keep,
+                drop,
+            ],
+        }
+        updated, removed = remove_media_from_adf(doc, filename="orphan.png")
+        assert removed == 1
+        assert [n["type"] for n in updated["content"]] == ["paragraph", "mediaSingle"]
+        assert updated["content"][1]["content"][0]["attrs"]["id"] == "keep-uuid"
+
+    def test_remove_media_by_media_id(self):
+        keep = build_media_single_node("keep-uuid", alt="a.png")
+        drop = build_media_single_node("drop-uuid", alt="b.png")
+        doc = {
+            "version": 1,
+            "type": "doc",
+            "content": [keep, drop],
+        }
+        updated, removed = remove_media_from_adf(doc, media_id="drop-uuid")
+        assert removed == 1
+        assert len(updated["content"]) == 1
+        assert updated["content"][0]["content"][0]["attrs"]["id"] == "keep-uuid"
+
+    def test_remove_media_all(self):
+        doc = {
+            "version": 1,
+            "type": "doc",
+            "content": [
+                {"type": "paragraph", "content": [{"type": "text", "text": "Body"}]},
+                build_media_single_node("a", alt="a.png"),
+                build_media_single_node("b", alt="b.png"),
+            ],
+        }
+        updated, removed = remove_media_from_adf(doc, remove_all=True)
+        assert removed == 2
+        assert [n["type"] for n in updated["content"]] == ["paragraph"]
+
+    def test_remove_media_noop_without_criteria(self):
+        doc = {
+            "version": 1,
+            "type": "doc",
+            "content": [build_media_single_node("a", alt="a.png")],
+        }
+        updated, removed = remove_media_from_adf(doc)
+        assert removed == 0
+        assert len(updated["content"]) == 1
 
 
 class TestMarkdownToAdfPanels:

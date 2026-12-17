@@ -67,4 +67,29 @@ Embed an attachment into a Jira Cloud issue description as ADF media.
 | `replace_same_filename` | `boolean` | No | When true, remove existing description media nodes whose alt matches the embedded filename before inserting. |
 | `layout` | `string` | No | mediaSingle layout: center, align-start, align-end, wrap-left, wrap-right, wide, or full-width. Default center. |
 
+<Tip>
+Markdown `![…](…)` does **not** create Cloud inline media. After a text update, call this tool to place images. Use `replace_same_filename` when swapping an image that keeps the same filename. Verify the write via `fields.description` ADF (`media.attrs.id` is the Media Services UUID). `renderedFields` HTML `/attachment/content/{numericId}` URLs can lag or map differently and are not proof the ADF write failed.
+</Tip>
+
+---
+
+### Remove Description Media
+
+Remove media nodes from a Jira Cloud issue description.
+
+<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `issue_key` | `string` | Yes | Jira issue key whose description media should be removed |
+| `filename` | `string` | No | (Optional) Remove top-level description media whose alt equals this filename (case-sensitive). |
+| `media_id` | `string` | No | (Optional) Remove top-level description media whose Media Services UUID equals this value. |
+| `remove_all` | `boolean` | No | When true, remove every top-level description media node. Dropping media may cause Jira to delete the underlying attachment files. |
+
+<Tip>
+Use this for orphan cleanup when `replace_same_filename` cannot clear a **different** filename. For a full Markdown rewrite that should drop all prior description media, set `replace_description_media=true` on `jira_update_issue` instead. Dropping media nodes may cause Jira to delete the underlying attachment files.
+</Tip>
+
 ---

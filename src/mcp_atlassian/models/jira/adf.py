@@ -931,6 +931,85 @@ def _media_node_alt(node: dict[str, Any]) -> str | None:
     return None
 
 
+def _media_node_id(node: dict[str, Any]) -> str | None:
+    """Return the ``id`` of the first nested ``media`` node, if any."""
+    if node.get("type") == "media":
+        attrs = node.get("attrs")
+        if isinstance(attrs, dict):
+            media_id = attrs.get("id")
+            return media_id if isinstance(media_id, str) else None
+    content = node.get("content")
+    if isinstance(content, list):
+        for child in content:
+            if isinstance(child, dict):
+                media_id = _media_node_id(child)
+                if media_id is not None:
+                    return media_id
+    return None
+
+
+def remove_media_from_adf(
+    adf_document: dict[str, Any] | None,
+    *,
+    filename: str | None = None,
+    media_id: str | None = None,
+    remove_all: bool = False,
+) -> tuple[dict[str, Any], int]:
+    """Remove top-level media-bearing nodes from a description ADF document.
+
+    Matching rules:
+
+    - ``remove_all``: drop every top-level node that contains media.
+    - Otherwise match when ``media.attrs.alt`` equals ``filename``
+      (case-sensitive) and/or ``media.attrs.id`` equals ``media_id``.
+      A node matches if any provided criterion matches.
+
+    Returns:
+        A ``(updated_document, removed_count)`` tuple. An empty or missing
+        document becomes a minimal ``doc``.
+    """
+    if isinstance(adf_document, dict):
+        doc = copy.deepcopy(adf_document)
+    else:
+        doc = {"version": 1, "type": "doc", "content": []}
+
+    if doc.get("type") != "doc":
+        doc = {"version": 1, "type": "doc", "content": [doc]}
+
+    content = doc.get("content")
+    if not isinstance(content, list):
+        content = []
+        doc["content"] = content
+
+    if not remove_all and not filename and not media_id:
+        return doc, 0
+
+    kept: list[Any] = []
+    removed = 0
+    for node in content:
+        if not isinstance(node, dict) or not _adf_node_contains_media(node):
+            kept.append(node)
+            continue
+
+        if remove_all:
+            removed += 1
+            continue
+
+        matches = False
+        if filename is not None and _media_node_alt(node) == filename:
+            matches = True
+        if media_id is not None and _media_node_id(node) == media_id:
+            matches = True
+
+        if matches:
+            removed += 1
+        else:
+            kept.append(node)
+
+    doc["content"] = kept
+    return doc, removed
+
+
 def insert_media_into_adf(
     adf_document: dict[str, Any] | None,
     media_node: dict[str, Any],

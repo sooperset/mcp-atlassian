@@ -167,6 +167,8 @@ JIRA_SCOPE_POLICY = ScopePolicy(
             "media_id",
             "after_heading",
             "replace_same_filename",
+            "replace_description_media",
+            "remove_all",
             "layout",
             "transition",
             "comment",

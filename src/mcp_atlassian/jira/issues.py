@@ -15,6 +15,7 @@ from ..models.jira.adf import (
     build_media_single_node,
     insert_media_into_adf,
     merge_adf_with_preserved_media,
+    remove_media_from_adf,
 )
 from ..models.jira.common import JiraChangelog
 from ..models.jira.issue import restrict_changelogs
@@ -183,6 +184,79 @@ class IssuesMixin(
         except (HTTPError, OSError, TypeError, ValueError) as exc:
             logger.error(
                 "Failed to embed attachment in description for %s: %s",
+                issue_key,
+                exc,
+            )
+            return {"success": False, "error": str(exc)}
+
+    def remove_description_media(
+        self,
+        issue_key: str,
+        *,
+        filename: str | None = None,
+        media_id: str | None = None,
+        remove_all: bool = False,
+    ) -> dict[str, Any]:
+        """Remove media nodes from a Cloud issue description ADF document.
+
+        Surgical cleanup without rewriting description text. Match by
+        ``filename`` (``media.attrs.alt``, case-sensitive), ``media_id``
+        (``media.attrs.id``), or drop every description media node with
+        ``remove_all``. Dropping media nodes can cause Jira to delete the
+        underlying attachment files.
+        """
+        if not issue_key:
+            return {"success": False, "error": "No issue key provided"}
+        if not self.config.is_cloud:
+            return {
+                "success": False,
+                "error": (
+                    "Removing description media requires Jira Cloud ADF media nodes."
+                ),
+            }
+        if not remove_all and not filename and not media_id:
+            return {
+                "success": False,
+                "error": ("Provide filename, media_id, or set remove_all=true."),
+            }
+
+        try:
+            issue_data = self.jira.get(
+                f"rest/api/3/issue/{path_segment(issue_key)}",
+                params={"fields": "description", "updateHistory": "false"},
+            )
+            if not isinstance(issue_data, dict):
+                return {
+                    "success": False,
+                    "error": f"Unexpected issue payload for {issue_key}",
+                }
+            fields = issue_data.get("fields")
+            current_description = (
+                fields.get("description") if isinstance(fields, dict) else None
+            )
+
+            updated_description, removed_count = remove_media_from_adf(
+                current_description if isinstance(current_description, dict) else None,
+                filename=filename,
+                media_id=media_id,
+                remove_all=remove_all,
+            )
+            if removed_count:
+                self._put_api3(
+                    f"issue/{path_segment(issue_key)}",
+                    {"fields": {"description": updated_description}},
+                )
+            return {
+                "success": True,
+                "issue_key": issue_key,
+                "removed_count": removed_count,
+                "filename": filename,
+                "media_id": media_id,
+                "remove_all": remove_all,
+            }
+        except (HTTPError, OSError, TypeError, ValueError) as exc:
+            logger.error(
+                "Failed to remove description media for %s: %s",
                 issue_key,
                 exc,
             )
@@ -1399,6 +1473,9 @@ class IssuesMixin(
                 - assignee: New assignee for the issue
                 - parent: Parent issue key (str or {"key": "..."} dict)
                 - epicKey/epic_link/epicLink: Epic link alias
+                - replace_description_media: When True on Cloud Markdown
+                  description updates, skip re-appending existing media
+                  nodes (full description document replace). Default False.
                 Pass None to clear a field (e.g., priority=None).
 
         Returns:
@@ -1417,17 +1494,24 @@ class IssuesMixin(
             attachments_result = None
             preserve_description_media = False
 
+            # Resolve epic link aliases before processing kwargs
+            kwargs_mutable = dict(kwargs)
+            replace_description_media = bool(
+                kwargs_mutable.pop("replace_description_media", False)
+            )
+
             # Convert description from Markdown to Jira format if present
             if "description" in update_fields and isinstance(
                 update_fields["description"], str
             ):
-                preserve_description_media = bool(update_fields["description"].strip())
+                preserve_description_media = (
+                    bool(update_fields["description"].strip())
+                    and not replace_description_media
+                )
                 update_fields["description"] = self._markdown_to_jira(
                     update_fields["description"]
                 )
 
-            # Resolve epic link aliases before processing kwargs
-            kwargs_mutable = dict(kwargs)
             self._prepare_epic_link_fields(update_fields, kwargs_mutable)
 
             # Jira Server/Data Center rejects the Cloud parent-clearing
@@ -1497,8 +1581,10 @@ class IssuesMixin(
                         )
                 elif key == "description":
                     # Handle description with markdown conversion
-                    preserve_description_media = isinstance(value, str) and bool(
-                        value.strip()
+                    preserve_description_media = (
+                        isinstance(value, str)
+                        and bool(value.strip())
+                        and not replace_description_media
                     )
                     update_fields["description"] = self._markdown_to_jira(value)
                 else:

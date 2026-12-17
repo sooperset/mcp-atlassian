@@ -93,6 +93,7 @@ CATEGORY_TOOLS: dict[str, list[str]] = {
         "jira_get_issue_images",
         "jira_get_attachment_reference",
         "jira_embed_attachment",
+        "jira_remove_description_media",
     ],
     "jira-service-desk": [
         "jira_get_service_desk_for_project",
