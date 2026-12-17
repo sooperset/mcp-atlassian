@@ -91,6 +91,9 @@ CATEGORY_TOOLS: dict[str, list[str]] = {
     "jira-attachments": [
         "jira_download_attachments",
         "jira_get_issue_images",
+        "jira_get_attachment_reference",
+        "jira_embed_attachment",
+        "jira_remove_description_media",
     ],
     "jira-service-desk": [
         "jira_get_service_desk_for_project",
@@ -184,7 +187,10 @@ CATEGORY_META: dict[str, dict[str, str]] = {
     },
     "jira-attachments": {
         "title": "Jira Attachments",
-        "description": "Download attachments and render issue images",
+        "description": (
+            "Download attachments, resolve Media Services UUIDs, and embed "
+            "files in Cloud issue descriptions"
+        ),
     },
     "jira-service-desk": {
         "title": "Jira Service Desk",

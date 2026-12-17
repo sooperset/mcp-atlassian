@@ -151,6 +151,7 @@ JIRA_SCOPE_POLICY = ScopePolicy(
             "epic_summary_children",
             "max_epic_children",
             "use_display_names",
+            "description_format",
             "issue_type",
             "summary",
             "assignee",
@@ -161,6 +162,15 @@ JIRA_SCOPE_POLICY = ScopePolicy(
             "attachments",
             "attachments_base64",
             "decode_text",
+            # Attachment embeds: issue_key is checked; these are payload /
+            # placement options or opaque media identifiers.
+            "attachment_id",
+            "media_id",
+            "after_heading",
+            "replace_same_filename",
+            "replace_description_media",
+            "remove_all",
+            "layout",
             "transition",
             "comment",
             "comment_visibility",

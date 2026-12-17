@@ -684,6 +684,139 @@ async def test_get_issue(jira_client, mock_jira_fetcher):
 
 
 @pytest.mark.anyio
+async def test_get_issue_description_format_adf(jira_client, mock_jira_fetcher):
+    """description_format=adf returns the preserved Cloud ADF document."""
+    adf = {
+        "type": "doc",
+        "version": 1,
+        "content": [
+            {
+                "type": "paragraph",
+                "content": [{"type": "text", "text": "Exact ADF"}],
+            }
+        ],
+    }
+    mock_jira_fetcher.config.is_cloud = True
+
+    def mock_get_issue_adf(**kwargs):
+        mock_issue = MagicMock()
+        mock_issue.description_adf = adf
+        mock_issue.to_simplified_dict.return_value = {
+            "key": kwargs["issue_key"],
+            "summary": "Test Issue Summary",
+            "description": "Exact ADF",
+        }
+        return mock_issue
+
+    mock_jira_fetcher.get_issue.side_effect = mock_get_issue_adf
+
+    response = await jira_client.call_tool(
+        "jira_get_issue",
+        {
+            "issue_key": "TEST-123",
+            "fields": "summary,description",
+            "description_format": "adf",
+        },
+    )
+    content = json.loads(response.content[0].text)
+    assert content["description"] == adf
+    mock_jira_fetcher.get_issue_description_adf.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_get_issue_description_format_adf_falls_back_to_api_v3(
+    jira_client, mock_jira_fetcher
+):
+    """When API v2 left description_adf empty, fetch native ADF via API v3."""
+    adf = {
+        "type": "doc",
+        "version": 1,
+        "content": [
+            {
+                "type": "paragraph",
+                "content": [{"type": "text", "text": "From v3"}],
+            }
+        ],
+    }
+    mock_jira_fetcher.config.is_cloud = True
+    mock_issue = MagicMock()
+    mock_issue.description_adf = None
+    mock_issue.to_simplified_dict.return_value = {
+        "key": "TEST-123",
+        "summary": "Test Issue Summary",
+        "description": "From v3",
+    }
+    mock_jira_fetcher.get_issue.return_value = mock_issue
+    mock_jira_fetcher.get_issue.side_effect = None
+    mock_jira_fetcher.get_issue_description_adf.return_value = adf
+
+    response = await jira_client.call_tool(
+        "jira_get_issue",
+        {
+            "issue_key": "TEST-123",
+            "fields": "summary,description",
+            "description_format": "adf",
+        },
+    )
+    content = json.loads(response.content[0].text)
+    assert content["description"] == adf
+    mock_jira_fetcher.get_issue_description_adf.assert_called_once_with("TEST-123")
+
+
+@pytest.mark.anyio
+async def test_get_issue_description_format_adf_rejects_server(
+    jira_client, mock_jira_fetcher
+):
+    """description_format=adf is Cloud-only."""
+    mock_jira_fetcher.config.is_cloud = False
+    mock_issue = MagicMock()
+    mock_issue.description_adf = None
+    mock_issue.to_simplified_dict.return_value = {
+        "key": "TEST-123",
+        "description": "wiki text",
+    }
+    mock_jira_fetcher.get_issue.return_value = mock_issue
+    mock_jira_fetcher.get_issue.side_effect = None
+
+    with pytest.raises(ToolError, match="only supported on Jira Cloud"):
+        await jira_client.call_tool(
+            "jira_get_issue",
+            {
+                "issue_key": "TEST-123",
+                "description_format": "adf",
+            },
+        )
+
+
+@pytest.mark.anyio
+async def test_update_issue_forwards_adf_description_object(
+    jira_client, mock_jira_fetcher
+):
+    """ADF description objects in fields JSON reach the fetcher unconverted."""
+    adf = {
+        "type": "doc",
+        "version": 1,
+        "content": [
+            {
+                "type": "paragraph",
+                "content": [{"type": "text", "text": "Exact ADF"}],
+            }
+        ],
+    }
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {
+            "issue_key": "TEST-123",
+            "fields": json.dumps({"description": adf}),
+        },
+    )
+    content = json.loads(response.content[0].text)
+    assert content["message"] == "Issue updated successfully"
+    call_kwargs = mock_jira_fetcher.update_issue.call_args[1]
+    assert call_kwargs["description"] == adf
+
+
+@pytest.mark.anyio
 async def test_transition_issue_with_update_data(jira_client, mock_jira_fetcher):
     """Test transition update data is parsed and forwarded to JiraFetcher."""
     mock_jira_fetcher.get_available_transitions.return_value = [

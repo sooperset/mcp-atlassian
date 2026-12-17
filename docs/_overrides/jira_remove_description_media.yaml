@@ -1,0 +1,6 @@
+tips: >-
+  Use this for orphan cleanup when `replace_same_filename` cannot clear a
+  **different** filename. For a full Markdown rewrite that should drop all
+  prior description media, set `replace_description_media=true` on
+  `jira_update_issue` instead. Dropping media nodes may cause Jira to delete
+  the underlying attachment files.

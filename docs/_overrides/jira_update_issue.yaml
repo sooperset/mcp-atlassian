@@ -6,3 +6,5 @@ tips: |
   `fields` is optional when you only need to transition, comment, or log work. If `transition` and `comment` are both provided, the issue is transitioned first and the comment is added separately afterward. Use `comment_visibility` to restrict the comment's visibility.
 
   Use `additional_fields` as a JSON string for any field not covered by explicit parameters. On Jira Cloud only, pass `{"parent": null}` to clear an issue's parent. Jira Server/DC rejects that parent update format; clear an Epic Link there by updating its custom field directly, for example `{"customfield_10014": null}` using the field ID returned by `jira_search_fields`.
+
+  On Jira Cloud, Markdown description updates keep existing inline media by default (Markdown cannot represent media nodes). Set `replace_description_media=true` for a wholesale description replace. Markdown `![…](…)` does not create inline media — use `jira_embed_attachment` after the text update, and `jira_remove_description_media` for orphan cleanup. Prefer `**Background**` over `**_Background_**` for section labels unless italic was intentional.

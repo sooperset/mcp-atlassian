@@ -868,6 +868,206 @@ def merge_adf_with_preserved_media(
     return merged
 
 
+def build_media_single_node(
+    media_id: str,
+    *,
+    alt: str | None = None,
+    layout: str = "center",
+    width: int | None = None,
+    height: int | None = None,
+) -> dict[str, Any]:
+    """Build a ``mediaSingle`` ADF block for a Jira Cloud attachment.
+
+    The ``media`` node's ``id`` must be the Media Services UUID (not the
+    numeric Jira attachment id). ``collection`` is empty for issue attachments.
+    """
+    media_attrs: dict[str, Any] = {
+        "id": media_id,
+        "type": "file",
+        "collection": "",
+    }
+    if alt:
+        media_attrs["alt"] = alt
+    if width is not None:
+        media_attrs["width"] = width
+    if height is not None:
+        media_attrs["height"] = height
+
+    return {
+        "type": "mediaSingle",
+        "attrs": {"layout": layout},
+        "content": [{"type": "media", "attrs": media_attrs}],
+    }
+
+
+def _adf_node_plain_text(node: dict[str, Any]) -> str:
+    """Concatenate text leaves under an ADF node."""
+    pieces: list[str] = []
+    text = node.get("text")
+    if isinstance(text, str):
+        pieces.append(text)
+    content = node.get("content")
+    if isinstance(content, list):
+        for child in content:
+            if isinstance(child, dict):
+                pieces.append(_adf_node_plain_text(child))
+    return "".join(pieces)
+
+
+def _media_node_alt(node: dict[str, Any]) -> str | None:
+    """Return the ``alt`` of the first nested ``media`` node, if any."""
+    if node.get("type") == "media":
+        attrs = node.get("attrs")
+        if isinstance(attrs, dict):
+            alt = attrs.get("alt")
+            return alt if isinstance(alt, str) else None
+    content = node.get("content")
+    if isinstance(content, list):
+        for child in content:
+            if isinstance(child, dict):
+                alt = _media_node_alt(child)
+                if alt is not None:
+                    return alt
+    return None
+
+
+def _media_node_id(node: dict[str, Any]) -> str | None:
+    """Return the ``id`` of the first nested ``media`` node, if any."""
+    if node.get("type") == "media":
+        attrs = node.get("attrs")
+        if isinstance(attrs, dict):
+            media_id = attrs.get("id")
+            return media_id if isinstance(media_id, str) else None
+    content = node.get("content")
+    if isinstance(content, list):
+        for child in content:
+            if isinstance(child, dict):
+                media_id = _media_node_id(child)
+                if media_id is not None:
+                    return media_id
+    return None
+
+
+def remove_media_from_adf(
+    adf_document: dict[str, Any] | None,
+    *,
+    filename: str | None = None,
+    media_id: str | None = None,
+    remove_all: bool = False,
+) -> tuple[dict[str, Any], int]:
+    """Remove top-level media-bearing nodes from a description ADF document.
+
+    Matching rules:
+
+    - ``remove_all``: drop every top-level node that contains media.
+    - Otherwise match when ``media.attrs.alt`` equals ``filename``
+      (case-sensitive) and/or ``media.attrs.id`` equals ``media_id``.
+      A node matches if any provided criterion matches.
+
+    Returns:
+        A ``(updated_document, removed_count)`` tuple. An empty or missing
+        document becomes a minimal ``doc``.
+    """
+    if isinstance(adf_document, dict):
+        doc = copy.deepcopy(adf_document)
+    else:
+        doc = {"version": 1, "type": "doc", "content": []}
+
+    if doc.get("type") != "doc":
+        doc = {"version": 1, "type": "doc", "content": [doc]}
+
+    content = doc.get("content")
+    if not isinstance(content, list):
+        content = []
+        doc["content"] = content
+
+    if not remove_all and not filename and not media_id:
+        return doc, 0
+
+    kept: list[Any] = []
+    removed = 0
+    for node in content:
+        if not isinstance(node, dict) or not _adf_node_contains_media(node):
+            kept.append(node)
+            continue
+
+        if remove_all:
+            removed += 1
+            continue
+
+        matches = False
+        if filename is not None and _media_node_alt(node) == filename:
+            matches = True
+        if media_id is not None and _media_node_id(node) == media_id:
+            matches = True
+
+        if matches:
+            removed += 1
+        else:
+            kept.append(node)
+
+    doc["content"] = kept
+    return doc, removed
+
+
+def insert_media_into_adf(
+    adf_document: dict[str, Any] | None,
+    media_node: dict[str, Any],
+    *,
+    after_heading: str | None = None,
+    replace_filename: str | None = None,
+) -> dict[str, Any]:
+    """Insert a media block into a description ADF document.
+
+    Placement rules (in order):
+
+    1. If ``replace_filename`` is set, remove top-level media-bearing nodes
+       whose nested ``media.attrs.alt`` matches that filename (case-sensitive).
+    2. If ``after_heading`` is set, insert immediately after the first top-level
+       heading whose plain text matches case-insensitively; if no heading
+       matches, append at the end.
+    3. Otherwise append at the end.
+
+    An empty or missing document becomes a minimal ``doc``.
+    """
+    if isinstance(adf_document, dict):
+        doc = copy.deepcopy(adf_document)
+    else:
+        doc = {"version": 1, "type": "doc", "content": []}
+
+    if doc.get("type") != "doc":
+        doc = {"version": 1, "type": "doc", "content": [doc]}
+
+    content = doc.get("content")
+    if not isinstance(content, list):
+        content = []
+        doc["content"] = content
+
+    if replace_filename:
+        content[:] = [
+            node
+            for node in content
+            if not (
+                isinstance(node, dict)
+                and _adf_node_contains_media(node)
+                and _media_node_alt(node) == replace_filename
+            )
+        ]
+
+    insert_at = len(content)
+    if after_heading:
+        needle = after_heading.strip().casefold()
+        for index, node in enumerate(content):
+            if not isinstance(node, dict) or node.get("type") != "heading":
+                continue
+            if _adf_node_plain_text(node).strip().casefold() == needle:
+                insert_at = index + 1
+                break
+
+    content.insert(insert_at, copy.deepcopy(media_node))
+    return doc
+
+
 def adf_to_text(adf_content: dict | list | str | None) -> str | None:
     """
     Convert Atlassian Document Format (ADF) content to plain text.

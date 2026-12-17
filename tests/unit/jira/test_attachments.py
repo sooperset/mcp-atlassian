@@ -11,7 +11,11 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from mcp_atlassian.jira import JiraFetcher
-from mcp_atlassian.jira.attachments import AttachmentsMixin, _attachment_id
+from mcp_atlassian.jira.attachments import (
+    AttachmentsMixin,
+    _attachment_id,
+    media_id_from_location,
+)
 from mcp_atlassian.utils.media import AttachmentTooLargeError
 from mcp_atlassian.utils.urls import make_ssrf_redirect_hook
 
@@ -2558,3 +2562,94 @@ class TestThroughTheSessionRedirectHook:
         assert all(
             h["Authorization"].startswith("Basic ") for h in adapter.sent_headers
         )
+
+
+@pytest.mark.parametrize(
+    ("location", "expected"),
+    [
+        (
+            "https://api.media.atlassian.com/file/6df94659-caa7-4561-bbe3-6384ec534bba/binary",
+            "6df94659-caa7-4561-bbe3-6384ec534bba",
+        ),
+        ("https://example.com/not-media", None),
+        (None, None),
+        ("", None),
+    ],
+)
+def test_media_id_from_location(location, expected):
+    assert media_id_from_location(location) == expected
+
+
+class TestResolveAttachmentMediaId:
+    """Cloud Media Services UUID resolution from content redirects."""
+
+    @pytest.fixture
+    def attachments_mixin(self, jira_fetcher: JiraFetcher) -> AttachmentsMixin:
+        mixin = jira_fetcher
+        mixin.jira = MagicMock()
+        mixin.jira._session = MagicMock()
+        mixin.jira.url = "https://example.atlassian.net"
+        mixin.config.url = "https://example.atlassian.net"
+        return mixin
+
+    def test_resolve_attachment_media_id_from_redirect(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        # resource_url returns a relative path; resolve joins the client base.
+        attachments_mixin.jira.resource_url.return_value = (
+            "rest/api/3/attachment/content/508500"
+        )
+        response = MagicMock()
+        response.status_code = 303
+        response.headers = {
+            "Location": (
+                "https://api.media.atlassian.com/file/"
+                "6df94659-caa7-4561-bbe3-6384ec534bba/binary?token=x"
+            )
+        }
+        attachments_mixin.jira._session.get.return_value = response
+
+        media_id = attachments_mixin.resolve_attachment_media_id("508500")
+
+        assert media_id == "6df94659-caa7-4561-bbe3-6384ec534bba"
+        response.close.assert_called_once()
+        called_url = attachments_mixin.jira._session.get.call_args.args[0]
+        assert called_url == (
+            "https://example.atlassian.net/rest/api/3/attachment/content/508500"
+        )
+        call_kwargs = attachments_mixin.jira._session.get.call_args.kwargs
+        assert call_kwargs["allow_redirects"] is False
+
+    def test_resolve_attachment_media_id_server_dc_skipped(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        attachments_mixin.config.url = "https://jira.example.com"
+        assert attachments_mixin.resolve_attachment_media_id("508500") is None
+        attachments_mixin.jira._session.get.assert_not_called()
+
+    def test_get_attachment_reference_includes_media_id(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        attachments_mixin.jira.resource_url.side_effect = (
+            lambda path, api_version="2": (
+                f"https://example.atlassian.net/rest/api/{api_version}/{path}"
+            )
+        )
+        attachments_mixin.jira.get.return_value = {
+            "id": "508500",
+            "filename": "screen.png",
+            "mimeType": "image/png",
+            "size": 12,
+            "content": "https://example.atlassian.net/rest/api/3/attachment/content/508500",
+        }
+        with patch.object(
+            attachments_mixin,
+            "resolve_attachment_media_id",
+            return_value="6df94659-caa7-4561-bbe3-6384ec534bba",
+        ):
+            result = attachments_mixin.get_attachment_reference("508500")
+
+        assert result["success"] is True
+        assert result["attachment_id"] == "508500"
+        assert result["filename"] == "screen.png"
+        assert result["media_id"] == "6df94659-caa7-4561-bbe3-6384ec534bba"

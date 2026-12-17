@@ -11,7 +11,12 @@ from requests.exceptions import HTTPError
 
 from ..exceptions import MCPAtlassianAuthenticationError, ScopeViolationError
 from ..models.jira import JiraIssue
-from ..models.jira.adf import merge_adf_with_preserved_media
+from ..models.jira.adf import (
+    build_media_single_node,
+    insert_media_into_adf,
+    merge_adf_with_preserved_media,
+    remove_media_from_adf,
+)
 from ..models.jira.common import JiraChangelog
 from ..models.jira.issue import restrict_changelogs
 from ..utils import parse_date
@@ -48,6 +53,61 @@ class IssuesMixin(
 ):
     """Mixin for Jira issue operations."""
 
+    def get_issue_description_adf(self, issue_key: str) -> dict[str, Any] | None:
+        """Fetch a Cloud issue description as a native ADF document.
+
+        ``get_issue`` uses the atlassian client's default REST API v2 path,
+        which returns ``description`` as a rendered/wiki string. Native ADF
+        round-trips need REST API v3 so ``fields.description`` is the document
+        object (``{"type": "doc", "version": 1, "content": [...]}``).
+
+        Args:
+            issue_key: Jira issue key (e.g. ``PROJ-123``).
+
+        Returns:
+            The ADF document, or ``None`` when the description is empty /
+            missing / not an ADF object.
+
+        Raises:
+            ValueError: If the client is not configured for Jira Cloud.
+            MCPAtlassianAuthenticationError: On 401/403 from the Jira API.
+            HTTPError: On other HTTP failures from the Jira API.
+        """
+        if not self.config.is_cloud:
+            raise ValueError(
+                "Native ADF description reads require Jira Cloud (REST API v3)."
+            )
+
+        try:
+            issue_data = self.jira.get(
+                f"rest/api/3/issue/{path_segment(issue_key)}",
+                params={"fields": "description", "updateHistory": "false"},
+            )
+        except HTTPError as http_err:
+            if http_err.response is not None and http_err.response.status_code in [
+                401,
+                403,
+            ]:
+                error_msg = (
+                    f"Authentication failed for Jira API ({http_err.response.status_code}). "
+                    "Token may be expired or invalid. Please verify credentials."
+                )
+                logger.error(error_msg)
+                raise MCPAtlassianAuthenticationError(error_msg) from http_err
+            raise
+
+        if not isinstance(issue_data, dict):
+            return None
+        issue_fields = issue_data.get("fields")
+        if not isinstance(issue_fields, dict):
+            return None
+        current_description = issue_fields.get("description")
+        if isinstance(current_description, dict) and current_description.get(
+            "type"
+        ) == "doc":
+            return current_description
+        return None
+
     def _preserve_cloud_description_media(
         self,
         issue_key: str,
@@ -55,18 +115,7 @@ class IssuesMixin(
     ) -> dict[str, Any]:
         """Preserve existing Cloud description media during Markdown rewrites."""
         try:
-            issue_data = self.jira.get(
-                f"rest/api/3/issue/{path_segment(issue_key)}",
-                params={"fields": "description", "updateHistory": "false"},
-            )
-            if not isinstance(issue_data, dict):
-                return description_adf
-
-            issue_fields = issue_data.get("fields")
-            if not isinstance(issue_fields, dict):
-                return description_adf
-
-            current_description = issue_fields.get("description")
+            current_description = self.get_issue_description_adf(issue_key)
             if not isinstance(current_description, dict):
                 return description_adf
 
@@ -74,13 +123,194 @@ class IssuesMixin(
                 target_adf=description_adf,
                 source_adf=current_description,
             )
-        except (HTTPError, OSError, TypeError, ValueError) as exc:
+        except (
+            HTTPError,
+            MCPAtlassianAuthenticationError,
+            OSError,
+            TypeError,
+            ValueError,
+        ) as exc:
             logger.warning(
                 "Failed to preserve existing Jira media nodes for %s: %s",
                 issue_key,
                 exc,
             )
             return description_adf
+
+    def embed_attachment_in_description(
+        self,
+        issue_key: str,
+        *,
+        attachment_id: str | None = None,
+        media_id: str | None = None,
+        filename: str | None = None,
+        after_heading: str | None = None,
+        replace_same_filename: bool = False,
+        layout: str = "center",
+    ) -> dict[str, Any]:
+        """Embed a Cloud attachment into an issue description as ADF media.
+
+        Resolves a Media Services UUID when only ``attachment_id`` is given,
+        loads the current description ADF, inserts a ``mediaSingle`` node, and
+        PUTs the full document. Placement: after a matching heading when
+        ``after_heading`` is set, otherwise at the end. When
+        ``replace_same_filename`` is true, existing media nodes whose ``alt``
+        matches ``filename`` are removed first.
+        """
+        if not issue_key:
+            return {"success": False, "error": "No issue key provided"}
+        if not self.config.is_cloud:
+            return {
+                "success": False,
+                "error": (
+                    "Embedding attachments into the description requires "
+                    "Jira Cloud ADF media nodes."
+                ),
+            }
+
+        resolved_media_id = media_id
+        resolved_filename = filename
+        if not resolved_media_id:
+            if not attachment_id:
+                return {
+                    "success": False,
+                    "error": "Provide attachment_id or media_id",
+                }
+            reference = self.get_attachment_reference(attachment_id)
+            if not reference.get("success"):
+                return reference
+            resolved_media_id = reference.get("media_id")
+            if not resolved_filename:
+                resolved_filename = reference.get("filename")
+            if not resolved_media_id:
+                return {
+                    "success": False,
+                    "error": (
+                        f"Could not resolve Media Services UUID for "
+                        f"attachment {attachment_id}"
+                    ),
+                    "attachment_id": attachment_id,
+                }
+
+        try:
+            issue_data = self.jira.get(
+                f"rest/api/3/issue/{path_segment(issue_key)}",
+                params={"fields": "description", "updateHistory": "false"},
+            )
+            if not isinstance(issue_data, dict):
+                return {
+                    "success": False,
+                    "error": f"Unexpected issue payload for {issue_key}",
+                }
+            fields = issue_data.get("fields")
+            current_description = (
+                fields.get("description") if isinstance(fields, dict) else None
+            )
+
+            media_node = build_media_single_node(
+                resolved_media_id,
+                alt=resolved_filename,
+                layout=layout,
+            )
+            updated_description = insert_media_into_adf(
+                current_description if isinstance(current_description, dict) else None,
+                media_node,
+                after_heading=after_heading,
+                replace_filename=resolved_filename if replace_same_filename else None,
+            )
+            self._put_api3(
+                f"issue/{path_segment(issue_key)}",
+                {"fields": {"description": updated_description}},
+            )
+            return {
+                "success": True,
+                "issue_key": issue_key,
+                "attachment_id": attachment_id,
+                "media_id": resolved_media_id,
+                "filename": resolved_filename,
+                "after_heading": after_heading,
+                "replace_same_filename": replace_same_filename,
+            }
+        except (HTTPError, OSError, TypeError, ValueError) as exc:
+            logger.error(
+                "Failed to embed attachment in description for %s: %s",
+                issue_key,
+                exc,
+            )
+            return {"success": False, "error": str(exc)}
+
+    def remove_description_media(
+        self,
+        issue_key: str,
+        *,
+        filename: str | None = None,
+        media_id: str | None = None,
+        remove_all: bool = False,
+    ) -> dict[str, Any]:
+        """Remove media nodes from a Cloud issue description ADF document.
+
+        Surgical cleanup without rewriting description text. Match by
+        ``filename`` (``media.attrs.alt``, case-sensitive), ``media_id``
+        (``media.attrs.id``), or drop every description media node with
+        ``remove_all``. Dropping media nodes can cause Jira to delete the
+        underlying attachment files.
+        """
+        if not issue_key:
+            return {"success": False, "error": "No issue key provided"}
+        if not self.config.is_cloud:
+            return {
+                "success": False,
+                "error": (
+                    "Removing description media requires Jira Cloud ADF media nodes."
+                ),
+            }
+        if not remove_all and not filename and not media_id:
+            return {
+                "success": False,
+                "error": ("Provide filename, media_id, or set remove_all=true."),
+            }
+
+        try:
+            issue_data = self.jira.get(
+                f"rest/api/3/issue/{path_segment(issue_key)}",
+                params={"fields": "description", "updateHistory": "false"},
+            )
+            if not isinstance(issue_data, dict):
+                return {
+                    "success": False,
+                    "error": f"Unexpected issue payload for {issue_key}",
+                }
+            fields = issue_data.get("fields")
+            current_description = (
+                fields.get("description") if isinstance(fields, dict) else None
+            )
+
+            updated_description, removed_count = remove_media_from_adf(
+                current_description if isinstance(current_description, dict) else None,
+                filename=filename,
+                media_id=media_id,
+                remove_all=remove_all,
+            )
+            if removed_count:
+                self._put_api3(
+                    f"issue/{path_segment(issue_key)}",
+                    {"fields": {"description": updated_description}},
+                )
+            return {
+                "success": True,
+                "issue_key": issue_key,
+                "removed_count": removed_count,
+                "filename": filename,
+                "media_id": media_id,
+                "remove_all": remove_all,
+            }
+        except (HTTPError, OSError, TypeError, ValueError) as exc:
+            logger.error(
+                "Failed to remove description media for %s: %s",
+                issue_key,
+                exc,
+            )
+            return {"success": False, "error": str(exc)}
 
     def get_issue(
         self,
@@ -697,9 +927,12 @@ class IssuesMixin(
                 else {"id": actual_issue_id, "name": issue_type},
             }
 
-            # Add description if provided (convert from Markdown to Jira format)
+            # Add description if provided (Markdown string → Jira format).
+            # ADF documents belong in additional_fields / kwargs instead.
             if description:
-                fields["description"] = self._markdown_to_jira(description)
+                fields["description"], _ = self._coerce_description_for_write(
+                    description
+                )
 
             # Resolve and set assignee in the create fields, and also store
             # the identifier for a post-creation assign_issue() call.
@@ -756,10 +989,20 @@ class IssuesMixin(
             # Process **kwargs using the dynamic field map
             self._process_additional_fields(fields, kwargs_copy)
 
+            # Named Markdown description runs first; an ADF document in kwargs
+            # (additional_fields) wins so create can round-trip Cloud ADF.
+            if "description" in kwargs_copy and not isinstance(
+                kwargs_copy["description"], str
+            ):
+                fields["description"], _ = self._coerce_description_for_write(
+                    kwargs_copy["description"]
+                )
+
             # The parent and epic link must not point outside the allowlist.
             self.ensure_issue_relations_allowed(fields)
 
             # Create the issue (use v3 API on Cloud for any ADF field)
+            self._ensure_cloud_for_adf(fields)
             has_adf = self._contains_adf_document(fields)
             if has_adf and self.config.is_cloud:
                 response = self._post_api3("issue", {"fields": fields})
@@ -1199,7 +1442,23 @@ class IssuesMixin(
             logger.error(f"Error creating {issue_type}: {error_msg}")
 
     @staticmethod
-    def _contains_adf_document(fields: dict[str, Any]) -> bool:
+    def _is_adf_document(value: Any) -> bool:
+        """Return True when ``value`` is an Atlassian Document Format document.
+
+        Args:
+            value: Candidate field value.
+
+        Returns:
+            True when the value is a ``type=doc``, ``version=1`` ADF object.
+        """
+        return (
+            isinstance(value, dict)
+            and value.get("version") == 1
+            and value.get("type") == "doc"
+        )
+
+    @classmethod
+    def _contains_adf_document(cls, fields: dict[str, Any]) -> bool:
         """Check whether issue fields contain an Atlassian Document Format value.
 
         Args:
@@ -1208,12 +1467,57 @@ class IssuesMixin(
         Returns:
             True when a top-level field is an ADF document.
         """
-        return any(
-            isinstance(value, dict)
-            and value.get("version") == 1
-            and value.get("type") == "doc"
-            for value in fields.values()
+        return any(cls._is_adf_document(value) for value in fields.values())
+
+    def _ensure_cloud_for_adf(self, fields: dict[str, Any]) -> None:
+        """Reject ADF field values on Server/Data Center.
+
+        Args:
+            fields: Issue fields prepared for a create or update request.
+
+        Raises:
+            ValueError: When fields include ADF and the site is not Cloud.
+        """
+        if self._contains_adf_document(fields) and not self.config.is_cloud:
+            msg = (
+                "ADF documents are only supported on Jira Cloud. "
+                "Use Markdown (or wiki markup when translation is disabled) "
+                "for Server/Data Center descriptions."
+            )
+            raise ValueError(msg)
+
+    def _coerce_description_for_write(
+        self, value: Any
+    ) -> tuple[str | dict[str, Any], bool]:
+        """Normalize a description value for create/update writes.
+
+        Args:
+            value: Markdown string or Cloud ADF document object.
+
+        Returns:
+            Tuple of (API-ready description, whether Cloud media should be
+            preserved after a Markdown rewrite).
+
+        Raises:
+            ValueError: When ``value`` is neither a string nor a valid ADF
+                document, or when ADF is used on Server/Data Center.
+        """
+        if isinstance(value, str):
+            return self._markdown_to_jira(value), bool(value.strip())
+        if self._is_adf_document(value):
+            if not self.config.is_cloud:
+                msg = (
+                    "ADF documents are only supported on Jira Cloud. "
+                    "Use Markdown (or wiki markup when translation is disabled) "
+                    "for Server/Data Center descriptions."
+                )
+                raise ValueError(msg)
+            return value, False
+        msg = (
+            "description must be a Markdown string or an ADF document "
+            'object ({"type": "doc", "version": 1, "content": [...]}).'
         )
+        raise ValueError(msg)
 
     @staticmethod
     def _normalize_return_fields(
@@ -1293,6 +1597,9 @@ class IssuesMixin(
                 - assignee: New assignee for the issue
                 - parent: Parent issue key (str or {"key": "..."} dict)
                 - epicKey/epic_link/epicLink: Epic link alias
+                - replace_description_media: When True on Cloud Markdown
+                  description updates, skip re-appending existing media
+                  nodes (full description document replace). Default False.
                 Pass None to clear a field (e.g., priority=None).
 
         Returns:
@@ -1311,17 +1618,22 @@ class IssuesMixin(
             attachments_result = None
             preserve_description_media = False
 
-            # Convert description from Markdown to Jira format if present
-            if "description" in update_fields and isinstance(
-                update_fields["description"], str
-            ):
-                preserve_description_media = bool(update_fields["description"].strip())
-                update_fields["description"] = self._markdown_to_jira(
-                    update_fields["description"]
-                )
-
             # Resolve epic link aliases before processing kwargs
             kwargs_mutable = dict(kwargs)
+            replace_description_media = bool(
+                kwargs_mutable.pop("replace_description_media", False)
+            )
+
+            # Convert Markdown descriptions; pass ADF documents through as-is.
+            if "description" in update_fields:
+                coerced, preserve_media = self._coerce_description_for_write(
+                    update_fields["description"]
+                )
+                update_fields["description"] = coerced
+                preserve_description_media = (
+                    preserve_media and not replace_description_media
+                )
+
             self._prepare_epic_link_fields(update_fields, kwargs_mutable)
 
             # Jira Server/Data Center rejects the Cloud parent-clearing
@@ -1390,11 +1702,12 @@ class IssuesMixin(
                             f"Invalid parent value for issue {issue_key}: {value}"
                         )
                 elif key == "description":
-                    # Handle description with markdown conversion
-                    preserve_description_media = isinstance(value, str) and bool(
-                        value.strip()
+                    # Markdown → convert; ADF document → pass through as-is.
+                    coerced, preserve_media = self._coerce_description_for_write(value)
+                    update_fields["description"] = coerced
+                    preserve_description_media = (
+                        preserve_media and not replace_description_media
                     )
-                    update_fields["description"] = self._markdown_to_jira(value)
                 else:
                     # Process regular fields using _process_additional_fields
                     # Create a temporary dict with just this field
@@ -1404,6 +1717,7 @@ class IssuesMixin(
             # Update the issue fields (use v3 API on Cloud for any ADF field)
             if update_fields:
                 self.ensure_issue_relations_allowed(update_fields)
+                self._ensure_cloud_for_adf(update_fields)
                 has_adf = self._contains_adf_document(update_fields)
                 if has_adf and self.config.is_cloud:
                     if preserve_description_media:
@@ -2086,9 +2400,11 @@ class IssuesMixin(
                     "issuetype": {"name": issue_type},
                 }
 
-                # Add optional fields
+                # Add optional fields (Markdown or ADF via remaining issue_data)
                 if description:
-                    fields["description"] = self._markdown_to_jira(description)
+                    fields["description"], _ = self._coerce_description_for_write(
+                        description
+                    )
 
                 # Add assignee if provided
                 if assignee:
@@ -2114,7 +2430,14 @@ class IssuesMixin(
 
                 # Add any remaining custom fields
                 self._process_additional_fields(fields, issue_data)
+                if "description" in issue_data and not isinstance(
+                    issue_data["description"], str
+                ):
+                    fields["description"], _ = self._coerce_description_for_write(
+                        issue_data["description"]
+                    )
                 self.ensure_issue_relations_allowed(fields)
+                self._ensure_cloud_for_adf(fields)
 
                 if validate_only:
                     # For validation, just log the issue that would be created
@@ -2138,6 +2461,8 @@ class IssuesMixin(
 
         try:
             # Call Jira's bulk create endpoint, using v3 when any field is ADF.
+            for issue_update in issue_updates:
+                self._ensure_cloud_for_adf(issue_update["fields"])
             has_adf = any(
                 self._contains_adf_document(issue_update["fields"])
                 for issue_update in issue_updates

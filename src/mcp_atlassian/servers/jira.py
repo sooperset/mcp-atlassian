@@ -4,7 +4,7 @@ import base64
 import binascii
 import json
 import logging
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastmcp import Context
 from mcp.types import BlobResourceContents, EmbeddedResource, ImageContent, TextContent
@@ -107,13 +107,20 @@ _MARKDOWN_FIELDS_EXAMPLE = (
     '\'{"assignee": "user@example.com", "summary": "New Summary", '
     '"description": "## Updated\\nMarkdown text"}\''
 )
+_ADF_FIELDS_EXAMPLE = (
+    'Cloud ADF example: \'{"description": {"type": "doc", "version": 1, '
+    '"content": [{"type": "paragraph", "content": '
+    '[{"type": "text", "text": "Exact ADF"}]}]}}\''
+)
 _UPDATE_FIELDS_EXAMPLE = (
-    "Example (Server/DC): "
-    '\'{"assignee": "user@example.com", "summary": "New Summary", '
-    '"description": "h2. Updated\\nWiki text"}\'. '
-    "Example (Cloud): " + _MARKDOWN_FIELDS_EXAMPLE
+    (
+        "Example (Server/DC): "
+        '\'{"assignee": "user@example.com", "summary": "New Summary", '
+        '"description": "h2. Updated\\nWiki text"}\'. '
+        "Example (Cloud): " + _MARKDOWN_FIELDS_EXAMPLE + ". " + _ADF_FIELDS_EXAMPLE
+    )
     if _MARKUP_TRANSLATION_DISABLED
-    else "Example: " + _MARKDOWN_FIELDS_EXAMPLE
+    else "Example: " + _MARKDOWN_FIELDS_EXAMPLE + ". " + _ADF_FIELDS_EXAMPLE
 )
 
 jira_mcp = ErrorPreservingFastMCP(
@@ -286,7 +293,7 @@ def _merge_named_create_fields(
 # Parameter names of JiraFetcher.update_issue, which receives the update
 # fields as **kwargs; a field with one of these names cannot be passed on.
 _RESERVED_ISSUE_UPDATE_KEYS = frozenset(
-    {"self", "issue_key", "fields", "return_fields"}
+    {"self", "issue_key", "fields", "return_fields", "replace_description_media"}
 )
 
 
@@ -926,6 +933,19 @@ async def get_issue(
             default=False,
         ),
     ] = False,
+    description_format: Annotated[
+        Literal["text", "adf"],
+        Field(
+            description=(
+                "(Optional, Jira Cloud) How to return the issue description. "
+                "'text' (default) is the usual plain/Markdown-ish text. "
+                "'adf' returns the native Atlassian Document Format object "
+                "for exact round-trips with jira_update_issue. "
+                "ADF is Cloud-only; Server/Data Center must use 'text'."
+            ),
+            default="text",
+        ),
+    ] = "text",
 ) -> str:
     """Get details of a specific Jira issue.
 
@@ -951,12 +971,15 @@ async def get_issue(
             ``epic_summary`` (aggregate-only by default).
         max_epic_children: Cap on children aggregated for ``epic_summary``.
         use_display_names: Opt into human-readable custom field keys.
+        description_format: ``text`` (default) or Cloud ``adf`` for
+            native document round-trips.
 
     Returns:
         JSON string representing the Jira issue object.
 
     Raises:
-        ValueError: If the Jira client is not configured.
+        ValueError: If the Jira client is not configured, or if
+            ``description_format='adf'`` is used on Server/Data Center.
     """
     jira = await get_jira_fetcher(ctx)
     fields_list: str | list[str] | None = fields
@@ -996,6 +1019,28 @@ async def get_issue(
         result = issue.to_display_name_dict(extra_reserved_keys=include_output_keys)
     else:
         result = issue.to_simplified_dict()
+
+    if description_format == "adf":
+        if not getattr(jira.config, "is_cloud", False):
+            msg = (
+                "description_format='adf' is only supported on Jira Cloud. "
+                "Use the default 'text' format on Server/Data Center."
+            )
+            raise ValueError(msg)
+        # Prefer ADF captured from the primary get_issue payload (API v3).
+        # The atlassian client defaults to API v2, which returns description as
+        # a string — then description_adf is None even when a document exists.
+        # Fall back to an explicit REST API v3 read in that case.
+        description_adf = issue.description_adf
+        if description_adf is None:
+            description_adf = await run_fetcher_call(
+                jira.get_issue_description_adf, issue_key
+            )
+        if description_adf is not None:
+            result["description"] = description_adf
+        else:
+            # Empty / missing description: match text mode (omit the key).
+            result.pop("description", None)
 
     if "comments" in include_sections:
         result.setdefault("comments", [])
@@ -1796,6 +1841,266 @@ async def get_issue_images(
 
 
 @jira_mcp.tool(
+    tags={"jira", "read", "cloud_only", "toolset:jira_attachments"},
+    annotations={"title": "Get Attachment Reference", "readOnlyHint": True},
+)
+async def get_attachment_reference(
+    ctx: Context,
+    attachment_id: Annotated[
+        str,
+        Field(
+            description=(
+                "Jira attachment id (numeric string from the issue's attachment "
+                "metadata). Returns filename, mime type, and the Media Services "
+                "UUID (media_id) needed for ADF media embeds on Jira Cloud."
+            ),
+        ),
+    ],
+) -> str:
+    """Resolve an existing attachment to its Media Services UUID.
+
+    ADF ``media`` / ``mediaSingle`` nodes identify files by Media Services
+    UUID, not by the numeric attachment id. This tool reads the content
+    redirect ``Location`` header without downloading the file.
+
+    Args:
+        ctx: The FastMCP context.
+        attachment_id: Numeric Jira attachment id.
+
+    Returns:
+        JSON with attachment metadata and ``media_id`` (may be null if
+        resolution failed).
+    """
+    jira = await get_jira_fetcher(ctx)
+    result = await run_fetcher_call(jira.get_attachment_reference, attachment_id)
+    return json.dumps(result, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
+    tags={"jira", "write", "cloud_only", "toolset:jira_attachments"},
+    annotations={"title": "Embed Attachment", "readOnlyHint": False},
+)
+async def embed_attachment(
+    ctx: Context,
+    issue_key: Annotated[
+        str,
+        Field(
+            description="Jira issue key whose description should embed the file",
+            pattern=ISSUE_KEY_PATTERN,
+        ),
+    ],
+    attachment_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) Existing attachment id. Ignored when "
+                "attachments_base64 uploads a new file. Prefer this or "
+                "media_id over Markdown image syntax."
+            ),
+            default=None,
+        ),
+    ] = None,
+    media_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) Media Services UUID from upload results or "
+                "jira_get_attachment_reference. Skips redirect lookup when set."
+            ),
+            default=None,
+        ),
+    ] = None,
+    attachments_base64: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) JSON array with one {'filename','content_base64'} "
+                "object to upload then embed. Prefer this in Docker/containers "
+                "instead of host file paths."
+            ),
+            default=None,
+        ),
+    ] = None,
+    after_heading: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) Insert the media block immediately after the first "
+                "description heading whose text matches this value "
+                "(case-insensitive). Appends at the end when no heading matches."
+            ),
+            default=None,
+        ),
+    ] = None,
+    replace_same_filename: Annotated[
+        bool,
+        Field(
+            description=(
+                "When true, remove existing description media nodes whose alt "
+                "matches the embedded filename before inserting."
+            ),
+            default=False,
+        ),
+    ] = False,
+    layout: Annotated[
+        str,
+        Field(
+            description=(
+                "mediaSingle layout: center, align-start, align-end, wrap-left, "
+                "wrap-right, wide, or full-width. Default center."
+            ),
+            default="center",
+        ),
+    ] = "center",
+) -> str:
+    """Embed an attachment into a Jira Cloud issue description as ADF media.
+
+    Markdown ``![…](…)`` does not create inline media on Cloud. Use this tool
+    after uploading (or pass ``attachments_base64`` to upload and embed in one
+    call). Placement: after ``after_heading`` when set, otherwise at the end.
+
+    Args:
+        ctx: The FastMCP context.
+        issue_key: Issue to update.
+        attachment_id: Existing attachment id.
+        media_id: Known Media Services UUID.
+        attachments_base64: Optional single-file upload payload.
+        after_heading: Optional heading text to insert after.
+        replace_same_filename: Replace prior embeds of the same filename.
+        layout: ADF mediaSingle layout.
+
+    Returns:
+        JSON describing the embed result.
+    """
+    jira = await get_jira_fetcher(ctx)
+
+    resolved_attachment_id = attachment_id
+    resolved_media_id = media_id
+    resolved_filename: str | None = None
+
+    inline_attachments = _parse_base64_attachments(attachments_base64)
+    if inline_attachments:
+        upload_result = await run_fetcher_call(
+            jira.upload_attachments_from_content,
+            issue_key,
+            inline_attachments,
+        )
+        if not upload_result.get("success") or not upload_result.get("uploaded"):
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": "Attachment upload failed",
+                    "upload": upload_result,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        first = upload_result["uploaded"][0]
+        resolved_attachment_id = first.get("id") or resolved_attachment_id
+        resolved_media_id = first.get("media_id") or resolved_media_id
+        resolved_filename = first.get("filename")
+
+    if not resolved_attachment_id and not resolved_media_id:
+        return json.dumps(
+            {
+                "success": False,
+                "error": (
+                    "Provide attachment_id, media_id, or attachments_base64 "
+                    "with one file to upload."
+                ),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    result = await run_fetcher_call(
+        jira.embed_attachment_in_description,
+        issue_key,
+        attachment_id=resolved_attachment_id,
+        media_id=resolved_media_id,
+        filename=resolved_filename,
+        after_heading=after_heading,
+        replace_same_filename=replace_same_filename,
+        layout=layout,
+    )
+    return json.dumps(result, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
+    tags={"jira", "write", "cloud_only", "toolset:jira_attachments"},
+    annotations={"title": "Remove Description Media", "destructiveHint": True},
+)
+@check_write_access
+async def remove_description_media(
+    ctx: Context,
+    issue_key: Annotated[
+        str,
+        Field(
+            description="Jira issue key whose description media should be removed",
+            pattern=ISSUE_KEY_PATTERN,
+        ),
+    ],
+    filename: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) Remove top-level description media whose alt equals "
+                "this filename (case-sensitive)."
+            ),
+            default=None,
+        ),
+    ] = None,
+    media_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) Remove top-level description media whose Media "
+                "Services UUID equals this value."
+            ),
+            default=None,
+        ),
+    ] = None,
+    remove_all: Annotated[
+        bool,
+        Field(
+            description=(
+                "When true, remove every top-level description media node. "
+                "Dropping media may cause Jira to delete the underlying "
+                "attachment files."
+            ),
+            default=False,
+        ),
+    ] = False,
+) -> str:
+    """Remove media nodes from a Jira Cloud issue description.
+
+    Use this for orphan cleanup when ``replace_same_filename`` on
+    ``jira_embed_attachment`` cannot clear a different filename. Provide
+    ``filename``, ``media_id``, and/or ``remove_all``. Removing nodes may
+    cause Jira to delete orphaned attachment files.
+
+    Args:
+        ctx: The FastMCP context.
+        issue_key: Issue to update.
+        filename: Optional media alt / filename to match.
+        media_id: Optional Media Services UUID to match.
+        remove_all: Drop every description media node when true.
+
+    Returns:
+        JSON describing how many media nodes were removed.
+    """
+    jira = await get_jira_fetcher(ctx)
+    result = await run_fetcher_call(
+        jira.remove_description_media,
+        issue_key,
+        filename=filename,
+        media_id=media_id,
+        remove_all=remove_all,
+    )
+    return json.dumps(result, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
     tags={"jira", "read", "toolset:jira_agile"},
     annotations={"title": "Get Agile Boards", "readOnlyHint": True},
 )
@@ -2136,7 +2441,10 @@ async def create_issue(
                 '- Link to parent (for any issue type): {"parent": "PROJ-123"}\n'
                 '- Link to epic: {"epicKey": "EPIC-123"} or {"epic_link": "EPIC-123"}\n'
                 '- Set Fix Version/s: {"fixVersions": [{"id": "10020"}]}\n'
-                '- Custom fields: {"customfield_10010": "value"}'
+                '- Custom fields: {"customfield_10010": "value"}\n'
+                "- Cloud ADF description (exact document; overrides the Markdown "
+                "'description' parameter): "
+                '{"description": {"type": "doc", "version": 1, "content": [...]}}'
             ),
             default=None,
         ),
@@ -2382,13 +2690,21 @@ async def update_issue(
             description=(
                 "JSON string of fields to update. For 'assignee', provide a string identifier (email, name, or accountId). "
                 + _body_format(
-                    "For 'description', provide text in Markdown format; on Jira Cloud, ",
-                    "For 'description': provide text",
+                    "For 'description', provide Markdown text (converted to ADF on "
+                    "Cloud) or, on Jira Cloud, an ADF document object "
+                    '({"type":"doc","version":1,"content":[...]}) for an exact '
+                    "replace with no Markdown conversion; on Jira Cloud, ",
+                    "For 'description': provide text, or on Jira Cloud an ADF "
+                    "document object for an exact replace; ",
                 )
                 + ("" if not _MARKUP_TRANSLATION_DISABLED else " On Jira Cloud, ")
                 + "use '{expand:Title}...{expand}' for a collapsible section "
                 "and '{status:color=green|title=Done}' for an inline status "
                 "lozenge. "
+                "Markdown image syntax (![…](…)) does not create Cloud inline "
+                "media; use jira_embed_attachment after a Markdown text update, "
+                "or edit media nodes in the ADF when writing ADF. "
+                "Fetch ADF with jira_get_issue description_format='adf'. "
                 "On Jira Cloud only, for 'parent', provide an issue key or "
                 '{"key": "PROJ-123"} to set the parent, or null to clear it. '
                 "On Server/DC, clear an Epic Link by updating its custom field "
@@ -2450,6 +2766,22 @@ async def update_issue(
             default=None,
         ),
     ] = None,
+    replace_description_media: Annotated[
+        bool,
+        Field(
+            description=(
+                "(Optional, Jira Cloud) When true, a Markdown description update "
+                "replaces the description document wholesale and does not "
+                "re-append existing inline media. Default false keeps prior "
+                "description media (Markdown cannot represent media nodes). "
+                "Ignored when 'description' is an ADF document object (exact "
+                "replace). Dropping media nodes may cause Jira to delete the "
+                "underlying attachment files. Prefer "
+                "jira_remove_description_media for surgical orphan cleanup."
+            ),
+            default=False,
+        ),
+    ] = False,
     transition: Annotated[
         str | None,
         Field(
@@ -2531,6 +2863,8 @@ async def update_issue(
         attachments: Optional JSON array string or comma-separated list of file paths.
         attachments_base64: Optional JSON array string of {'filename',
             'content_base64'} objects uploaded without server filesystem access.
+        replace_description_media: When true on Cloud, skip re-appending
+            existing description media after a Markdown description rewrite.
         transition: Optional transition name or ID.
         comment: Optional issue comment, in the markup format the parameter schema states.
         comment_visibility: Optional JSON string restricting comment visibility.
@@ -2618,6 +2952,7 @@ async def update_issue(
                 jira.update_issue,
                 issue_key=issue_key,
                 return_fields=return_fields_list,
+                replace_description_media=replace_description_media,
                 **all_updates,
             )
             if any(

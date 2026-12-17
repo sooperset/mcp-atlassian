@@ -1,0 +1,7 @@
+tips: >-
+  Markdown `![…](…)` does **not** create Cloud inline media. After a text
+  update, call this tool to place images. Use `replace_same_filename` when
+  swapping an image that keeps the same filename. Verify the write via
+  `fields.description` ADF (`media.attrs.id` is the Media Services UUID).
+  `renderedFields` HTML `/attachment/content/{numericId}` URLs can lag or map
+  differently and are not proof the ADF write failed.
