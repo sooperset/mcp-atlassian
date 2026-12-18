@@ -59,6 +59,7 @@ def mock_jira_fetcher():
         comment_limit=10,
         properties=None,
         update_history=True,
+        description_format=None,
     ):
         if not issue_key:
             raise ValueError("Issue key is required")
@@ -681,6 +682,56 @@ async def test_get_issue(jira_client, mock_jira_fetcher):
         properties=None,
         update_history=True,
     )
+
+
+@pytest.mark.anyio
+async def test_wiki_description_format_on_read_write_and_refetch(
+    jira_client: Client, mock_jira_fetcher: MagicMock
+) -> None:
+    """Use the same format for the initial read, update and response."""
+    args = {"issue_key": "TEST-123", "description_format": "wiki"}
+    await jira_client.call_tool("jira_get_issue", args)
+    assert mock_jira_fetcher.get_issue.call_args.kwargs["description_format"] == "wiki"
+    await jira_client.call_tool(
+        "jira_update_issue",
+        {
+            **args,
+            "additional_fields": json.dumps({"description": "*bold*"}),
+            "return_fields": "description",
+        },
+    )
+    mock_jira_fetcher.update_issue.assert_called_once_with(
+        issue_key="TEST-123",
+        description="*bold*",
+        description_format="wiki",
+        return_fields=["description"],
+    )
+    mock_jira_fetcher.get_issue.assert_called_with(
+        "TEST-123", fields=["description"], description_format="wiki"
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("description_format", ["wiki", "html"])
+async def test_invalid_description_format_prevents_all_writes(
+    jira_client: Client, mock_jira_fetcher: MagicMock, description_format: str
+) -> None:
+    """Reject unsupported formats before attempting even a separate comment."""
+    mock_jira_fetcher.config = JiraConfig(
+        url="https://test.atlassian.net", auth_type="basic"
+    )
+    with pytest.raises(ToolError, match="description_format"):
+        await jira_client.call_tool(
+            "jira_update_issue",
+            {
+                "issue_key": "TEST-123",
+                "fields": json.dumps({"description": "*bold*"}),
+                "description_format": description_format,
+                "comment": "Do not post",
+            },
+        )
+    mock_jira_fetcher.update_issue.assert_not_called()
+    mock_jira_fetcher.add_comment.assert_not_called()
 
 
 @pytest.mark.anyio
@@ -2786,7 +2837,8 @@ async def test_update_issue_additional_fields_non_dict_json(jira_client):
 
 
 @pytest.mark.parametrize(
-    "reserved_key", ["self", "fields", "return_fields", "issue_key"]
+    "reserved_key",
+    ["self", "fields", "return_fields", "issue_key", "description_format"],
 )
 @pytest.mark.anyio
 async def test_update_issue_additional_fields_rejects_reserved_keys(

@@ -21,6 +21,7 @@ Get details of a specific Jira issue.
 | `epic_summary_children` | `boolean` | No | When true and 'epic_summary' is included on an Epic, also inline a compact list of child issues (key, status, assignee) alongside the aggregates. Ignored unless 'epic_summary' is requested and the issue is an Epic. |
 | `max_epic_children` | `integer` | No | Maximum number of child issues to aggregate for 'epic_summary' (1-500). If the cap is reached the summary sets 'truncated': true. |
 | `use_display_names` | `boolean` | No | When true, custom field keys in the output use human-readable display names (e.g. 'Story Points') instead of opaque IDs (e.g. 'customfield_10243'). The 'names' expansion is added automatically. Standard fields are unaffected. |
+| `description_format` | `string` | No | Format of the issue description only. Omit to use the server default. On Server/DC, use 'wiki' on both get_issue and update_issue to preserve Jira wiki markup verbatim, including `*bold*` and `+underline+`. Use 'markdown' for conversion when enabled. Cloud supports only 'markdown'. |
 **Example:**
 
 ```json
@@ -85,7 +86,7 @@ Update an issue and optionally transition, comment, and log work.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123', 'ACV2-642') |
-| `fields` | `string` | No | JSON string of fields to update. For 'assignee', provide a string identifier (email, name, or accountId). For 'description', provide text in Markdown format; on Jira Cloud, use '`{expand:Title}`...`{expand}`' for a collapsible section and '`{status:color=green\|title=Done}`' for an inline status lozenge. On Jira Cloud only, for 'parent', provide an issue key or `{"key": "PROJ-123"}` to set the parent, or null to clear it. On Server/DC, clear an Epic Link by updating its custom field directly, such as `{"customfield_10014": null}`. Example: '`{"assignee": "user@example.com", "summary": "New Summary", "description": "## Updated\nMarkdown text"}`' |
+| `fields` | `string` | No | JSON string of fields to update. For 'assignee', provide a string identifier (email, name, or accountId). By default, provide 'description' in Markdown format. On Jira Cloud, use '`{expand:Title}`...`{expand}`' for a collapsible section and '`{status:color=green\|title=Done}`' for an inline status lozenge. On Jira Cloud only, for 'parent', provide an issue key or `{"key": "PROJ-123"}` to set the parent, or null to clear it. On Server/DC, clear an Epic Link by updating its custom field directly, such as `{"customfield_10014": null}`. Example: '`{"assignee": "user@example.com", "summary": "New Summary", "description": "## Updated\nMarkdown text"}`' |
 | `additional_fields` | `string` | No | (Optional) JSON string of additional fields to update. Use this for custom fields or more complex updates. Link to epic: `{"epicKey": "EPIC-123"}` or `{"epic_link": "EPIC-123"}`. On Jira Cloud, set a parent with `{"parent": "PROJ-123"}` and clear it with `{"parent": null}`. On Server/DC, clear an Epic Link by updating its custom field directly, such as `{"customfield_10014": null}`. |
 | `components` | `string` | No | (Optional) Comma-separated list of component names (e.g., 'Frontend,API') |
 | `attachments` | `string` | No | (Optional) JSON string array or comma-separated list of file paths to attach to the issue. Example: '/path/to/file1.txt,/path/to/file2.txt' or ['/path/to/file1.txt','/path/to/file2.txt']. Requires the server to be able to read the paths; for remote or containerized servers use 'attachments_base64' instead. |
@@ -96,6 +97,7 @@ Update an issue and optionally transition, comment, and log work.
 | `worklog` | `string` | No | (Optional) Time spent to log, such as '1h 30m'. |
 | `worklog_started` | `string` | No | (Optional) ISO datetime when the worklog started. |
 | `return_fields` | `string` | No | (Optional) Controls which fields of the updated issue are returned, to reduce response size and token usage. Defaults to '*all' (the complete issue, which can be very large). TOKEN-SAVING TIP: after an update you usually do NOT need the whole issue back. Pass a comma-separated list of just the field(s) you care about (e.g., 'summary,duedate'), or a single light field such as 'status' for a minimal confirmation - this can cut the response by thousands of tokens. The issue 'key' is always returned regardless. If you later need other fields, fetch them on demand with jira_get_issue (which also supports field filtering). Use '*all' only when you genuinely need the full updated issue. |
+| `description_format` | `string` | No | Format of the issue description only. Omit to use the server default. On Server/DC, use 'wiki' on both get_issue and update_issue to preserve Jira wiki markup verbatim, including `*bold*` and `+underline+`. Use 'markdown' for conversion when enabled. Cloud supports only 'markdown'. |
 **Example:**
 
 ```json
