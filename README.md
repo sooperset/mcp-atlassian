@@ -48,6 +48,7 @@ Add to your Claude Desktop, Cursor, or GitHub Copilot MCP configuration:
   }
 }
 ```
+> **Security note (team/production setups):** For reproducible and safer setups, consider pinning the server version (`uvx mcp-atlassian==0.24.10`) and keeping Jira/Confluence tokens out of plaintext `mcp.json` files (e.g. via your OS keychain or a secret manager).
 
 > **Server/Data Center users**: Use `JIRA_PERSONAL_TOKEN` instead of `JIRA_USERNAME` + `JIRA_API_TOKEN`. See [Authentication](https://mcp-atlassian.soomiles.com/docs/authentication) for details.
 
