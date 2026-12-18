@@ -12,6 +12,107 @@ from unittest.mock import Mock
 
 import pytest
 
+from mcp_atlassian.jira import JiraFetcher
+
+
+@pytest.mark.parametrize("append", [False, True])
+def test_wiki_description_round_trip(jira_fetcher: JiraFetcher, append: bool) -> None:
+    """Preserve existing markup and allow one edit without a Markdown rewrite."""
+    jira_fetcher.config.url = "https://jira.example.org"
+    paragraph = (
+        "Hello from MCP, with *bold text*, _italic text_ and +underlined text+ "
+        "and a [link to example web site|https://example.org/]."
+    )
+    original = (
+        "  h2. Notes\r\n# First\r\n## Second\r\n[~accountid:123]\r\n"
+        "{code}\r\nx * y\r\n{code}\r\n" + paragraph + "  \r\n"
+    )
+    jira_fetcher.jira.get_issue.return_value = {
+        "id": "12345",
+        "key": "TEST-123",
+        "fields": {"description": original},
+    }
+    issue = jira_fetcher.get_issue("TEST-123", description_format="wiki")
+    assert issue.description == original
+    text = issue.description + (paragraph if append else "")
+    if append:
+        jira_fetcher.update_issue(
+            "TEST-123", description=text, description_format="wiki"
+        )
+    else:
+        jira_fetcher.update_issue(
+            "TEST-123", fields={"description": text}, description_format="wiki"
+        )
+    jira_fetcher.jira.update_issue.assert_called_once_with(
+        issue_key="TEST-123", update={"fields": {"description": text}}
+    )
+
+
+def test_wiki_description_after_status(jira_fetcher: JiraFetcher) -> None:
+    """A status keyword before the description must not drop the wiki edit."""
+    jira_fetcher.config.url = "https://jira.example.org"
+    jira_fetcher.get_available_transitions = Mock(
+        return_value=[{"id": "21", "name": "Start", "to_status": "In Progress"}]
+    )
+    jira_fetcher.jira.get_issue.return_value = {
+        "id": "12345",
+        "key": "TEST-123",
+        "fields": {"description": "*bold*"},
+    }
+    jira_fetcher.update_issue(
+        "TEST-123",
+        status="In Progress",
+        description="*bold*",
+        description_format="wiki",
+    )
+    jira_fetcher.jira.update_issue.assert_called_once_with(
+        issue_key="TEST-123", update={"fields": {"description": "*bold*"}}
+    )
+
+
+def test_description_format_is_per_call(jira_fetcher: JiraFetcher) -> None:
+    """A wiki call must not turn off Markdown for other requests."""
+    jira_fetcher.config.url = "https://jira.example.org"
+    jira_fetcher.jira.get_issue.return_value = {
+        "id": "12345",
+        "key": "TEST-123",
+        "fields": {"description": "*bold*"},
+    }
+    assert (
+        jira_fetcher.get_issue("TEST-123", description_format="wiki").description
+        == "*bold*"
+    )
+    assert jira_fetcher.get_issue("TEST-123").description == "**bold**"
+    jira_fetcher.update_issue(
+        "TEST-123", description="**bold** and *italic*", description_format="markdown"
+    )
+    jira_fetcher.jira.update_issue.assert_called_once_with(
+        issue_key="TEST-123", update={"fields": {"description": "*bold* and _italic_"}}
+    )
+
+
+def test_wiki_description_rejected_on_cloud(jira_fetcher: JiraFetcher) -> None:
+    """Wiki text cannot be passed verbatim to a Cloud ADF field."""
+    with pytest.raises(ValueError, match="Server/DC"):
+        jira_fetcher.get_issue("TEST-123", description_format="wiki")
+    with pytest.raises(ValueError, match="Server/DC"):
+        jira_fetcher.update_issue(
+            "TEST-123", description="*bold*", description_format="wiki"
+        )
+    jira_fetcher.jira.get_issue.assert_not_called()
+    jira_fetcher.jira.update_issue.assert_not_called()
+
+
+def test_markdown_respects_disabled_translation(jira_fetcher: JiraFetcher) -> None:
+    """Do not silently store Markdown as wiki text when translation is disabled."""
+    jira_fetcher.config.url = "https://jira.example.org"
+    jira_fetcher.config.disable_jira_markup_translation = True
+    with pytest.raises(ValueError, match="DISABLE_JIRA_MARKUP_TRANSLATION"):
+        jira_fetcher.update_issue(
+            "TEST-123", description="**bold**", description_format="markdown"
+        )
+    jira_fetcher.jira.update_issue.assert_not_called()
+
 
 class TestFormatConversionIntegration:
     """Integration tests for format conversion in get_issue/create_issue flow."""

@@ -152,6 +152,9 @@ class SLAConfig:
         )
 
 
+DescriptionFormat = Literal["markdown", "wiki"]
+
+
 @dataclass
 class JiraConfig:
     """Jira API configuration.
@@ -226,6 +229,24 @@ class JiraConfig:
             "timeout": timeout,
             "sla_config": None,
         }
+
+    def validate_description_format(
+        self, description_format: DescriptionFormat
+    ) -> None:
+        """Reject formats incompatible with the site or its translation policy."""
+        if description_format not in ("markdown", "wiki"):
+            raise ValueError("description_format must be 'markdown' or 'wiki'")
+        if description_format == "wiki" and self.is_cloud:
+            raise ValueError("description_format='wiki' requires Jira Server/DC")
+        if (
+            description_format == "markdown"
+            and not self.is_cloud
+            and self.disable_jira_markup_translation
+        ):
+            raise ValueError(
+                "description_format='markdown' requires Jira markup translation. "
+                "Use 'wiki' when DISABLE_JIRA_MARKUP_TRANSLATION is enabled."
+            )
 
     @property
     def is_cloud(self) -> bool:
