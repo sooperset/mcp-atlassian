@@ -93,7 +93,8 @@ spec:
               name: {{ include "mcp-atlassian.fullname" . }}
               key: confluence-personal-token
         {{- end }}
-        {{- if .Values.confluence.sslVerify }}
+        {{- /* `if` alone would drop a YAML false or 0, leaving SSL verification on */}}
+        {{- if and (not (kindIs "invalid" .Values.confluence.sslVerify)) (ne (toString .Values.confluence.sslVerify) "") }}
         - name: CONFLUENCE_SSL_VERIFY
           value: {{ .Values.confluence.sslVerify | quote }}
         {{- end }}
@@ -145,7 +146,8 @@ spec:
               name: {{ include "mcp-atlassian.fullname" . }}
               key: jira-personal-token
         {{- end }}
-        {{- if .Values.jira.sslVerify }}
+        {{- /* `if` alone would drop a YAML false or 0, leaving SSL verification on */}}
+        {{- if and (not (kindIs "invalid" .Values.jira.sslVerify)) (ne (toString .Values.jira.sslVerify) "") }}
         - name: JIRA_SSL_VERIFY
           value: {{ .Values.jira.sslVerify | quote }}
         {{- end }}
