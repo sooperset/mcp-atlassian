@@ -630,3 +630,176 @@ async def test_update_issue_additional_fields_drop_project() -> None:
                 pass
     sent = _sent_update_fields(fetcher)
     assert sent == [{"summary": "t"}]
+
+
+@pytest.mark.anyio
+async def test_guard_allows_and_denies_with_personal_space_filters() -> None:
+    wildcard_fetcher = _confluence_fetcher()
+    wildcard_fetcher.config.spaces_filter = "ALLOWED,~*"
+
+    def wildcard_get(url: str, *args: Any, **kwargs: Any) -> Any:
+        if url == "https://example.atlassian.net/wiki/rest/api/space/~someone":
+            payload: dict[str, Any] = {"key": "~someone", "type": "personal"}
+        elif url == "https://example.atlassian.net/wiki/rest/api/content/10":
+            payload = {"space": {"key": "~someone", "type": "personal"}}
+        elif url == f"https://example.atlassian.net/wiki/rest/api/space/{FORBIDDEN}":
+            payload = {"key": FORBIDDEN, "type": "global"}
+        else:
+            raise AssertionError(f"unexpected URL {url}")
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: payload)
+
+    wildcard_fetcher.confluence._session.get.side_effect = wildcard_get
+    guard = ToolScopeGuard(
+        CONFLUENCE_SCOPE_POLICY, AsyncMock(return_value=wildcard_fetcher)
+    )
+    app_wildcard = MainAppContext(
+        full_confluence_config=ConfluenceConfig(
+            url="https://example.atlassian.net/wiki",
+            auth_type="basic",
+            username="u",
+            api_token="t",
+            spaces_filter="ALLOWED,~*",
+        )
+    )
+    await guard("get_page", {"ctx": _ctx(app_wildcard), "space_key": "~someone"})
+    await guard("get_page", {"ctx": _ctx(app_wildcard), "space_key": "ALLOWED"})
+    await guard(
+        "move_page",
+        {
+            "ctx": _ctx(app_wildcard),
+            "page_id": "10",
+            "target_space_key": "~someone",
+        },
+    )
+    await guard(
+        "copy_page",
+        {
+            "ctx": _ctx(app_wildcard),
+            "source_page_id": "10",
+            "destination_space_key": "~someone",
+        },
+    )
+    with pytest.raises(ScopeViolationError):
+        await guard("get_page", {"ctx": _ctx(app_wildcard), "space_key": FORBIDDEN})
+
+    current_user_fetcher = _confluence_fetcher()
+    current_user_fetcher.config.spaces_filter = "ALLOWED,~"
+
+    def current_user_get(url: str, *args: Any, **kwargs: Any) -> Any:
+        if url == "https://example.atlassian.net/wiki/rest/api/user/current":
+            payload: dict[str, Any] = {
+                "type": "known",
+                "personalSpace": {"key": "~me", "type": "personal"},
+            }
+        elif url == "https://example.atlassian.net/wiki/rest/api/content/123":
+            payload = {"space": {"key": "~other", "type": "personal"}}
+        else:
+            raise AssertionError(f"unexpected URL {url}")
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: payload)
+
+    current_user_fetcher.confluence._session.get.side_effect = current_user_get
+    guard_me = ToolScopeGuard(
+        CONFLUENCE_SCOPE_POLICY, AsyncMock(return_value=current_user_fetcher)
+    )
+    app_me = MainAppContext(
+        full_confluence_config=ConfluenceConfig(
+            url="https://example.atlassian.net/wiki",
+            auth_type="basic",
+            username="u",
+            api_token="t",
+            spaces_filter="ALLOWED,~",
+        )
+    )
+    await guard_me("get_page", {"ctx": _ctx(app_me), "space_key": "~me"})
+    with pytest.raises(ScopeViolationError):
+        await guard_me("get_page", {"ctx": _ctx(app_me), "space_key": "~other"})
+    with pytest.raises(ScopeViolationError):
+        await guard_me("get_page", {"ctx": _ctx(app_me), "page_id": "123"})
+
+
+@pytest.mark.anyio
+async def test_get_confluence_fetcher_isolates_personal_space_across_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two HTTP requests with different PATs get isolated personal-space caches."""
+    from mcp_atlassian.servers.dependencies import (
+        _validation_cache,
+        get_confluence_fetcher,
+    )
+
+    _validation_cache.clear()
+    monkeypatch.setenv("CONFLUENCE_URL", "https://confluence.internal")
+    monkeypatch.setenv("CONFLUENCE_SPACES_FILTER", "~")
+
+    shared_app = MainAppContext(
+        full_confluence_config=ConfluenceConfig(
+            url="https://confluence.internal",
+            auth_type="pat",
+            personal_token="operator-pat",
+            spaces_filter="~",
+        )
+    )
+
+    def make_ctx_and_request(token: str) -> tuple[Any, Any]:
+        ctx = _ctx(shared_app)
+        state = SimpleNamespace(
+            confluence_fetcher=None,
+            user_atlassian_auth_type="pat",
+            user_atlassian_token=token,
+            user_atlassian_email=None,
+            user_atlassian_cloud_id=None,
+            atlassian_service_headers={},
+        )
+        request = SimpleNamespace(url="https://mcp.local/mcp", state=state, headers={})
+        return ctx, request
+
+    def fake_confluence_ctor(
+        url: str, token: str | None = None, **kwargs: Any
+    ) -> MagicMock:
+        backend = MagicMock()
+        backend.url = url
+        backend._session = MagicMock()
+        user_key = "~alice" if token == "token-alice" else "~bob"
+        backend.get.return_value = {
+            "type": "known",
+            "email": f"{user_key[1:]}@example.com",
+            "displayName": user_key[1:].title(),
+        }
+
+        def session_get(req_url: str, params: Any = None) -> Any:
+            assert req_url == "https://confluence.internal/rest/api/user/current"
+            assert params == {"expand": "personalSpace"}
+            return SimpleNamespace(
+                raise_for_status=lambda: None,
+                json=lambda: {
+                    "type": "known",
+                    "personalSpace": {"key": user_key, "type": "personal"},
+                },
+            )
+
+        backend._session.get.side_effect = session_get
+        return backend
+
+    ctx_alice, req_alice = make_ctx_and_request("token-alice")
+    ctx_bob, req_bob = make_ctx_and_request("token-bob")
+
+    with (
+        patch(
+            "mcp_atlassian.confluence.client.Confluence",
+            side_effect=fake_confluence_ctor,
+        ),
+        patch(
+            "mcp_atlassian.servers.dependencies.get_http_request",
+            side_effect=[req_alice, req_bob],
+        ),
+    ):
+        fetcher_alice = await get_confluence_fetcher(ctx_alice)
+        fetcher_bob = await get_confluence_fetcher(ctx_bob)
+
+    assert fetcher_alice is not fetcher_bob
+    fetcher_alice.ensure_space_allowed("~alice")
+    fetcher_bob.ensure_space_allowed("~bob")
+    with pytest.raises(ScopeViolationError):
+        fetcher_alice.ensure_space_allowed("~bob")
+    with pytest.raises(ScopeViolationError):
+        fetcher_bob.ensure_space_allowed("~alice")

@@ -81,7 +81,14 @@ def quote_cql_identifier_if_needed(identifier: str) -> str:
     Returns:
         The identifier, correctly quoted and escaped if necessary,
         otherwise the original identifier.
+
+    Raises:
+        ValueError: If the identifier contains ASCII control characters.
     """
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in identifier):
+        msg = "CQL identifier contains unsupported control characters"
+        raise ValueError(msg)
+
     needs_quoting = False
     identifier_lower = identifier.lower()
 

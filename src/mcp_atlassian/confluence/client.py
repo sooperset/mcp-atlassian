@@ -251,6 +251,7 @@ class ConfluenceClient:
         from ..preprocessing.confluence import ConfluencePreprocessor
 
         self.preprocessor = ConfluencePreprocessor(base_url=self.config.url)
+        self._cached_personal_space_key: str | None = None
 
         # Test authentication during initialization (in debug mode only)
         if logger.isEnabledFor(logging.DEBUG) and self.config.auth_type != "external":

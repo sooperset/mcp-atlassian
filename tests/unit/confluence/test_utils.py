@@ -1,5 +1,7 @@
 """Tests for the Confluence utility functions."""
 
+import pytest
+
 from mcp_atlassian.confluence.constants import RESERVED_CQL_WORDS
 from mcp_atlassian.confluence.utils import quote_cql_identifier_if_needed
 
@@ -55,3 +57,11 @@ class TestCQLQuoting:
         assert quote_cql_identifier_if_needed("DEV") == "DEV"
         assert quote_cql_identifier_if_needed("MYSPACE") == "MYSPACE"
         assert quote_cql_identifier_if_needed("documentation") == "documentation"
+
+    def test_quote_personal_account_id_and_reject_control_chars(self) -> None:
+        """Personal space IDs quote cleanly and control characters are rejected."""
+        assert quote_cql_identifier_if_needed("~557058:abc-123") == '"~557058:abc-123"'
+        assert quote_cql_identifier_if_needed("~john.doe") == '"~john.doe"'
+        for bad in ("DEV\nOR space=X", "DEV\r", "DEV\x00"):
+            with pytest.raises(ValueError, match="control characters"):
+                quote_cql_identifier_if_needed(bad)
