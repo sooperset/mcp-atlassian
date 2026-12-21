@@ -14,6 +14,7 @@ from requests.exceptions import HTTPError
 from ..models.confluence import ConfluencePage
 from ..utils.decorators import handle_auth_errors
 from ..utils.pagination import clamp_limit
+from ..utils.urls import path_segment
 from .client import ConfluenceClient
 from .utils import emoji_to_hex_id, extract_emoji_from_property
 from .v2_adapter import ConfluenceV2Adapter
@@ -301,7 +302,7 @@ class PagesMixin(ConfluenceClient):
                     f" authentication to get page '{page_id}'"
                 )
                 page = self.confluence.get_page_by_id(
-                    page_id=page_id,
+                    page_id=path_segment(page_id),
                     expand="body.storage,version,space,children.attachment,history",
                 )
 
@@ -373,7 +374,7 @@ class PagesMixin(ConfluenceClient):
                 fails with the Confluence API (401/403)
         """
         try:
-            ancestors = self.confluence.get_page_ancestors(page_id)
+            ancestors = self.confluence.get_page_ancestors(path_segment(page_id))
 
             ancestor_models = []
             for ancestor in ancestors:
@@ -411,7 +412,7 @@ class PagesMixin(ConfluenceClient):
                 return v2_adapter.get_page_emoji(page_id)
 
             # For token/basic auth, use v1 API via atlassian library
-            properties = self.confluence.get_page_properties(page_id)
+            properties = self.confluence.get_page_properties(path_segment(page_id))
             if not properties:
                 return None
 
@@ -455,7 +456,9 @@ class PagesMixin(ConfluenceClient):
                 # anything else (denied, locked, throttled, transport failure) means
                 # the removal did not happen and must not be reported as done.
                 try:
-                    self.confluence.delete_page_property(page_id, property_key)
+                    self.confluence.delete_page_property(
+                        path_segment(page_id), property_key
+                    )
                 except (HTTPError, ApiError) as api_err:
                     http_err = (
                         api_err if isinstance(api_err, HTTPError) else api_err.reason
@@ -486,7 +489,9 @@ class PagesMixin(ConfluenceClient):
             # Check if the property already exists (need version for update)
             existing_version = None
             try:
-                existing = self.confluence.get_page_property(page_id, property_key)
+                existing = self.confluence.get_page_property(
+                    path_segment(page_id), property_key
+                )
                 if existing and isinstance(existing, dict):
                     existing_version = existing.get("version", {}).get("number")
             except Exception:  # noqa: S110
@@ -501,10 +506,12 @@ class PagesMixin(ConfluenceClient):
             if existing_version is not None:
                 # Property exists - use PUT (update) with incremented version
                 property_data["version"] = {"number": existing_version + 1}
-                self.confluence.update_page_property(page_id, property_data)
+                self.confluence.update_page_property(
+                    path_segment(page_id), property_data
+                )
             else:
                 # Property doesn't exist - use POST (create)
-                self.confluence.set_page_property(page_id, property_data)
+                self.confluence.set_page_property(path_segment(page_id), property_data)
 
             return True
 
@@ -573,7 +580,7 @@ class PagesMixin(ConfluenceClient):
         """
         try:
             # For token/basic auth, use v1 API via atlassian library
-            properties = self.confluence.get_page_properties(page_id)
+            properties = self.confluence.get_page_properties(path_segment(page_id))
             if not properties:
                 return None
 
@@ -946,6 +953,7 @@ class PagesMixin(ConfluenceClient):
         emoji: str | None = None,
         page_width: str | None = None,
         table_layout: str | None = None,
+        content_type: str | None = None,
     ) -> ConfluencePage:
         """
         Update an existing page in Confluence.
@@ -963,6 +971,9 @@ class PagesMixin(ConfluenceClient):
             emoji: Optional emoji character for the page title icon (keyword-only). Pass empty string to remove emoji.
             page_width: Optional page layout width ('full-width', 'max', or 'default', keyword-only). Pass empty string to reset to default.
             table_layout: Optional table width preset for markdown tables ('full-width', 'wide', 'default', keyword-only)
+            content_type: Content type of the existing content ('page' or 'blogpost', keyword-only).
+                Fetched from Confluence when omitted; the v1 API rejects an update whose
+                type differs from the stored content.
 
         Returns:
             ConfluencePage model containing the updated page's data
@@ -1005,10 +1016,10 @@ class PagesMixin(ConfluenceClient):
                     f"Using v1 API for token/basic authentication to update page '{page_id}'"
                 )
                 update_kwargs = {
-                    "page_id": page_id,
+                    "page_id": path_segment(page_id),
                     "title": title,
                     "body": final_body,
-                    "type": "page",
+                    "type": content_type or self._get_content_type(page_id),
                     "representation": representation,
                     "minor_edit": is_minor_edit,
                     "version_comment": version_comment,
@@ -1202,7 +1213,23 @@ class PagesMixin(ConfluenceClient):
             content_representation="storage",
             is_minor_edit=is_minor_edit,
             version_comment=version_comment,
+            content_type=page.type,
         )
+
+    def _get_content_type(self, page_id: str) -> str:
+        """Return the content type of the content with the given ID.
+
+        Args:
+            page_id: The ID of the page or blog post.
+
+        Returns:
+            The content type, e.g. ``'page'`` or ``'blogpost'``; ``'page'`` when
+            the response carries none.
+        """
+        content = self.confluence.get_page_by_id(page_id=page_id)
+        if isinstance(content, dict):
+            return str(content.get("type") or "page")
+        return "page"
 
     def get_page_children(
         self,
@@ -1247,7 +1274,7 @@ class PagesMixin(ConfluenceClient):
                 # Use the Atlassian Python API's get_page_child_by_type method
                 # First, get child pages
                 page_results = self.confluence.get_page_child_by_type(
-                    page_id=page_id,
+                    page_id=path_segment(page_id),
                     type="page",
                     start=start,
                     limit=limit,
@@ -1264,7 +1291,7 @@ class PagesMixin(ConfluenceClient):
                 if include_folders:
                     try:
                         folder_results = self.confluence.get_page_child_by_type(
-                            page_id=page_id,
+                            page_id=path_segment(page_id),
                             type="folder",
                             start=start,
                             limit=limit,
@@ -1544,7 +1571,7 @@ class PagesMixin(ConfluenceClient):
                 logger.debug(
                     f"Using v1 API for token/basic authentication to delete page '{page_id}'"
                 )
-                response = self.confluence.remove_page(page_id=page_id)
+                response = self.confluence.remove_page(page_id=path_segment(page_id))
 
                 # The Atlassian library's remove_page returns the raw response from
                 # the REST API call. For a successful deletion, we should get a
@@ -1614,7 +1641,7 @@ class PagesMixin(ConfluenceClient):
                     f" for '{page_id}'"
                 )
                 page = self.confluence.get_page_by_id(
-                    page_id=page_id,
+                    page_id=path_segment(page_id),
                     status="historical",
                     version=version,
                     expand="body.storage,version,space,children.attachment,history",
@@ -1717,7 +1744,9 @@ class PagesMixin(ConfluenceClient):
                     space_key = target_space_key
                 else:
                     # Look up the target parent's space key
-                    target_page = self.confluence.get_page_by_id(target_parent_id)
+                    target_page = self.confluence.get_page_by_id(
+                        path_segment(target_parent_id)
+                    )
                     space_key = target_page.get("space", {}).get("key", "")
 
                 self.confluence.move_page(
@@ -1754,7 +1783,9 @@ class PagesMixin(ConfluenceClient):
         position: str,
     ) -> None:
         """Raise unless the page now sits where the move asked for."""
-        page = self.confluence.get_page_by_id(page_id, expand="space,ancestors")
+        page = self.confluence.get_page_by_id(
+            path_segment(page_id), expand="space,ancestors"
+        )
         actual_space_key = (page.get("space") or {}).get("key")
         ancestors = page.get("ancestors") or []
         actual_parent_id = str(ancestors[-1]["id"]) if ancestors else None
@@ -1765,7 +1796,7 @@ class PagesMixin(ConfluenceClient):
                 expected_parent_id = str(target_parent_id)
             else:
                 target = self.confluence.get_page_by_id(
-                    target_parent_id, expand="ancestors"
+                    path_segment(target_parent_id), expand="ancestors"
                 )
                 target_ancestors = target.get("ancestors") or []
                 expected_parent_id = (
@@ -1879,14 +1910,14 @@ class PagesMixin(ConfluenceClient):
                 }
                 result = self.confluence.post(
                     f"{self._v1_rest_base_url()}/rest/api/content/"
-                    f"{source_page_id}/copy",
+                    f"{path_segment(source_page_id)}/copy",
                     data=payload,
                     absolute=True,
                 )
             else:
                 # Server/DC: manual GET + POST (no native copy endpoint)
                 source = self.confluence.get_page_by_id(
-                    source_page_id, expand="body.storage,version,space"
+                    path_segment(source_page_id), expand="body.storage,version,space"
                 )
                 body = source.get("body", {}).get("storage", {}).get("value", "")
                 create_kwargs: dict[str, object] = {

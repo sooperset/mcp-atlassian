@@ -9,6 +9,7 @@ from ..models.jira.version import JiraVersion
 from ..utils.urls import path_segment
 from .client import JiraClient
 from .protocols import SearchOperationsProto
+from .utils import quote_jql_string_literal
 
 logger = logging.getLogger("mcp-jira")
 
@@ -124,7 +125,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             Project data or None if not found
         """
         try:
-            project_data = self.jira.project(project_key)
+            project_data = self.jira.project(path_segment(project_key))
             if not isinstance(project_data, dict):
                 msg = f"Unexpected return value type from `jira.project`: {type(project_data)}"
                 logger.error(msg)
@@ -178,7 +179,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             List of component data dictionaries
         """
         try:
-            components = self.jira.get_project_components(key=project_key)
+            components = self.jira.get_project_components(key=path_segment(project_key))
             return components if isinstance(components, list) else []
 
         except Exception as e:
@@ -198,7 +199,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             List of version data dictionaries
         """
         try:
-            raw_versions = self.jira.get_project_versions(key=project_key)
+            raw_versions = self.jira.get_project_versions(key=path_segment(project_key))
             if not isinstance(raw_versions, list):
                 return []
             versions: list[dict[str, Any]] = []
@@ -221,7 +222,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             Dictionary of role names mapped to role details
         """
         try:
-            roles = self.jira.get_project_roles(project_key=project_key)
+            roles = self.jira.get_project_roles(project_key=path_segment(project_key))
             return roles if isinstance(roles, dict) else {}
 
         except Exception as e:
@@ -243,7 +244,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
         """
         try:
             members = self.jira.get_project_actors_for_role_project(
-                project_key=project_key, role_id=role_id
+                project_key=path_segment(project_key), role_id=path_segment(role_id)
             )
             # Extract the actors from the response
             actors = []
@@ -269,7 +270,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
         """
         try:
             scheme = self.jira.get_project_permission_scheme(
-                project_id_or_key=project_key
+                project_id_or_key=path_segment(project_key)
             )
             if not isinstance(scheme, dict):
                 msg = f"Unexpected return value type from `jira.get_project_permission_scheme`: {type(scheme)}"
@@ -297,7 +298,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
         """
         try:
             scheme = self.jira.get_project_notification_scheme(
-                project_id_or_key=project_key
+                project_id_or_key=path_segment(project_key)
             )
             if not isinstance(scheme, dict):
                 msg = f"Unexpected return value type from `jira.get_project_notification_scheme`: {type(scheme)}"
@@ -328,7 +329,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
 
             while True:
                 meta = self.jira.issue_createmeta_issuetypes(
-                    project=project_key,
+                    project=path_segment(project_key),
                     start=start_at,
                     limit=page_size,
                 )
@@ -472,8 +473,8 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
                 start_at = 0
                 while True:
                     meta = self.jira.issue_createmeta_fieldtypes(
-                        project=project_key,
-                        issue_type_id=it_id,
+                        project=path_segment(project_key),
+                        issue_type_id=path_segment(it_id),
                         start=start_at,
                         limit=50,
                     )
@@ -525,7 +526,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
         """
         try:
             # Use JQL to count issues in the project
-            jql = f'project = "{project_key}"'
+            jql = f"project = {quote_jql_string_literal(project_key)}"
             result = self.jira.jql(jql=jql, fields="key", limit=1)
             if not isinstance(result, dict):
                 msg = f"Unexpected return value type from `jira.jql`: {type(result)}"
@@ -561,7 +562,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
         """
         try:
             # Use JQL to get issues in the project
-            jql = f'project = "{project_key}"'
+            jql = f"project = {quote_jql_string_literal(project_key)}"
 
             return self.search_issues(jql, start=start, limit=limit)
 

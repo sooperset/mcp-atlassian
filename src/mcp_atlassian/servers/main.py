@@ -1189,6 +1189,7 @@ def _build_auth_provider() -> HardenedOAuthProxy | None:
     allowed_client_redirect_uris = _get_allowed_redirect_uris()
     allowed_grant_types = _get_allowed_grant_types()
     require_consent = is_env_truthy("ATLASSIAN_OAUTH_REQUIRE_CONSENT", "true")
+    enable_cimd = is_env_truthy("ATLASSIAN_OAUTH_ENABLE_CIMD", "true")
     verifier = AtlassianOpaqueTokenVerifier(required_scopes=scopes)
 
     return HardenedOAuthProxy(
@@ -1213,6 +1214,11 @@ def _build_auth_provider() -> HardenedOAuthProxy | None:
         ),
         client_storage=build_oauth_client_storage_from_env(),
         require_authorization_consent=require_consent,
+        # Restricted-egress deployments can't fetch a client's CIMD URL (and
+        # FastMCP blocks fetching one hosted on a private address anyway), so
+        # advertising CIMD support there only breaks clients that try it
+        # before falling back to DCR. Disabling it leaves DCR unaffected.
+        enable_cimd=enable_cimd,
     )
 
 

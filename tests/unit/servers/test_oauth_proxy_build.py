@@ -238,6 +238,39 @@ def test_build_auth_provider_can_disable_consent(monkeypatch):
     assert provider._require_authorization_consent is False
 
 
+def test_build_auth_provider_enables_cimd_by_default(monkeypatch):
+    monkeypatch.delenv("ATLASSIAN_OAUTH_ENABLE_CIMD", raising=False)
+    monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
+    monkeypatch.delenv("ATLASSIAN_OAUTH_INSTANCE_URL", raising=False)
+    monkeypatch.setenv("JIRA_URL", "https://jira.example.com")
+    _set_required_oauth_env(
+        monkeypatch, redirect_uri="https://mcp.example.com/mcp-atlassian/callback"
+    )
+
+    provider = _build_auth_provider()
+
+    assert provider is not None
+    assert provider._cimd_manager is not None
+
+
+def test_build_auth_provider_can_disable_cimd(monkeypatch):
+    """Regression test for #1932: restricted-egress deployments can't fetch a
+    client's CIMD URL, so clients that try CIMD before DCR need it turned off.
+    """
+    monkeypatch.setenv("ATLASSIAN_OAUTH_ENABLE_CIMD", "false")
+    monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
+    monkeypatch.delenv("ATLASSIAN_OAUTH_INSTANCE_URL", raising=False)
+    monkeypatch.setenv("JIRA_URL", "https://jira.example.com")
+    _set_required_oauth_env(
+        monkeypatch, redirect_uri="https://mcp.example.com/mcp-atlassian/callback"
+    )
+
+    provider = _build_auth_provider()
+
+    assert provider is not None
+    assert provider._cimd_manager is None
+
+
 def test_build_auth_provider_exposes_discovery_and_dcr_routes(monkeypatch):
     monkeypatch.setenv("JIRA_URL", "https://jira.example.com")
     _set_required_oauth_env(monkeypatch, redirect_uri="http://localhost:3000/callback")
@@ -258,6 +291,7 @@ def test_build_auth_provider_supports_custom_client_storage_factory(monkeypatch)
     monkeypatch.setenv("JIRA_URL", "https://jira.example.com")
     _set_required_oauth_env(monkeypatch, redirect_uri="http://localhost:3000/callback")
     monkeypatch.setenv("ATLASSIAN_OAUTH_CLIENT_STORAGE_MODE", "factory")
+    monkeypatch.setenv("ATLASSIAN_OAUTH_CLIENT_STORAGE_ALLOW_ARBITRARY_FACTORY", "true")
     monkeypatch.setenv(
         "ATLASSIAN_OAUTH_CLIENT_STORAGE_FACTORY",
         "tests.unit.servers.test_oauth_proxy_build:_dummy_provider_storage_factory",

@@ -7,6 +7,7 @@ and the reverse conversion from Markdown to ADF.
 """
 
 import re
+import time
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -440,6 +441,98 @@ class TestMarkdownToAdf:
         link_mark = next(m for m in link_nodes[0]["marks"] if m["type"] == "link")
         assert link_mark["attrs"]["href"] == "https://example.com"
 
+    @pytest.mark.parametrize("path", ["a(b)c", "a(b(c)d)e"])
+    def test_adf_roundtrip_link_destination(self, path: str) -> None:
+        url = f"https://x.invalid/{path}"
+        doc = markdown_to_adf(f"[a]({url})")
+        (link,) = doc["content"][0]["content"]
+        assert link["marks"] == [{"type": "link", "attrs": {"href": url}}]
+        assert adf_to_text(doc) == "a"
+
+    def test_adf_roundtrip_link_destination_with_title(self) -> None:
+        url = "https://x.invalid/a(b)c"
+        doc = markdown_to_adf(f'[a]({url} "title")')
+        (link,) = doc["content"][0]["content"]
+        assert link["marks"][0]["attrs"] == {"href": url, "title": "title"}
+        assert adf_to_text(doc) == "a"
+
+    def test_link_title(self) -> None:
+        """An optional title follows the URL and is not part of it."""
+        for markdown, href, title in (
+            (
+                '[docs](https://example.com/p "Docs home")',
+                "https://example.com/p",
+                "Docs home",
+            ),
+            (
+                "[docs](https://example.com/p 'Docs home')",
+                "https://example.com/p",
+                "Docs home",
+            ),
+            (
+                "[docs](https://example.com/p (Docs home))",
+                "https://example.com/p",
+                "Docs home",
+            ),
+            # CommonMark allows whitespace between the title and the paren.
+            (
+                '[docs](https://example.com/p "Docs home" )',
+                "https://example.com/p",
+                "Docs home",
+            ),
+            (
+                "[docs](https://example.com/p 'Docs home' )",
+                "https://example.com/p",
+                "Docs home",
+            ),
+            (
+                "[docs](https://example.com/p (Docs home) )",
+                "https://example.com/p",
+                "Docs home",
+            ),
+            # A quoted title may hold the paren that would end the link.
+            (
+                '[docs](https://example.com/p "Docs (home)")',
+                "https://example.com/p",
+                "Docs (home)",
+            ),
+        ):
+            para = markdown_to_adf(markdown)["content"][0]
+            nodes = [n for n in para["content"] if n["type"] == "text"]
+            mark = next(m for m in nodes[0]["marks"] if m["type"] == "link")
+            assert mark["attrs"]["href"] == href, markdown
+            assert mark["attrs"]["title"] == title, markdown
+            # The paren form used to leave a stray ")" behind.
+            assert len(nodes) == 1, markdown
+
+    def test_link_without_title(self) -> None:
+        """A URL containing a space still resolves as one href."""
+        para = markdown_to_adf("[docs](https://example.com/a b)")["content"][0]
+        mark = next(
+            m
+            for n in para["content"]
+            if n["type"] == "text"
+            for m in n.get("marks", [])
+            if m["type"] == "link"
+        )
+        assert mark["attrs"]["href"] == "https://example.com/a b"
+        assert "title" not in mark["attrs"]
+
+    @pytest.mark.parametrize(
+        "markdown",
+        [
+            "[a](x" + " " * 30000 + "y",
+            "[a](x" + " " * 30000 + '"y)',
+            "[a](x" + (" " * 300 + "a") * 100 + " ()",
+        ],
+        ids=["unclosed", "unclosed-title", "spaced-href"],
+    )
+    def test_long_link_bodies_convert_quickly(self, markdown: str) -> None:
+        """Long link bodies, closed or not, convert without backtracking."""
+        start = time.perf_counter()
+        markdown_to_adf(markdown)
+        assert time.perf_counter() - start < 1.0
+
     # -- Mentions -----------------------------------------------------------
 
     def test_mention_modern_account_id(self):
@@ -630,6 +723,162 @@ class TestMarkdownToAdf:
 
         assert len(ordered_lists) == 1
         assert len(ordered_lists[0]["content"]) == 3
+
+    @pytest.mark.parametrize(
+        "md",
+        [
+            "- alpha\n\n- beta\n\n- gamma",
+            "* alpha\n\n* beta\n\n* gamma",
+        ],
+    )
+    def test_bullet_list_with_blank_lines(self, md: str) -> None:
+        """Blank lines between items keep one loose bullet list (mirrors
+        the ordered-list case above -- previously each item became its own
+        single-item bulletList, e.g. GitHub #1695)."""
+        result = markdown_to_adf(md)
+        bullet_lists = [
+            node for node in result["content"] if node["type"] == "bulletList"
+        ]
+        assert len(bullet_lists) == 1
+        assert len(bullet_lists[0]["content"]) == 3
+
+    def test_nested_bullet_list(self) -> None:
+        """Indented bullet items nest under the preceding item instead of
+        falling through to literal paragraph text (GitHub #1129)."""
+        md = "* Fruits\n  * Apples\n  * Bananas"
+        result = markdown_to_adf(md)
+        assert len(result["content"]) == 1
+        top = result["content"][0]
+        assert top["type"] == "bulletList"
+        assert len(top["content"]) == 1
+        fruits_item = top["content"][0]
+        assert fruits_item["content"][0]["type"] == "paragraph"
+        nested = fruits_item["content"][1]
+        assert nested["type"] == "bulletList"
+        nested_texts = [
+            item["content"][0]["content"][0]["text"] for item in nested["content"]
+        ]
+        assert nested_texts == ["Apples", "Bananas"]
+
+    def test_nested_list_mixed_ordered_then_unordered(self) -> None:
+        """An ordered parent can nest an unordered child list."""
+        md = "1. Fruits\n   - Apples\n   - Bananas\n2. Vegetables"
+        result = markdown_to_adf(md)
+        top = result["content"][0]
+        assert top["type"] == "orderedList"
+        assert len(top["content"]) == 2
+        fruits_item = top["content"][0]
+        nested = fruits_item["content"][1]
+        assert nested["type"] == "bulletList"
+        assert len(nested["content"]) == 2
+
+    def test_nested_list_three_levels(self) -> None:
+        """Nesting recurses beyond a single level."""
+        md = "- A\n  - B\n    - C"
+        result = markdown_to_adf(md)
+        level1 = result["content"][0]["content"][0]
+        level2 = level1["content"][1]["content"][0]
+        level3 = level2["content"][1]["content"][0]
+        assert level3["content"][0]["content"][0]["text"] == "C"
+
+    def test_nested_list_inconsistent_child_indent_stays_one_list(self) -> None:
+        """Sibling children at inconsistent indent levels under the same
+        parent (e.g. one line pasted/retyped at a different indent than
+        the others -- a very plausible real-world mistake) must still
+        produce one combined list, not fragment into a separate list node
+        per distinct indent value. For an ordered list, fragmenting also
+        means Jira restarts numbering at 1 for every fragment."""
+        md = "- A\n    1. B\n  2. C\n  3. D"
+        result = markdown_to_adf(md)
+        item_a = result["content"][0]["content"][0]
+        nested_lists = [n for n in item_a["content"] if n["type"] == "orderedList"]
+        assert len(nested_lists) == 1
+        texts = [
+            item["content"][0]["content"][0]["text"]
+            for item in nested_lists[0]["content"]
+        ]
+        assert texts == ["B", "C", "D"]
+
+    def test_nested_list_inconsistent_indent_with_genuine_deeper_level(self) -> None:
+        """Same indent-drift tolerance, but a genuinely deeper line (D,
+        more indented than B/C) must still nest under its own parent (C)
+        rather than being flattened into the merged list."""
+        md = "- A\n    1. B\n  2. C\n      3. D"
+        result = markdown_to_adf(md)
+        item_a = result["content"][0]["content"][0]
+        nested_lists = [n for n in item_a["content"] if n["type"] == "orderedList"]
+        assert len(nested_lists) == 1
+        b_item, c_item = nested_lists[0]["content"]
+        assert b_item["content"][0]["content"][0]["text"] == "B"
+        assert c_item["content"][0]["content"][0]["text"] == "C"
+        d_list = c_item["content"][1]
+        assert d_list["type"] == "orderedList"
+        assert d_list["content"][0]["content"][0]["content"][0]["text"] == "D"
+
+    def test_nested_list_tab_indent(self) -> None:
+        """A tab is treated as four spaces of indent for nesting purposes."""
+        md = "- A\n\t- B"
+        result = markdown_to_adf(md)
+        top_item = result["content"][0]["content"][0]
+        nested = top_item["content"][1]
+        assert nested["type"] == "bulletList"
+        assert nested["content"][0]["content"][0]["content"][0]["text"] == "B"
+
+    def test_nested_list_inside_panel_respects_container_bounds(self) -> None:
+        """Lists inside container blocks stop at the container closing line."""
+        md = ":::info\n- A\n  - B\n\n:::\n- C"
+        result = markdown_to_adf(md)
+        assert len(result["content"]) == 2
+        panel, outside_list = result["content"]
+        assert panel["type"] == "panel"
+        assert len(panel["content"]) == 1
+        inner_list = panel["content"][0]
+        assert inner_list["type"] == "bulletList"
+        assert len(inner_list["content"]) == 1
+        item_a = inner_list["content"][0]
+        assert item_a["content"][0]["content"][0]["text"] == "A"
+        assert item_a["content"][1]["type"] == "bulletList"
+        assert (
+            item_a["content"][1]["content"][0]["content"][0]["content"][0]["text"]
+            == "B"
+        )
+        assert outside_list["type"] == "bulletList"
+        assert outside_list["content"][0]["content"][0]["content"][0]["text"] == "C"
+
+    def test_nested_list_same_indent_mixed_types(self) -> None:
+        """Switching list type at the same nested indent opens a new child list."""
+        md = "- A\n  - B\n  1. C\n  - D\n\n1. E"
+        result = markdown_to_adf(md)
+        assert len(result["content"]) == 2
+        top_bullet, top_ordered = result["content"]
+        assert top_bullet["type"] == "bulletList"
+        item_a = top_bullet["content"][0]
+        child_lists = item_a["content"][1:]
+        assert [c["type"] for c in child_lists] == [
+            "bulletList",
+            "orderedList",
+            "bulletList",
+        ]
+        assert [
+            c["content"][0]["content"][0]["content"][0]["text"] for c in child_lists
+        ] == ["B", "C", "D"]
+        assert top_ordered["type"] == "orderedList"
+        assert top_ordered["content"][0]["content"][0]["content"][0]["text"] == "E"
+
+    def test_deeply_nested_list_converts_without_recursion_error(self) -> None:
+        """Deeply nested lists convert iteratively without hitting RecursionError."""
+        md = "\n".join(f"{' ' * depth}- item {depth}" for depth in range(2000))
+        result = markdown_to_adf(md)
+        node = result["content"][0]
+        depth = 0
+        while True:
+            item = node["content"][0]
+            if len(item["content"]) == 1:
+                break
+            node = item["content"][1]
+            depth += 1
+        assert depth == 1999
+        assert item["content"][0]["content"][0]["text"] == "item 1999"
 
     def test_task_list_checked(self):
         """- [x] items produce a taskList with taskItem state=DONE."""
@@ -822,6 +1071,25 @@ class TestMarkdownToAdf:
                 for row in rows
             ]
             assert texts == [["A", "B"], ["1", "2"]]
+
+    @pytest.mark.parametrize(
+        ("row", "expected"),
+        [
+            ("||x|", ["", "x"]),
+            ("|x||", ["x", ""]),
+            ("|||", ["", ""]),
+            (r"|\||-|", ["|", "-"]),
+            (r"|a\|b|-|", ["a|b", "-"]),
+            (r"|a\\|b|", [r"a\\", "b"]),
+        ],
+    )
+    def test_adf_roundtrip_table_cells(self, row: str, expected: list[str]) -> None:
+        result = markdown_to_adf(f"|a|b|\n|-|-|\n{row}")
+        header, data = result["content"][0]["content"]
+        assert len(header["content"]) == len(data["content"]) == 2
+        assert [
+            c["content"][0]["content"][0]["text"] for c in data["content"]
+        ] == expected
 
     def test_table_with_inline_formatting(self):
         """Table cells preserve inline formatting (bold, code)."""
@@ -1173,7 +1441,10 @@ class TestMarkdownToJiraDispatch:
 
 # --- Linear-time inline scan, explicit stacks -----------------------------
 
-#: The inline regex ``_parse_inline_formatting`` used before its scanner.
+#: The inline regex ``_parse_inline_formatting`` used before its scanner,
+#: with the link alternative rewritten alongside the scanner's title support
+#: to split a link's optional title off its href. A link whose body is not
+#: an href and title keeps the whole body as its href (``link_raw``).
 _STOCK_INLINE_RE = re.compile(
     r"\[~accountid:(?P<wiki_mention_id>[^\]]+)\]"
     r"|@\[(?P<display_mention_text>[^\]]+)\]"
@@ -1183,12 +1454,15 @@ _STOCK_INLINE_RE = re.compile(
     r"title=(?P<status_title>[^}]+)\}"
     r"|\*\*(?P<bold_inner>.+?)\*\*"
     r"|~~(?P<strike_inner>.+?)~~"
-    r"|\[(?P<link_text>[^\]]+)\]\((?P<link_href>[^)]+)\)"
+    r"|\[(?P<link_text>[^\]]+)\]\("
+    r"(?:(?P<link_href>[^)\s]+(?:\s+[^)\s\"'(][^)\s]*)*)"
+    r"(?:\s+(?P<link_title>\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
+    r"|(?P<link_raw>[^)]+)\))"
     r"|(?<!\*)\*(?!\*)(?P<italic_inner>.+?)(?<!\*)\*(?!\*)"
 )
 
 _INLINE_TOKENS = [
-    *"[]()`{}*~@|\n aé_",
+    *"[]()`{}*~@|\n aé_\"'",
     "[~accountid:",
     "(accountid:",
     "{status:",
@@ -1200,6 +1474,16 @@ _INLINE_TOKENS = [
 ]
 
 
+def _stock_groups(m: re.Match[str]) -> dict[str, str]:
+    """The set groups of a stock match, named as the scanner names them."""
+    groups = {k: v for k, v in m.groupdict().items() if v is not None}
+    if "link_raw" in groups:
+        groups["link_href"] = groups.pop("link_raw")
+    if "link_title" in groups:
+        groups["link_title"] = groups["link_title"][1:-1]
+    return groups
+
+
 def test_inline_matches_like_stock_regex() -> None:
     import random
 
@@ -1208,10 +1492,7 @@ def test_inline_matches_like_stock_regex() -> None:
     rng = random.Random(0)
     for _ in range(30000):
         text = "".join(rng.choice(_INLINE_TOKENS) for _ in range(rng.randint(0, 24)))
-        stock = [
-            (m.span(), {k: v for k, v in m.groupdict().items() if v is not None})
-            for m in _STOCK_INLINE_RE.finditer(text)
-        ]
+        stock = [(m.span(), _stock_groups(m)) for m in _STOCK_INLINE_RE.finditer(text)]
         scanned = [
             ((m.start, m.end), {k: v for k, v in m.groups.items() if v is not None})
             for m in _inline_matches(text)

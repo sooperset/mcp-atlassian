@@ -12,7 +12,10 @@ from pydantic import AliasChoices, Field
 from requests.exceptions import HTTPError
 
 from mcp_atlassian.exceptions import MCPAtlassianAuthenticationError
-from mcp_atlassian.jira.constants import DEFAULT_READ_JIRA_FIELDS
+from mcp_atlassian.jira.constants import (
+    DEFAULT_READ_JIRA_FIELDS,
+    markup_translation_disabled,
+)
 from mcp_atlassian.jira.forms_common import convert_datetime_to_timestamp
 from mcp_atlassian.models.jira import JiraAttachment
 from mcp_atlassian.models.jira.common import JiraUser
@@ -26,6 +29,7 @@ from mcp_atlassian.utils.env import get_regex_env
 from mcp_atlassian.utils.media import (
     ATTACHMENT_MAX_BYTES,
     AttachmentBudget,
+    decode_text_attachment,
     fetch_and_encode_attachment,
     is_image_attachment,
 )
@@ -59,6 +63,58 @@ async def _scope_fetcher(ctx: Context) -> Any:
     # Looked up at call time so the guard uses the same dependency as the tools.
     return await get_jira_fetcher(ctx)
 
+
+# With DISABLE_JIRA_MARKUP_TRANSLATION set, text is written to Jira exactly as
+# supplied, so on Server/DC the format Jira actually stores is wiki markup, not
+# Markdown. The schemas have to say so: the model writes whatever the description
+# asks for, and describing these fields as Markdown made it send Markdown that
+# was then stored as literal text (#1594). Read once at import time, like the key
+# patterns above, so it must be set in the environment (or .env) before start.
+_MARKUP_TRANSLATION_DISABLED = markup_translation_disabled()
+
+
+def _body_format(markdown: str, subject: str, *, brief: bool = False) -> str:
+    """Describe the markup format expected for a field written into Jira.
+
+    Args:
+        markdown: The existing description, returned unchanged while markup
+            translation is on, so the default tool schemas do not shift.
+        subject: How the field is named when describing the wiki case,
+            e.g. "Comment text".
+        brief: Use the shorter pass-through wording, for fields where the
+            longer Cloud/ADF note would not earn its space.
+
+    Returns:
+        The description for the current translation setting.
+    """
+    if not _MARKUP_TRANSLATION_DISABLED:
+        return markdown
+    if brief:
+        return (
+            f"{subject}. Server/DC: Jira wiki markup, passed through. Cloud: Markdown."
+        )
+    return (
+        f"{subject}. Server/DC: Jira wiki markup, passed through with no "
+        "conversion. Cloud: Markdown (converted to ADF)."
+    )
+
+
+# The worked example has to match the format the description just asked for, or
+# the model copies the wrong markup into the field. With translation disabled,
+# Server/DC stores wiki markup verbatim but Cloud still converts Markdown to ADF,
+# so each deployment type gets its own example.
+_MARKDOWN_FIELDS_EXAMPLE = (
+    '\'{"assignee": "user@example.com", "summary": "New Summary", '
+    '"description": "## Updated\\nMarkdown text"}\''
+)
+_UPDATE_FIELDS_EXAMPLE = (
+    "Example (Server/DC): "
+    '\'{"assignee": "user@example.com", "summary": "New Summary", '
+    '"description": "h2. Updated\\nWiki text"}\'. '
+    "Example (Cloud): " + _MARKDOWN_FIELDS_EXAMPLE
+    if _MARKUP_TRANSLATION_DISABLED
+    else "Example: " + _MARKDOWN_FIELDS_EXAMPLE
+)
 
 jira_mcp = ErrorPreservingFastMCP(
     name="Jira MCP Service",
@@ -225,6 +281,13 @@ def _merge_named_create_fields(
         )
     merged: list[str | dict[str, Any]] = [*(components or []), *extra_components]
     return merged or None
+
+
+# Parameter names of JiraFetcher.update_issue, which receives the update
+# fields as **kwargs; a field with one of these names cannot be passed on.
+_RESERVED_ISSUE_UPDATE_KEYS = frozenset(
+    {"self", "issue_key", "fields", "return_fields"}
+)
 
 
 def _parse_additional_fields(
@@ -1468,25 +1531,32 @@ async def download_attachments(
             pattern=ISSUE_KEY_PATTERN,
         ),
     ],
+    decode_text: Annotated[
+        bool,
+        Field(
+            description=(
+                "Set to true to return UTF-8 or ASCII text attachments as readable "
+                "text with a filename header. Defaults to false (Base64)."
+            ),
+        ),
+    ] = False,
 ) -> list[TextContent | EmbeddedResource]:
     """Download attachments from a Jira issue.
 
-    Returns attachment contents as base64-encoded content so that they are
-    available over the MCP protocol without requiring filesystem access on
-    the server. Image attachments are returned as ``EmbeddedResource`` blobs;
-    all other attachments (documents, archives, etc.) are returned as
-    ``TextContent`` carrying a base64 payload, since many MCP clients only
-    forward ``EmbeddedResource`` blobs for recognized image MIME types and
-    otherwise drop the attachment (#1419).
+    Set ``decode_text`` to true to read UTF-8 or ASCII attachments such as
+    Markdown or CSV directly. Decoded attachments start with a filename header
+    followed by a blank line and the file contents. By default, images are
+    returned as ``EmbeddedResource`` blobs and other files as base64 in JSON
+    ``TextContent``. Binary files and files that cannot be decoded keep those
+    formats when decoding is enabled.
 
     Args:
         ctx: The FastMCP context.
         issue_key: Jira issue key.
+        decode_text: Return readable text for supported text attachments.
 
     Returns:
-        A list containing a text summary, one EmbeddedResource per
-        downloaded image attachment, and one TextContent (base64 payload)
-        per downloaded non-image attachment.
+        A text summary followed by one content block per downloaded attachment.
     """
     jira = await get_jira_fetcher(ctx)
     result = await run_fetcher_call(
@@ -1509,7 +1579,7 @@ async def download_attachments(
     downloaded = 0
 
     for attachment in attachments:
-        # Taken out of the result so each raw body is freed once encoded.
+        # Release each raw body from the result as its content block is built.
         data_bytes: bytes = attachment.pop("data")
         filename = attachment["filename"]
 
@@ -1526,11 +1596,19 @@ async def download_attachments(
             )
             continue
 
-        encoded = base64.b64encode(data_bytes).decode("ascii")
         mime_type = attachment.get("content_type", "application/octet-stream")
         downloaded += 1
 
         is_image, resolved_mime_type = is_image_attachment(mime_type, filename)
+        if decode_text and not is_image:
+            text = decode_text_attachment(data_bytes, mime_type, filename)
+            if text is not None:
+                contents.append(
+                    TextContent(type="text", text=f"Attachment: {filename}\n\n{text}")
+                )
+                continue
+
+        encoded = base64.b64encode(data_bytes).decode("ascii")
         if is_image:
             contents.append(
                 EmbeddedResource(
@@ -2030,7 +2108,10 @@ async def create_issue(
         str | None,
         Field(
             description=(
-                "Issue description in Markdown format. On Jira Cloud, use "
+                _body_format(
+                    "Issue description in Markdown format.", "Issue description"
+                )
+                + " On Jira Cloud, use "
                 "'{expand:Title}...{expand}' for a collapsible section and "
                 "'{status:color=green|title=Done}' for an inline status "
                 "lozenge."
@@ -2069,7 +2150,7 @@ async def create_issue(
         summary: Summary/title of the issue.
         issue_type: Issue type (e.g., 'Task', 'Bug', 'Story', 'Epic', 'Subtask').
         assignee: Assignee's user identifier (string): Email, display name, or account ID (e.g., 'user@example.com', 'John Doe', 'accountid:...').
-        description: Issue description in Markdown format.
+        description: Issue description, in the markup format the parameter schema states.
         components: Comma-separated list of component names.
         additional_fields: JSON string of additional fields.
 
@@ -2125,7 +2206,13 @@ async def batch_create_issues(
                 "- project_key (required): The project key (e.g., 'PROJ')\n"
                 "- summary (required): Issue summary/title\n"
                 "- issue_type (required): Type of issue (e.g., 'Task', 'Bug')\n"
-                "- description (optional): Issue description in Markdown format\n"
+                "- description (optional): "
+                + _body_format(
+                    "Issue description in Markdown format",
+                    "Issue description",
+                    brief=True,
+                )
+                + "\n"
                 "- assignee (optional): Assignee username or email\n"
                 "- components (optional): Array of component names\n"
                 "Example: [\n"
@@ -2294,15 +2381,19 @@ async def update_issue(
         Field(
             description=(
                 "JSON string of fields to update. For 'assignee', provide a string identifier (email, name, or accountId). "
-                "For 'description', provide text in Markdown format; on Jira Cloud, "
-                "use '{expand:Title}...{expand}' for a collapsible section "
+                + _body_format(
+                    "For 'description', provide text in Markdown format; on Jira Cloud, ",
+                    "For 'description': provide text",
+                )
+                + ("" if not _MARKUP_TRANSLATION_DISABLED else " On Jira Cloud, ")
+                + "use '{expand:Title}...{expand}' for a collapsible section "
                 "and '{status:color=green|title=Done}' for an inline status "
                 "lozenge. "
                 "On Jira Cloud only, for 'parent', provide an issue key or "
                 '{"key": "PROJ-123"} to set the parent, or null to clear it. '
                 "On Server/DC, clear an Epic Link by updating its custom field "
                 'directly, such as {"customfield_10014": null}. '
-                'Example: \'{"assignee": "user@example.com", "summary": "New Summary", "description": "## Updated\\nMarkdown text"}\''
+                + _UPDATE_FIELDS_EXAMPLE
             ),
             default=None,
         ),
@@ -2372,7 +2463,11 @@ async def update_issue(
     comment: Annotated[
         str | None,
         Field(
-            description="(Optional) Comment text in Markdown format.",
+            description=_body_format(
+                "(Optional) Comment text in Markdown format.",
+                "(Optional) Comment text",
+                brief=True,
+            ),
             default=None,
         ),
     ] = None,
@@ -2426,9 +2521,9 @@ async def update_issue(
         ctx: The FastMCP context.
         issue_key: Jira issue key.
         fields: Optional JSON string of fields to update. Text fields like
-            'description' should use Markdown format. On Jira Cloud only, use
-            ``{"parent": null}`` to clear an issue's parent. On Server/DC,
-            update the Epic Link custom field directly, such as
+            'description' use the markup format the parameter schema states. On
+            Jira Cloud only, use ``{"parent": null}`` to clear an issue's parent.
+            On Server/DC, update the Epic Link custom field directly, such as
             ``{"customfield_10014": null}``.
         additional_fields: Optional JSON string of additional fields. The same
             Cloud-only parent clearing and Server/DC Epic Link guidance applies.
@@ -2437,7 +2532,7 @@ async def update_issue(
         attachments_base64: Optional JSON array string of {'filename',
             'content_base64'} objects uploaded without server filesystem access.
         transition: Optional transition name or ID.
-        comment: Optional issue comment in Markdown format.
+        comment: Optional issue comment, in the markup format the parameter schema states.
         comment_visibility: Optional JSON string restricting comment visibility.
         worklog: Optional time spent to log.
         worklog_started: Optional ISO datetime when the worklog started.
@@ -2501,6 +2596,15 @@ async def update_issue(
     # competing status changes.
     if transition:
         all_updates.pop("status", None)
+
+    # These names are update_issue's own parameters; refuse them up front.
+    reserved_update_keys = _RESERVED_ISSUE_UPDATE_KEYS & all_updates.keys()
+    if reserved_update_keys:
+        raise ValueError(
+            "fields/additional_fields cannot set "
+            f"{sorted(reserved_update_keys)}: reserved for this tool's own "
+            "parameters, not Jira field names."
+        )
 
     visibility = _parse_visibility(comment_visibility) if comment else None
     operations_performed: list[str] = []
@@ -2819,7 +2923,9 @@ async def add_comment(
     body: Annotated[
         str,
         Field(
-            description="Comment text in Markdown format",
+            description=_body_format(
+                "Comment text in Markdown format", "Comment text", brief=True
+            ),
             validation_alias=AliasChoices("body", "comment"),
         ),
     ],
@@ -2847,11 +2953,16 @@ async def add_comment(
                 "the regular comment path). Cannot be combined "
                 "with visibility on a request. On an issue that "
                 "is not a JSM customer request (e.g. a plain "
-                "Jira Task) this field is ignored and an "
-                "ordinary comment is posted. If the issue's "
+                "Jira Task) an ordinary comment is posted; "
+                "false also marks it internal (comment property "
+                "sd.public.comment), so it stays internal if the "
+                "issue later becomes a request, unless visibility "
+                "is also set, which then applies instead. If the issue's "
                 "project is listed in JIRA_INTERNAL_ONLY_PROJECTS, "
                 "only public=false is accepted on a request — "
-                "public=true or omitting this field is rejected."
+                "public=true or omitting this field is rejected; "
+                "on a non-request there, public=true is rejected "
+                "too and omitting it marks the comment internal."
             )
         ),
     ] = None,
@@ -2861,11 +2972,14 @@ async def add_comment(
     Args:
         ctx: The FastMCP context.
         issue_key: Jira issue key.
-        body: Comment text in Markdown.
+        body: Comment text, in the markup format the parameter schema states.
         visibility: (Optional) Comment visibility as JSON string.
         public: (Optional) For JSM requests. True = customer-visible,
-            False = internal/agent-only. Uses ServiceDesk API; ignored
-            on an issue that is not a JSM customer request.
+            False = internal/agent-only. Uses ServiceDesk API; on an
+            issue that is not a JSM customer request the ordinary
+            comment path is used, with an internal-note property for
+            False (and for an omitted value in an internal-only project,
+            where True is refused).
 
     Returns:
         JSON string representing the added comment object.
@@ -2886,11 +3000,13 @@ async def add_comment(
     #
     # One compatibility carve-out remains: some MCP clients auto-fill omitted
     # optional booleans as false. When the caller also supplied a real
-    # ``visibility`` restriction, that false cannot be intentional (the two
-    # are mutually exclusive on the ServiceDesk path) — drop it so restricted
-    # ordinary comments keep working.
+    # ``visibility`` restriction, that false is treated as an auto-fill and
+    # dropped, because the two are mutually exclusive on the ServiceDesk path
+    # and restricted ordinary comments must keep working. On a non-request
+    # that also drops the internal-note property. An empty ``{}`` restricts
+    # nothing, so it keeps the false.
     public_value = public
-    if public is False and visibility_dict is not None:
+    if public is False and visibility_dict:
         public_value = None
     result = await run_fetcher_call(
         jira.add_comment, issue_key, body, visibility_dict, public=public_value
@@ -2916,7 +3032,16 @@ async def edit_comment(
         str,
         Field(description="The ID of the comment to edit", pattern=NUMERIC_ID_PATTERN),
     ],
-    body: Annotated[str, Field(description="Updated comment text in Markdown format")],
+    body: Annotated[
+        str,
+        Field(
+            description=_body_format(
+                "Updated comment text in Markdown format",
+                "Updated comment text",
+                brief=True,
+            )
+        ),
+    ],
     visibility: Annotated[
         str | None,
         Field(
@@ -2930,7 +3055,7 @@ async def edit_comment(
         ctx: The FastMCP context.
         issue_key: Jira issue key.
         comment_id: The ID of the comment to edit.
-        body: Updated comment text in Markdown.
+        body: Updated comment text, in the markup format the parameter schema states.
         visibility: (Optional) Comment visibility as JSON string.
 
     Returns:
@@ -2975,7 +3100,13 @@ async def add_worklog(
     ],
     comment: Annotated[
         str | None,
-        Field(description="(Optional) Comment for the worklog in Markdown format"),
+        Field(
+            description=_body_format(
+                "(Optional) Comment for the worklog in Markdown format",
+                "(Optional) Worklog comment",
+                brief=True,
+            )
+        ),
     ] = None,
     started: Annotated[
         str | None,
@@ -3000,7 +3131,7 @@ async def add_worklog(
         ctx: The FastMCP context.
         issue_key: Jira issue key.
         time_spent: Time spent in Jira format.
-        comment: Optional comment in Markdown.
+        comment: Optional comment, in the markup format the parameter schema states.
         started: Optional start time in ISO format.
         original_estimate: Optional new original estimate.
         remaining_estimate: Optional new remaining estimate.
@@ -3328,8 +3459,13 @@ async def transition_issue(
         str | None,
         Field(
             description=(
-                "(Optional) Comment to add during the transition in Markdown format. "
-                "This will be visible in the issue history. Rejected for projects "
+                _body_format(
+                    "(Optional) Comment to add during the transition in Markdown format.",
+                    "(Optional) Transition comment",
+                    brief=True,
+                )
+                + " This will be visible in the issue history. "
+                "Rejected for projects "
                 "listed in JIRA_INTERNAL_ONLY_PROJECTS (a transition comment may be "
                 "customer-visible on JSM and cannot be forced internal): transition "
                 "without a comment, then post an internal note with "
@@ -3360,7 +3496,7 @@ async def transition_issue(
         issue_key: Jira issue key.
         transition_id: ID or name of the transition.
         fields: Optional JSON string of fields to update during transition.
-        comment: Optional comment for the transition in Markdown format.
+        comment: Optional transition comment, in the markup format the parameter schema states.
         update_data: Optional JSON string of Jira update operations
             (e.g., worklog) for the transition.
 

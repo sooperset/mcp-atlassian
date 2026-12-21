@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -68,6 +69,10 @@ AUTHORIZE_URL = CLOUD_AUTHORIZE_URL
 # Data Center OAuth endpoint paths (appended to base_url)
 DC_TOKEN_PATH = "/rest/oauth2/latest/token"  # noqa: S105
 DC_AUTHORIZE_PATH = "/rest/oauth2/latest/authorize"
+
+# Serializes refreshes across OAuthConfig instances in this process (Jira and
+# Confluence each build their own config from the same token store).
+_REFRESH_LOCK = threading.Lock()
 
 TOKEN_EXPIRY_MARGIN = 300  # 5 minutes in seconds
 
@@ -288,6 +293,57 @@ class OAuthConfig:
         Returns:
             True if the token was successfully refreshed, False otherwise.
         """
+        with _REFRESH_LOCK:
+            return self._refresh_access_token_locked()
+
+    def _adopt_stored_tokens(self) -> bool:
+        """Adopt tokens another instance already saved to the shared store.
+
+        Refresh tokens rotate, so after another instance (Jira/Confluence config
+        or another process) refreshes, this instance's in-memory refresh token is
+        disabled. Re-read the store and pick up the newer tokens.
+
+        Returns:
+            True if the stored access token is still valid and was adopted.
+        """
+        stored: dict[str, Any] = {}
+        try:
+            token_json = keyring.get_password(
+                KEYRING_SERVICE_NAME, self._get_keyring_username()
+            )
+            if token_json:
+                stored = json.loads(token_json)
+        except Exception as e:
+            logger.debug(f"Could not re-read OAuth tokens from keyring: {e}")
+        stored = stored or self._load_tokens_from_file(self.client_id)
+
+        # The token file and the unscoped key are shared by every site
+        if stored.get("base_url") != self.base_url or (
+            not self.is_data_center and stored.get("cloud_id") != self.cloud_id
+        ):
+            return False
+
+        # An older entry (e.g. after a failed save) holds a dead refresh token
+        stored_expires = stored.get("expires_at")
+        if not stored_expires or stored_expires <= (self.expires_at or 0):
+            return False
+
+        if stored.get("refresh_token"):
+            self.refresh_token = stored["refresh_token"]
+
+        stored_access = stored.get("access_token")
+        if stored_access and time.time() + TOKEN_EXPIRY_MARGIN < stored_expires:
+            self.access_token = stored_access
+            self.expires_at = stored_expires
+            logger.debug("Adopted OAuth tokens refreshed by another instance")
+            return True
+        return False
+
+    def _refresh_access_token_locked(self) -> bool:
+        """Refresh the access token; the caller holds ``_REFRESH_LOCK``."""
+        if self._adopt_stored_tokens():
+            return True
+
         if not self.refresh_token:
             logger.error("No refresh token available")
             return False

@@ -6,6 +6,7 @@ from typing import Any
 from thefuzz import fuzz
 
 from ..utils import parse_date
+from ..utils.urls import path_segment
 from .client import JiraClient
 from .protocols import EpicOperationsProto, UsersOperationsProto
 
@@ -235,7 +236,8 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
 
             # Step 2: Call the correct API method to get field metadata
             meta = self.jira.issue_createmeta_fieldtypes(
-                project=project_key, issue_type_id=issue_type_id
+                project=path_segment(project_key),
+                issue_type_id=path_segment(issue_type_id),
             )
 
             required_fields = {}
