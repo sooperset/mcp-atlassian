@@ -14,6 +14,7 @@ from typing import Any
 from requests.exceptions import HTTPError
 
 from ..models.confluence.analytics import PageViews, PageViewsBatchResponse
+from ..utils.urls import path_segment
 
 logger = logging.getLogger("mcp-atlassian")
 
@@ -62,7 +63,9 @@ class AnalyticsMixin:
         page_title = None
         if include_title:
             try:
-                page_info = self.confluence.get_page_by_id(page_id, expand="title")
+                page_info = self.confluence.get_page_by_id(
+                    path_segment(page_id), expand="title"
+                )
                 page_title = page_info.get("title")
             except Exception as e:
                 logger.warning(f"Could not fetch title for page {page_id}: {e}")
@@ -130,7 +133,10 @@ class AnalyticsMixin:
         Raises:
             HTTPError: If the API request fails
         """
-        url = f"{self.confluence.url}/rest/api/analytics/content/{page_id}/views"
+        url = (
+            f"{self.confluence.url}/rest/api/analytics/content/"
+            f"{path_segment(page_id)}/views"
+        )
         response = self.confluence._session.get(url)
         response.raise_for_status()
         return response.json()

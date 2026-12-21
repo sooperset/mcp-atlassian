@@ -8,6 +8,33 @@ from .constants import RESERVED_JQL_WORDS
 logger = logging.getLogger(__name__)
 
 
+def _escape_jql_literal(value: str) -> str:
+    """Escape backslashes then double quotes for embedding in a JQL string."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def quote_jql_string_literal(value: str) -> str:
+    """Quote and escape a value for use as a JQL string literal.
+
+    Unlike :func:`quote_jql_identifier_if_needed`, this always wraps the
+    value in double quotes rather than leaving a "safe-looking" value bare.
+    Use it where the surrounding JQL already requires a quoted string
+    literal regardless of content — a function argument (e.g.
+    ``issuesScopedToEpic("...")``) or a field comparison the caller always
+    quoted (e.g. ``"Epic Link" = "..."``) — so the quoting itself must not
+    change, only the escaping of a value that might contain a stray ``"``
+    or ``\\``.
+
+    Args:
+        value: The raw string to embed (e.g. an epic key).
+
+    Returns:
+        The value wrapped in double quotes with internal quotes/backslashes
+        escaped.
+    """
+    return f'"{_escape_jql_literal(value)}"'
+
+
 def quote_jql_identifier_if_needed(identifier: str) -> str:
     """Quotes a Jira identifier for safe use in JQL literals if required.
 
@@ -44,9 +71,7 @@ def quote_jql_identifier_if_needed(identifier: str) -> str:
         logger.debug(f"Identifier '{identifier}' needs quoting (contains JQL syntax).")
 
     if needs_quoting:
-        # Escape internal backslashes first, then double quotes
-        escaped_identifier = identifier.replace("\\", "\\\\").replace('"', '\\"')
-        quoted_escaped = f'"{escaped_identifier}"'
+        quoted_escaped = f'"{_escape_jql_literal(identifier)}"'
         logger.debug(f"Quoted and escaped identifier: {quoted_escaped}")
         return quoted_escaped
     else:
@@ -97,9 +122,17 @@ def sanitize_jql_reserved_words(jql: str | None) -> str | None:
     return _pattern.sub(_replacer, jql)
 
 
+# JQL keywords that are valid bare values. ``project != EMPTY`` must stay a
+# keyword, because quoting it turns it into a project named "EMPTY".
+_JQL_VALUE_KEYWORDS = frozenset({"empty", "null"})
+
+
 def _quote_if_reserved(value: str) -> str:
     """Quote a single identifier value if it's a JQL reserved word."""
-    if value.lower() in RESERVED_JQL_WORDS:
+    lowered = value.lower()
+    if lowered in _JQL_VALUE_KEYWORDS:
+        return value
+    if lowered in RESERVED_JQL_WORDS:
         return f'"{value}"'
     return value
 

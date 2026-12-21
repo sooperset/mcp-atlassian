@@ -1,6 +1,6 @@
 """Unit tests for the PagesMixin class."""
 
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import ANY, MagicMock, PropertyMock, patch
 
 import pytest
 from atlassian.errors import ApiError
@@ -615,6 +615,31 @@ class TestPagesMixin:
                 always_update=True,
             )
 
+    def test_update_page_blogpost_keeps_content_type(self, pages_mixin):
+        """A blog post is updated with type 'blogpost', not 'page' (#668)."""
+        page_id = "311203064"
+        pages_mixin.confluence.get_page_by_id.return_value = {
+            "id": page_id,
+            "type": "blogpost",
+            "title": "Blog",
+        }
+
+        with patch.object(pages_mixin, "get_page_content"):
+            pages_mixin.update_page(page_id, "Blog", "<p>x</p>", is_markdown=False)
+
+        pages_mixin.confluence.get_page_by_id.assert_called_once_with(page_id=page_id)
+        assert pages_mixin.confluence.update_page.call_args.kwargs["type"] == "blogpost"
+
+    def test_update_page_given_content_type_skips_lookup(self, pages_mixin):
+        """A known content type is passed through without fetching the content."""
+        with patch.object(pages_mixin, "get_page_content"):
+            pages_mixin.update_page(
+                "1", "Blog", "<p>x</p>", is_markdown=False, content_type="blogpost"
+            )
+
+        pages_mixin.confluence.get_page_by_id.assert_not_called()
+        assert pages_mixin.confluence.update_page.call_args.kwargs["type"] == "blogpost"
+
     def test_update_page_emoji_removal_failure_is_reported(self, pages_mixin):
         """Test that a failed emoji removal prevents returning stale page data."""
         page_id = "987654321"
@@ -978,7 +1003,7 @@ class TestPagesMixin:
         pages_mixin.preprocessor.process_html_content.assert_called_once_with(
             "<p>This is some content</p>",
             space_key="DEMO",
-            confluence_client=pages_mixin.confluence,
+            confluence_client=ANY,
             content_id="789012",
         )
 
@@ -1247,7 +1272,7 @@ class TestPagesMixin:
         pages_mixin.preprocessor.process_html_content.assert_called_once_with(
             "<p>Cloud content</p>",
             space_key="TEST",
-            confluence_client=pages_mixin.confluence,
+            confluence_client=ANY,
             content_id="789012",
         )
 
@@ -2860,8 +2885,8 @@ class TestMovePage:
     @staticmethod
     def _serve_pages(pages_mixin, pages):
         """Answer get_page_by_id from a {page_id: page_dict} map."""
-        pages_mixin.confluence.get_page_by_id.side_effect = (
-            lambda page_id, **kwargs: pages[str(page_id)]
+        pages_mixin.confluence.get_page_by_id.side_effect = lambda page_id, **kwargs: (
+            pages[str(page_id)]
         )
 
     def test_move_page_to_new_parent_same_space(self, pages_mixin):
@@ -4045,6 +4070,22 @@ class TestUpdatePageSection:
         assert mock_update.call_args.kwargs["is_markdown"] is False
         assert mock_update.call_args.kwargs["content_representation"] == "storage"
 
+    def test_passes_content_type_of_blogpost(self, pages_mixin):
+        """The content type of the fetched blog post reaches update_page (#668)."""
+        raw_page = self._make_page("1", "Blog", "<h2>A</h2><p>old</p>")
+        raw_page.type = "blogpost"
+        pages_mixin.preprocessor.markdown_to_confluence_storage.return_value = (
+            "<p>new</p>"
+        )
+
+        with (
+            patch.object(pages_mixin, "get_page_content", return_value=raw_page),
+            patch.object(pages_mixin, "update_page") as mock_update,
+        ):
+            pages_mixin.update_page_section("1", "A", "new")
+
+        assert mock_update.call_args.kwargs["content_type"] == "blogpost"
+
     def test_stops_at_same_level_heading(self, pages_mixin):
         """Content replacement stops at the next heading of the same level."""
         storage = (
@@ -4391,3 +4432,109 @@ class TestGetSpacePageTreeCloudOAuth:
             "has_more": False,
             "pages": [],
         }
+
+
+@pytest.mark.security_regression
+def test_page_children_share_one_user_lookup_budget():
+    """Child bodies converted in one call share the lookup budget and cache."""
+    from mcp_atlassian.confluence.config import ConfluenceConfig
+    from mcp_atlassian.preprocessing.base import MAX_USER_LOOKUPS_PER_CALL
+    from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
+
+    def body(n: int) -> str:
+        links = "".join(
+            f'<ac:link><ri:user ri:account-id="acct-{i}" /></ac:link> '
+            for i in [0, *range(n * 40 + 1, n * 40 + 40)]
+        )
+        return f"<p>{links}</p>"
+
+    children = [
+        {
+            "id": str(n),
+            "type": "page",
+            "title": f"Child {n}",
+            "body": {"storage": {"value": body(n)}},
+        }
+        for n in range(10)
+    ]
+    with patch(
+        "mcp_atlassian.confluence.pages.ConfluenceClient.__init__", return_value=None
+    ):
+        mixin = PagesMixin()
+    mixin.config = ConfluenceConfig(
+        url="https://confluence.example.com", auth_type="pat", personal_token="x"
+    )
+    client = MagicMock(
+        spec_set=[
+            "get_page_child_by_type",
+            "get_user_details_by_accountid",
+            "get_user_details_by_userkey",
+            "get_user_details_by_username",
+        ]
+    )
+    client.get_page_child_by_type.side_effect = lambda **kw: (
+        {"results": children} if kw["type"] == "page" else {"results": []}
+    )
+    client.get_user_details_by_accountid.side_effect = lambda ident: {
+        "displayName": f"Name {ident}"
+    }
+    mixin.confluence = client
+    mixin.preprocessor = ConfluencePreprocessor(base_url=mixin.config.url)
+
+    pages = mixin.get_page_children("1", limit=50, expand="body.storage")
+
+    lookups = client.get_user_details_by_accountid
+    assert lookups.call_count == MAX_USER_LOOKUPS_PER_CALL
+    assert [c.args for c in lookups.call_args_list].count(("acct-0",)) == 1
+    assert len(pages) == 10
+    assert all("@Name acct-0" in p.content for p in pages)
+
+
+@pytest.mark.security_regression
+def test_single_page_read_uses_the_call_lookup_cap():
+    """A one-page call has the same per-call cap and looks each user up once."""
+    from mcp_atlassian.confluence.config import ConfluenceConfig
+    from mcp_atlassian.preprocessing.base import MAX_USER_LOOKUPS_PER_CALL
+    from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
+
+    ids = [*range(MAX_USER_LOOKUPS_PER_CALL + 30), 0, 1, 2]
+    body = (
+        "<p>"
+        + "".join(
+            f'<ac:link><ri:user ri:account-id="acct-{i}" /></ac:link> ' for i in ids
+        )
+        + "</p>"
+    )
+    with patch(
+        "mcp_atlassian.confluence.pages.ConfluenceClient.__init__", return_value=None
+    ):
+        mixin = PagesMixin()
+    mixin.config = ConfluenceConfig(
+        url="https://confluence.example.com", auth_type="pat", personal_token="x"
+    )
+    client = MagicMock(
+        spec_set=[
+            "get_page_by_id",
+            "get_user_details_by_accountid",
+            "get_user_details_by_userkey",
+            "get_user_details_by_username",
+        ]
+    )
+    client.get_page_by_id.return_value = {
+        "id": "1",
+        "title": "Page",
+        "space": {"key": "TEST"},
+        "body": {"storage": {"value": body}},
+    }
+    client.get_user_details_by_accountid.side_effect = lambda ident: {
+        "displayName": f"Name {ident}"
+    }
+    mixin.confluence = client
+    mixin.preprocessor = ConfluencePreprocessor(base_url=mixin.config.url)
+
+    page = mixin.get_page_content("1")
+
+    lookups = client.get_user_details_by_accountid
+    assert lookups.call_count == MAX_USER_LOOKUPS_PER_CALL
+    assert len({c.args for c in lookups.call_args_list}) == lookups.call_count
+    assert "@Name acct-0" in page.content

@@ -160,6 +160,7 @@ JIRA_SCOPE_POLICY = ScopePolicy(
             "validate_only",
             "attachments",
             "attachments_base64",
+            "decode_text",
             "transition",
             "comment",
             "comment_visibility",

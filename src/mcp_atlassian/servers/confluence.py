@@ -37,6 +37,7 @@ from mcp_atlassian.utils.media import (
     is_image_attachment,
 )
 from mcp_atlassian.utils.truncation import is_truncated, more_certainly_exist
+from mcp_atlassian.utils.urls import path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -211,7 +212,7 @@ def _get_attachment_metadata(
     if v2_adapter:
         return v2_adapter.get_attachment_by_id(attachment_id)
     base_url = confluence_fetcher.config.url.rstrip("/")
-    url = f"{base_url}/rest/api/content/{attachment_id}"
+    url = f"{base_url}/rest/api/content/{path_segment(attachment_id)}"
     resp_meta = confluence_fetcher.confluence._session.get(url)
     resp_meta.raise_for_status()
     return resp_meta.json()
@@ -1347,14 +1348,32 @@ async def add_comment(
     page_id: Annotated[
         str, Field(description="The ID of the page to add a comment to")
     ],
-    body: Annotated[str, Field(description="The comment content in Markdown format")],
+    body: Annotated[
+        str,
+        Field(
+            description="The comment content. Markdown unless content_format says otherwise"
+        ),
+    ],
+    content_format: Annotated[
+        str,
+        Field(
+            description=(
+                "(Optional) Format of body. "
+                "Options: 'markdown' (default) or 'storage' "
+                "(raw Confluence storage XML). Use 'storage' to insert "
+                "macros or elements that markdown cannot express."
+            ),
+            default="markdown",
+        ),
+    ] = "markdown",
 ) -> str:
     """Add a comment to a Confluence page.
 
     Args:
         ctx: The FastMCP context.
         page_id: The ID of the page to add a comment to.
-        body: The comment content in Markdown format.
+        body: The comment content (format depends on content_format).
+        content_format: Format of body ('markdown' or 'storage').
 
     Returns:
         JSON string representing the created comment.
@@ -1365,7 +1384,10 @@ async def add_comment(
     confluence_fetcher = await get_confluence_fetcher(ctx)
     try:
         comment = await run_fetcher_call(
-            confluence_fetcher.add_comment, page_id=page_id, content=body
+            confluence_fetcher.add_comment,
+            page_id=page_id,
+            content=body,
+            content_format=content_format,
         )
         if comment:
             comment_data = comment.to_simplified_dict()
@@ -1400,14 +1422,32 @@ async def reply_to_comment(
     comment_id: Annotated[
         str, Field(description="The ID of the parent comment to reply to")
     ],
-    body: Annotated[str, Field(description="The reply content in Markdown format")],
+    body: Annotated[
+        str,
+        Field(
+            description="The reply content. Markdown unless content_format says otherwise"
+        ),
+    ],
+    content_format: Annotated[
+        str,
+        Field(
+            description=(
+                "(Optional) Format of body. "
+                "Options: 'markdown' (default) or 'storage' "
+                "(raw Confluence storage XML). Use 'storage' to insert "
+                "macros or elements that markdown cannot express."
+            ),
+            default="markdown",
+        ),
+    ] = "markdown",
 ) -> str:
     """Reply to an existing comment thread on a Confluence page.
 
     Args:
         ctx: The FastMCP context.
         comment_id: The ID of the parent comment to reply to.
-        body: The reply content in Markdown format.
+        body: The reply content (format depends on content_format).
+        content_format: Format of body ('markdown' or 'storage').
 
     Returns:
         JSON string representing the created reply comment.
@@ -1418,7 +1458,10 @@ async def reply_to_comment(
     confluence_fetcher = await get_confluence_fetcher(ctx)
     try:
         comment = await run_fetcher_call(
-            confluence_fetcher.reply_to_comment, comment_id=comment_id, content=body
+            confluence_fetcher.reply_to_comment,
+            comment_id=comment_id,
+            content=body,
+            content_format=content_format,
         )
         if comment:
             comment_data = comment.to_simplified_dict()
@@ -1505,7 +1548,12 @@ async def add_inline_comment(
     page_id: Annotated[
         str, Field(description="The ID of the page to add the inline comment to")
     ],
-    body: Annotated[str, Field(description="The comment content in Markdown format")],
+    body: Annotated[
+        str,
+        Field(
+            description="The comment content. Markdown unless content_format says otherwise"
+        ),
+    ],
     text_selection: Annotated[
         str,
         Field(
@@ -1535,18 +1583,31 @@ async def add_inline_comment(
             ge=0,
         ),
     ] = 0,
+    content_format: Annotated[
+        str,
+        Field(
+            description=(
+                "(Optional) Format of body. "
+                "Options: 'markdown' (default) or 'storage' "
+                "(raw Confluence storage XML). Use 'storage' to insert "
+                "macros or elements that markdown cannot express."
+            ),
+            default="markdown",
+        ),
+    ] = "markdown",
 ) -> str:
     """Add an inline comment anchored to a text selection on a page.
 
     Args:
         ctx: The FastMCP context.
         page_id: The ID of the page to add the inline comment to.
-        body: The comment content in Markdown format.
+        body: The comment content (format depends on content_format).
         text_selection: The exact text on the page to anchor the comment to.
         text_selection_match_count: Total occurrences of the selected text on the
             page.
         text_selection_match_index: Zero-based index of which occurrence to anchor
             to.
+        content_format: Format of body ('markdown' or 'storage').
 
     Returns:
         JSON string representing the created inline comment.
@@ -1563,6 +1624,7 @@ async def add_inline_comment(
             text_selection=text_selection,
             text_selection_match_count=text_selection_match_count,
             text_selection_match_index=text_selection_match_index,
+            content_format=content_format,
         )
         if comment:
             response = {
