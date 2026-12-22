@@ -1208,8 +1208,28 @@ class ConfluencePreprocessor(BasePreprocessor):
                 path = root_dir / "temp.md"
                 path.write_text(markdown_content, encoding="utf-8")
 
-                # Parse the HTML into an element tree
+                # md2conf's XML parser drops whitespace-only tails between
+                # adjacent emphasis tags. A character reference survives parsing.
+                html_content = re.sub(
+                    r"(</(?:strong|em)>) +(?=<(?:strong|em)>)",
+                    r"\1&#32;",
+                    html_content,
+                )
                 root = elements_from_strings([html_content])
+                # md2conf strips trailing whitespace. Python-Markdown already
+                # removed the fence newline, so protect any further blank lines
+                # and the newline needed before the closing fence on readback.
+                code_end = None
+                for code in root.iterfind(".//pre/code"):
+                    if code.get("class") == "language-c++":
+                        code.set("class", "language-cpp")
+                    if code.text and code.text.endswith("\n"):
+                        if code_end is None:
+                            source = html.unescape(html_content)
+                            code_end = "\ue001"
+                            while code_end in source:
+                                code_end += code_end
+                        code.text += "\n" + code_end
 
                 parsed_url = urlparse(self.base_url)
                 base_path = parsed_url.path or "/wiki/"
@@ -1246,6 +1266,8 @@ class ConfluencePreprocessor(BasePreprocessor):
                 storage_format = self._fix_attachment_images(
                     str(elements_to_string(root))
                 )
+                if code_end is not None:
+                    storage_format = storage_format.replace(code_end + "]]>", "]]>")
                 if task_marker_prefix is not None:
                     storage_format = self._restore_task_list_markers(
                         storage_format, task_marker_prefix
