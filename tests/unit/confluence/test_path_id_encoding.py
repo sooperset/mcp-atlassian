@@ -158,6 +158,27 @@ _CASES = [
         id="v2_get_page",
     ),
     pytest.param(
+        _cloud_basic,
+        lambda f, i: f.get_page_content(i),
+        "GET",
+        "/wiki/api/v2/pages/{id}",
+        id="cloud_basic_v2_get_page",
+    ),
+    pytest.param(
+        _cloud_basic,
+        lambda f, i: f.get_page_history(i, 1),
+        "GET",
+        "/wiki/api/v2/pages/{id}",
+        id="cloud_basic_v2_page_by_version",
+    ),
+    pytest.param(
+        _cloud_basic,
+        lambda f, i: f._get_page_emoji(i),
+        "GET",
+        "/wiki/api/v2/pages/{id}/properties",
+        id="cloud_basic_v2_get_properties",
+    ),
+    pytest.param(
         _cloud_oauth,
         lambda f, i: f._v2_adapter.update_page(i, "t", "<p>x</p>"),
         "PUT",
@@ -352,7 +373,7 @@ _LIBRARY_CASES = [
     pytest.param(
         lambda f, i: f.get_page_content(i),
         "GET",
-        "/wiki/rest/api/content/{id}",
+        "/wiki/api/v2/pages/{id}",
         id="get_page",
     ),
     pytest.param(

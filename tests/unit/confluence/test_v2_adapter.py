@@ -93,6 +93,79 @@ class TestConfluenceV2Adapter:
         with pytest.raises(ValueError, match="Failed to get page '999999'"):
             v2_adapter.get_page("999999")
 
+    def test_get_page_auth_error_is_reraised(self, v2_adapter, mock_session):
+        """401/403 stay HTTPError so auth handling can catch them."""
+        mock_response = Mock()
+        mock_response.status_code = 401
+        mock_response.text = "Unauthorized"
+        mock_response.raise_for_status.side_effect = HTTPError(response=mock_response)
+        mock_session.get.return_value = mock_response
+
+        with pytest.raises(HTTPError):
+            v2_adapter.get_page("123456")
+
+    def test_get_page_by_title_success(self, v2_adapter, mock_session):
+        """Title lookup uses space ID, then loads the matching page."""
+        space_list = Mock()
+        space_list.status_code = 200
+        space_list.json.return_value = {
+            "results": [{"id": "789", "key": "TEST", "name": "Test"}]
+        }
+        page_list = Mock()
+        page_list.status_code = 200
+        page_list.json.return_value = {
+            "results": [{"id": "123456", "title": "Test Page"}]
+        }
+        page_response = Mock()
+        page_response.status_code = 200
+        page_response.json.return_value = {
+            "id": "123456",
+            "status": "current",
+            "title": "Test Page",
+            "spaceId": "789",
+            "version": {"number": 2},
+            "body": {"storage": {"value": "<p>Hello</p>", "representation": "storage"}},
+        }
+        space_response = Mock()
+        space_response.status_code = 200
+        space_response.json.return_value = {"key": "TEST", "name": "Test"}
+        mock_session.get.side_effect = [
+            space_list,
+            page_list,
+            page_response,
+            space_response,
+        ]
+
+        result = v2_adapter.get_page_by_title("TEST", "Test Page")
+
+        assert result is not None
+        assert result["id"] == "123456"
+        assert result["title"] == "Test Page"
+        assert result["body"]["storage"]["value"] == "<p>Hello</p>"
+        mock_session.get.assert_any_call(
+            "https://example.atlassian.net/wiki/api/v2/pages",
+            params={
+                "space-id": "789",
+                "title": "Test Page",
+                "status": "current",
+                "limit": 1,
+            },
+        )
+
+    def test_get_page_by_title_not_found(self, v2_adapter, mock_session):
+        """An empty title listing returns None."""
+        space_list = Mock()
+        space_list.status_code = 200
+        space_list.json.return_value = {
+            "results": [{"id": "789", "key": "TEST", "name": "Test"}]
+        }
+        page_list = Mock()
+        page_list.status_code = 200
+        page_list.json.return_value = {"results": []}
+        mock_session.get.side_effect = [space_list, page_list]
+
+        assert v2_adapter.get_page_by_title("TEST", "Missing") is None
+
     def test_get_page_with_minimal_response(self, v2_adapter, mock_session):
         """Test page retrieval with minimal v2 response."""
         # Mock the v2 API response without optional fields
@@ -864,6 +937,17 @@ class TestConfluenceV2AdapterPageByVersion:
         mock_session.get.return_value = response
 
         with pytest.raises(ValueError, match="Failed to get page '1' version 7"):
+            v2_adapter.get_page_by_version("1", 7)
+
+    def test_auth_error_is_reraised(self, v2_adapter, mock_session):
+        """401/403 stay HTTPError so auth handling can catch them."""
+        response = Mock()
+        response.status_code = 403
+        response.text = "Forbidden"
+        response.raise_for_status.side_effect = HTTPError(response=response)
+        mock_session.get.return_value = response
+
+        with pytest.raises(HTTPError):
             v2_adapter.get_page_by_version("1", 7)
 
 

@@ -286,21 +286,17 @@ class PagesMixin(ConfluenceClient):
             Exception: If there is an error retrieving the page
         """
         try:
-            # Use v2 API for OAuth, v1 API for token/basic auth
-            v2_adapter = self._v2_adapter
+            # Cloud retired GET /rest/api/content/{id} (410 Gone). v2 exists
+            # only on Cloud, so Server/DC stays on the v1 client.
+            v2_adapter = self._cloud_v2_adapter()
             if v2_adapter:
-                logger.debug(
-                    f"Using v2 API for OAuth authentication to get page '{page_id}'"
-                )
+                logger.debug(f"Using v2 API to get page '{page_id}'")
                 page = v2_adapter.get_page(
                     page_id=page_id,
                     expand="body.storage,version,space,children.attachment,history",
                 )
             else:
-                logger.debug(
-                    "Using v1 API for token/basic"
-                    f" authentication to get page '{page_id}'"
-                )
+                logger.debug(f"Using v1 API to get page '{page_id}'")
                 page = self.confluence.get_page_by_id(
                     page_id=path_segment(page_id),
                     expand="body.storage,version,space,children.attachment,history",
@@ -406,12 +402,12 @@ class PagesMixin(ConfluenceClient):
             The emoji character if set, None otherwise
         """
         try:
-            # Use v2 API for OAuth authentication
-            v2_adapter = self._v2_adapter
+            # Cloud page reads use v2, including emoji properties.
+            v2_adapter = self._cloud_v2_adapter()
             if v2_adapter:
                 return v2_adapter.get_page_emoji(page_id)
 
-            # For token/basic auth, use v1 API via atlassian library
+            # Server/DC: v1 API via atlassian library
             properties = self.confluence.get_page_properties(path_segment(page_id))
             if not properties:
                 return None
@@ -666,10 +662,17 @@ class PagesMixin(ConfluenceClient):
             ConfluencePage model containing the page content and metadata, or None if not found
         """
         try:
-            # Directly try to find the page by title
-            page = self.confluence.get_page_by_title(
-                space_key, title, expand="body.storage,version"
-            )
+            page: Any
+            v2_adapter = self._cloud_v2_adapter()
+            if v2_adapter:
+                logger.debug(
+                    f"Using v2 API to get page '{title}' in space '{space_key}'"
+                )
+                page = v2_adapter.get_page_by_title(space_key, title)
+            else:
+                page = self.confluence.get_page_by_title(
+                    space_key, title, expand="body.storage,version"
+                )
             if isinstance(page, dict) and isinstance(page.get("results"), list):
                 page = page["results"][0] if page["results"] else None
 
@@ -1622,11 +1625,10 @@ class PagesMixin(ConfluenceClient):
             Exception: If there is an error getting page history
         """
         try:
-            v2_adapter = self._v2_adapter
+            v2_adapter = self._cloud_v2_adapter()
             if v2_adapter:
                 logger.debug(
-                    "Using v2 API for OAuth authentication"
-                    " to get page history for"
+                    "Using v2 API to get page history for"
                     f" '{page_id}' version {version}"
                 )
                 page = v2_adapter.get_page_by_version(
@@ -1635,11 +1637,7 @@ class PagesMixin(ConfluenceClient):
                     expand="body.storage,version,space,children.attachment,history",
                 )
             else:
-                logger.debug(
-                    "Using v1 API for token/basic"
-                    " authentication to get page history"
-                    f" for '{page_id}'"
-                )
+                logger.debug(f"Using v1 API to get page history for '{page_id}'")
                 page = self.confluence.get_page_by_id(
                     page_id=path_segment(page_id),
                     status="historical",
