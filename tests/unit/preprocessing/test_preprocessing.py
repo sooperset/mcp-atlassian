@@ -2245,6 +2245,28 @@ class TestPlainTextAngleBrackets:
         assert preprocessor.clean_jira_text("a<script>e()</script> b") == "a b"
         assert preprocessor.clean_jira_text("a<!-- c --> b") == "a b"
 
+    @pytest.mark.parametrize(
+        "tag",
+        [
+            "<iframe src=//x>",
+            "<iframe a<b src=//x>",
+            "<image src=//x>",
+            "<link href=x>",
+            "<svg/onload=e()>",
+            '<x title=">" onfocus=e()>',
+        ],
+    )
+    def test_clean_jira_text_drops_unclosed_tag_with_attribute(
+        self, preprocessor, tag: str
+    ):
+        """HTML that loads or runs something is dropped without a closing tag."""
+        assert preprocessor.clean_jira_text(f"a{tag} b") == "a b"
+
+    def test_clean_jira_text_keeps_placeholder_next_to_on_word(self, preprocessor):
+        """A word such as ``online=`` outside a tag is not an event handler."""
+        text = "Set online=true for <release>"
+        assert preprocessor.clean_jira_text(text) == text
+
     def test_clean_jira_text_parses_svg_and_math_children(self, preprocessor):
         """Child elements of SVG and MathML are markup, not placeholders."""
         assert preprocessor.clean_jira_text("<math><mi>x</mi></math>") == "x"

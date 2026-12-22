@@ -253,7 +253,7 @@ _HTML_ELEMENT_NAMES = frozenset(
     bdo big blink blockquote body br button canvas caption center cite code col
     colgroup data datalist dd del details dfn dialog dir div dl dt em embed
     fieldset figcaption figure font footer form frame frameset h1 h2 h3 h4 h5 h6
-    head header hgroup hr html i iframe img input ins kbd label legend li link
+    head header hgroup hr html i iframe image img input ins kbd label legend li link
     main map mark marquee math menu meta meter nav nobr noframes noscript object
     ol optgroup option output p param picture plaintext pre progress q rp rt
     ruby s samp script search section select slot small source span strike
@@ -262,14 +262,18 @@ _HTML_ELEMENT_NAMES = frozenset(
     """.split()
 )
 # Elements that are often written without a closing tag. Any other element counts
-# as HTML only if the text has its closing tag, because its name may also be a type
-# or a placeholder, as in ``List<Object>``, ``List<Map<K, V>>`` or ``<title>``.
-# A wrong guess then leaves a tag visible instead of losing text.
+# as HTML only if the text has its closing tag or gives it an attribute, because
+# its name may also be a type or a placeholder, as in ``List<Object>``,
+# ``List<Map<K, V>>`` or ``<title>``. A wrong guess then leaves a tag visible
+# instead of losing text.
 _UNCLOSED_ELEMENT_NAMES = frozenset("br dd div dt hr img li span td th tr wbr".split())
-# "<" and a whole tag name, which ends where the HTML parser ends it. So
-# ``<b@example.com>`` and ``<A, B>`` are not the elements "b" and "a". A name may
-# start with "?" to cover wildcards such as ``List<? extends Number>``.
+# "<" and a whole tag name, which ends where the HTML parser ends it, so
+# ``<b@example.com>`` and ``<A, B>`` are not the elements "b" and "a". It may
+# start with "?" to cover ``List<? extends Number>``.
 _TAG_OPENING_RE = re.compile(r"<(/?)([A-Za-z?][^\t\n\r\f /<>]*)")
+# A tag name and the character after it if attributes may follow.
+_TAG_ATTRIBUTES_RE = re.compile(r"<[A-Za-z][^\t\n\r\f />]*([\t\n\r\f /])?")
+_EVENT_HANDLER_RE = re.compile(r"[\s/\"']on[a-z]{3,}\s*=", re.IGNORECASE)
 
 
 def _extract_blocks(
@@ -453,22 +457,43 @@ def _contains_html_tag(text: str) -> bool:
 
 
 def _html_elements(text: str) -> set[str]:
-    """Return the names of the HTML elements that the text uses as markup."""
-    tags = [(slash, name.lower()) for slash, name in _TAG_OPENING_RE.findall(text)]
-    unambiguous = _UNCLOSED_ELEMENT_NAMES | {name for slash, name in tags if slash}
-    return {name for _, name in tags} & _HTML_ELEMENT_NAMES & unambiguous
+    """Return the names of the HTML elements that the text uses as HTML."""
+    found: set[str] = set()
+    certain = set(_UNCLOSED_ELEMENT_NAMES)
+    for piece in text.split(">"):
+        # A "=" before the ">" that ends a tag means that the tag has an attribute.
+        last_equals = piece.rfind("=")
+        for match in _TAG_OPENING_RE.finditer(piece):
+            name = match.group(2).lower()
+            found.add(name)
+            if match.group(1) or match.end() <= last_equals:
+                certain.add(name)
+    return found & certain & _HTML_ELEMENT_NAMES
+
+
+def _has_event_handler(text: str) -> bool:
+    """Return whether an attribute such as ``onload=`` follows a tag name.
+
+    It makes a tag with any name active in HTML. The end of the tag is not
+    checked, because a quoted attribute value may contain ">".
+    """
+    for match in _TAG_ATTRIBUTES_RE.finditer(text):
+        if match.group(1):
+            return _EVENT_HANDLER_RE.search(text, match.start(1)) is not None
+    return False
 
 
 def _has_html_markup(text: str) -> bool:
-    """Return whether the text has an HTML element, comment or declaration."""
-    return "<!" in text or bool(_html_elements(text))
+    """Return whether the text has HTML: a tag, comment or event handler."""
+    return "<!" in text or _has_event_handler(text) or bool(_html_elements(text))
 
 
 def _escape_non_html_tokens(text: str) -> str:
     """Escape tokens such as ``<release>`` so the HTML parser keeps them."""
     elements = _html_elements(text)
-    if elements & {"svg", "math"}:
-        # Their child elements, such as <path>, are not in the element list.
+    # The children of <svg> and <math>, such as <path>, are not in the element
+    # list, and a tag with an event handler must be dropped whatever its name is.
+    if elements & {"svg", "math"} or _has_event_handler(text):
         return text
 
     def escape(match: re.Match[str]) -> str:
