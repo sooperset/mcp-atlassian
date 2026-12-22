@@ -70,6 +70,64 @@ class TestPagesMixin:
         assert result.attachments[0].id is not None
         assert result.attachments[1].id is not None
 
+    @staticmethod
+    def _make_http_error(status_code, message="Gone"):
+        response = MagicMock(status_code=status_code)
+        return HTTPError(message, response=response)
+
+    @pytest.mark.parametrize("wrap_in_api_error", [False, True])
+    def test_get_page_content_cloud_falls_back_to_v2_on_410(
+        self, pages_mixin, wrap_in_api_error
+    ):
+        """Fall back to v2 API when v1 get_page_by_id returns 410 Gone on Cloud."""
+        page_id = "987654321"
+        pages_mixin.config.url = "https://example.atlassian.net/wiki"
+        err = self._make_http_error(410, "This deprecated endpoint has been removed.")
+        pages_mixin.confluence.get_page_by_id.side_effect = (
+            ApiError("GoneException", reason=err) if wrap_in_api_error else err
+        )
+        with patch("mcp_atlassian.confluence.pages.ConfluenceV2Adapter") as v2_cls:
+            v2_cls.return_value.get_page.return_value = {
+                "id": page_id,
+                "title": "Cloud V2 Fallback Page",
+                "body": {"storage": {"value": "<p>Fallback content</p>"}},
+                "space": {"key": "PROJ", "id": "42"},
+                "version": {"number": 2},
+            }
+            result = pages_mixin.get_page_content(page_id, convert_to_markdown=True)
+
+        v2_cls.assert_called_once_with(
+            session=pages_mixin.confluence._session,
+            base_url="https://example.atlassian.net/wiki",
+        )
+        v2_cls.return_value.get_page.assert_called_once_with(
+            page_id=page_id,
+            expand="body.storage,version,space,children.attachment,history",
+        )
+        assert isinstance(result, ConfluencePage)
+        assert (result.id, result.title) == (page_id, "Cloud V2 Fallback Page")
+        assert result.content == "Processed Markdown"
+
+    @pytest.mark.parametrize(
+        ("url", "status_code", "message"),
+        [
+            ("https://example.atlassian.net/wiki", 404, "Not Found"),
+            ("https://confluence.example.com", 410, "Gone"),
+        ],
+    )
+    def test_get_page_content_no_v2_fallback_for_non_410_or_server(
+        self, pages_mixin, url, status_code, message
+    ):
+        """Do not fall back to v2 on non-410 errors or Server/DC instances."""
+        pages_mixin.config.url = url
+        pages_mixin.confluence.get_page_by_id.side_effect = self._make_http_error(
+            status_code, message
+        )
+        with patch("mcp_atlassian.confluence.pages.ConfluenceV2Adapter") as v2_cls:
+            with pytest.raises(HTTPError, match=message):
+                pages_mixin.get_page_content("987654321")
+        v2_cls.assert_not_called()
+
     def test_get_page_ancestors(self, pages_mixin):
         """Test getting page ancestors (parent pages)."""
         # Arrange
@@ -1858,6 +1916,29 @@ class TestPagesMixin:
         # Act/Assert - should propagate the HTTPError
         with pytest.raises(HTTPError, match="Internal Server Error"):
             pages_mixin.get_page_history(page_id, version)
+
+    def test_get_page_history_cloud_falls_back_to_v2_on_410(self, pages_mixin):
+        """Fall back to v2 API when v1 get_page_by_id returns 410 Gone on Cloud."""
+        page_id, version = "987654321", 2
+        pages_mixin.config.url = "https://example.atlassian.net/wiki"
+        pages_mixin.confluence.get_page_by_id.side_effect = self._make_http_error(410)
+        with patch("mcp_atlassian.confluence.pages.ConfluenceV2Adapter") as v2_cls:
+            v2_cls.return_value.get_page_by_version.return_value = {
+                "id": page_id,
+                "title": "Historical Fallback Page",
+                "space": {"key": "PROJ", "id": "42"},
+                "version": {"number": version},
+                "body": {"storage": {"value": "<p>Old content</p>"}},
+            }
+            result = pages_mixin.get_page_history(page_id, version)
+
+        v2_cls.return_value.get_page_by_version.assert_called_once_with(
+            page_id=page_id,
+            version=version,
+            expand="body.storage,version,space,children.attachment,history",
+        )
+        assert isinstance(result, ConfluencePage)
+        assert result.version is not None and result.version.number == version
 
     def test_get_page_history_includes_emoji_v1(self, pages_mixin):
         """Test that emoji is fetched and included in historical version result."""

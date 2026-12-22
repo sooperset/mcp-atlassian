@@ -87,8 +87,8 @@ _READ_BACK_ATTEMPTS = 3
 _READ_BACK_DELAY_SECONDS = 1.0
 
 
-def _is_not_found(error: BaseException) -> bool:
-    """Whether an error, or one of the errors behind it, is an HTTP 404.
+def _is_http_status(error: BaseException, status_code: int) -> bool:
+    """Whether an error, or one of the errors behind it, has ``status_code``.
 
     The HTTP error can be the cause, the context, or the ``reason`` of an
     ``ApiError``, depending on which client raised it.
@@ -100,9 +100,14 @@ def _is_not_found(error: BaseException) -> bool:
         for candidate in (current, getattr(current, "reason", None)):
             response = getattr(candidate, "response", None)
             if isinstance(candidate, HTTPError) and response is not None:
-                return response.status_code == 404
+                return bool(response.status_code == status_code)
         current = current.__cause__ or current.__context__
     return False
+
+
+def _is_not_found(error: BaseException) -> bool:
+    """Whether an error, or one of the errors behind it, is an HTTP 404."""
+    return _is_http_status(error, 404)
 
 
 class PagesMixin(ConfluenceClient):
@@ -287,6 +292,7 @@ class PagesMixin(ConfluenceClient):
         """
         try:
             # Use v2 API for OAuth, v1 API for token/basic auth
+            expand = "body.storage,version,space,children.attachment,history"
             v2_adapter = self._v2_adapter
             if v2_adapter:
                 logger.debug(
@@ -294,17 +300,30 @@ class PagesMixin(ConfluenceClient):
                 )
                 page = v2_adapter.get_page(
                     page_id=page_id,
-                    expand="body.storage,version,space,children.attachment,history",
+                    expand=expand,
                 )
             else:
                 logger.debug(
                     "Using v1 API for token/basic"
                     f" authentication to get page '{page_id}'"
                 )
-                page = self.confluence.get_page_by_id(
-                    page_id=path_segment(page_id),
-                    expand="body.storage,version,space,children.attachment,history",
-                )
+                try:
+                    page = self.confluence.get_page_by_id(
+                        page_id=path_segment(page_id),
+                        expand=expand,
+                    )
+                except (HTTPError, ApiError) as v1_error:
+                    if not _is_http_status(v1_error, 410):
+                        raise
+                    cloud_v2_adapter = self._cloud_v2_adapter()
+                    if not cloud_v2_adapter:
+                        raise
+                    logger.info(
+                        "v1 get_page_by_id returned 410 Gone for page '%s'; "
+                        "falling back to Confluence REST API v2",
+                        page_id,
+                    )
+                    page = cloud_v2_adapter.get_page(page_id=page_id, expand=expand)
 
             # Check if API returned an error string
             if isinstance(page, str):
@@ -1622,6 +1641,7 @@ class PagesMixin(ConfluenceClient):
             Exception: If there is an error getting page history
         """
         try:
+            expand = "body.storage,version,space,children.attachment,history"
             v2_adapter = self._v2_adapter
             if v2_adapter:
                 logger.debug(
@@ -1632,7 +1652,7 @@ class PagesMixin(ConfluenceClient):
                 page = v2_adapter.get_page_by_version(
                     page_id=page_id,
                     version=version,
-                    expand="body.storage,version,space,children.attachment,history",
+                    expand=expand,
                 )
             else:
                 logger.debug(
@@ -1640,12 +1660,28 @@ class PagesMixin(ConfluenceClient):
                     " authentication to get page history"
                     f" for '{page_id}'"
                 )
-                page = self.confluence.get_page_by_id(
-                    page_id=path_segment(page_id),
-                    status="historical",
-                    version=version,
-                    expand="body.storage,version,space,children.attachment,history",
-                )
+                try:
+                    page = self.confluence.get_page_by_id(
+                        page_id=path_segment(page_id),
+                        status="historical",
+                        version=version,
+                        expand=expand,
+                    )
+                except (HTTPError, ApiError) as v1_error:
+                    if not _is_http_status(v1_error, 410):
+                        raise
+                    cloud_v2_adapter = self._cloud_v2_adapter()
+                    if not cloud_v2_adapter:
+                        raise
+                    logger.info(
+                        "v1 get_page_by_id returned 410 Gone for page '%s' "
+                        "version %s; falling back to Confluence REST API v2",
+                        page_id,
+                        version,
+                    )
+                    page = cloud_v2_adapter.get_page_by_version(
+                        page_id=page_id, version=version, expand=expand
+                    )
 
             if isinstance(page, str):
                 error_msg = f"API returned error response: {page[:500]}"
