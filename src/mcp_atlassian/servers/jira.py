@@ -5011,10 +5011,12 @@ async def get_issue_development_info(
         str | None,
         Field(
             description=(
-                "(Optional) Filter by application type (case-sensitive). "
-                "Examples: 'stash' (Bitbucket Server), 'bitbucket', 'GitHub', "
-                "'githube' (GitHub Enterprise Server), 'GitLab'. If omitted, "
-                "types are discovered automatically."
+                "(Optional) Filter by application type. Examples: 'stash' "
+                "(Bitbucket Server), 'bitbucket', 'GitHub', 'githube' "
+                "(GitHub Enterprise Server), 'GitLab', or a Connect instance "
+                "key such as 'oAuth-com.github.integration.production'. "
+                "Display names are matched against the dev-status summary. "
+                "Omit to discover types automatically."
             )
         ),
     ] = None,
@@ -5079,10 +5081,12 @@ async def get_issues_development_info(
         str | None,
         Field(
             description=(
-                "(Optional) Filter by application type (case-sensitive). "
-                "Examples: 'stash' (Bitbucket Server), 'bitbucket', 'GitHub', "
-                "'githube' (GitHub Enterprise Server), 'GitLab'. If omitted, "
-                "types are discovered automatically."
+                "(Optional) Filter by application type. Examples: 'stash' "
+                "(Bitbucket Server), 'bitbucket', 'GitHub', 'githube' "
+                "(GitHub Enterprise Server), 'GitLab', or a Connect instance "
+                "key such as 'oAuth-com.github.integration.production'. "
+                "Display names are matched against the dev-status summary. "
+                "Omit to discover types automatically."
             )
         ),
     ] = None,

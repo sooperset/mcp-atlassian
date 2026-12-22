@@ -551,3 +551,241 @@ class TestDevelopmentMixin:
         assert development_mixin.jira._session.get.call_count >= 2
         for call in development_mixin.jira._session.get.call_args_list:
             assert "verify" not in call.kwargs
+
+    def _connect_github_summary(self) -> dict:
+        """Summary payload for GitHub for Jira Connect integrations."""
+        return {
+            "summary": {
+                "pullrequest": {
+                    "byInstanceType": {
+                        "oAuth-com.github.integration.production": {
+                            "count": 20,
+                            "name": "GitHub",
+                        }
+                    }
+                },
+                "branch": {
+                    "byInstanceType": {
+                        "oAuth-com.github.integration.production": {
+                            "count": 5,
+                            "name": "GitHub",
+                        }
+                    }
+                },
+                "repository": {
+                    "byInstanceType": {
+                        "oAuth-com.github.integration.production": {
+                            "count": 5,
+                            "name": "GitHub",
+                        }
+                    }
+                },
+            }
+        }
+
+    def test_explicit_github_resolves_connect_instance_with_data_type(
+        self, development_mixin, mock_dev_status_response
+    ):
+        """Explicit GitHub maps to the Connect instance key when data_type is set."""
+        development_mixin.jira.get_issue.return_value = {
+            "id": "12345",
+            "key": "TEST-123",
+        }
+        summary_response = MagicMock(status_code=200)
+        summary_response.json.return_value = self._connect_github_summary()
+        detail_response = MagicMock(status_code=200)
+        detail_response.json.return_value = mock_dev_status_response
+        development_mixin.jira._session.get.side_effect = [
+            summary_response,
+            detail_response,
+        ]
+
+        result = development_mixin.get_issue_development_info(
+            "TEST-123", application_type="GitHub", data_type="pullrequest"
+        )
+
+        request_params = [
+            call.kwargs["params"]
+            for call in development_mixin.jira._session.get.call_args_list
+        ]
+        assert request_params == [
+            {"issueId": "12345"},
+            {
+                "issueId": "12345",
+                "applicationType": "oAuth-com.github.integration.production",
+                "dataType": "pullrequest",
+            },
+        ]
+        assert len(result["pullRequests"]) == 1
+
+    def test_explicit_github_resolves_connect_instance_without_data_type(
+        self, development_mixin, mock_dev_status_response
+    ):
+        """Explicit GitHub without data_type queries each data type separately."""
+        development_mixin.jira.get_issue.return_value = {
+            "id": "12345",
+            "key": "TEST-123",
+        }
+        summary_response = MagicMock(status_code=200)
+        summary_response.json.return_value = self._connect_github_summary()
+        detail_response = MagicMock(status_code=200)
+        detail_response.json.return_value = mock_dev_status_response
+        empty_response = MagicMock(status_code=200)
+        empty_response.json.return_value = {"detail": []}
+        development_mixin.jira._session.get.side_effect = [
+            summary_response,
+            detail_response,
+            empty_response,
+            empty_response,
+        ]
+
+        result = development_mixin.get_issue_development_info(
+            "TEST-123", application_type="github"
+        )
+
+        request_params = [
+            call.kwargs["params"]
+            for call in development_mixin.jira._session.get.call_args_list
+        ]
+        assert request_params == [
+            {"issueId": "12345"},
+            {
+                "issueId": "12345",
+                "applicationType": "oAuth-com.github.integration.production",
+                "dataType": "pullrequest",
+            },
+            {
+                "issueId": "12345",
+                "applicationType": "oAuth-com.github.integration.production",
+                "dataType": "branch",
+            },
+            {
+                "issueId": "12345",
+                "applicationType": "oAuth-com.github.integration.production",
+                "dataType": "repository",
+            },
+        ]
+        assert all("dataType" in params for params in request_params[1:])
+        assert len(result["pullRequests"]) == 1
+
+    def test_explicit_connect_instance_key_queries_that_key(
+        self, development_mixin, mock_dev_status_response
+    ):
+        """An exact Connect instance key is queried without rewriting."""
+        development_mixin.jira.get_issue.return_value = {
+            "id": "12345",
+            "key": "TEST-123",
+        }
+        summary_response = MagicMock(status_code=200)
+        summary_response.json.return_value = self._connect_github_summary()
+        detail_response = MagicMock(status_code=200)
+        detail_response.json.return_value = mock_dev_status_response
+        development_mixin.jira._session.get.side_effect = [
+            summary_response,
+            detail_response,
+        ]
+
+        result = development_mixin.get_issue_development_info(
+            "TEST-123",
+            application_type="oAuth-com.github.integration.production",
+            data_type="pullrequest",
+        )
+
+        assert development_mixin.jira._session.get.call_args_list[1].kwargs[
+            "params"
+        ] == {
+            "issueId": "12345",
+            "applicationType": "oAuth-com.github.integration.production",
+            "dataType": "pullrequest",
+        }
+        assert len(result["pullRequests"]) == 1
+
+    def test_explicit_stash_still_queries_stash(
+        self, development_mixin, mock_dev_status_response
+    ):
+        """Exact Server/DC application types continue to query the same key."""
+        development_mixin.jira.get_issue.return_value = {
+            "id": "12345",
+            "key": "TEST-123",
+        }
+        summary_response = MagicMock(status_code=200)
+        summary_response.json.return_value = {
+            "summary": {
+                "pullrequest": {
+                    "byInstanceType": {
+                        "stash": {"count": 1, "name": "Bitbucket Server"}
+                    }
+                }
+            }
+        }
+        detail_response = MagicMock(status_code=200)
+        detail_response.json.return_value = mock_dev_status_response
+        development_mixin.jira._session.get.side_effect = [
+            summary_response,
+            detail_response,
+        ]
+
+        result = development_mixin.get_issue_development_info(
+            "TEST-123", application_type="stash", data_type="pullrequest"
+        )
+
+        assert development_mixin.jira._session.get.call_args_list[1].kwargs[
+            "params"
+        ] == {
+            "issueId": "12345",
+            "applicationType": "stash",
+            "dataType": "pullrequest",
+        }
+        assert len(result["pullRequests"]) == 1
+
+    def test_omitted_application_type_discovers_connect_instance(
+        self, development_mixin, mock_dev_status_response
+    ):
+        """Omitting application_type still discovers Connect instance keys."""
+        development_mixin.jira.get_issue.return_value = {
+            "id": "12345",
+            "key": "TEST-123",
+        }
+        summary_response = MagicMock(status_code=200)
+        summary_response.json.return_value = self._connect_github_summary()
+        detail_response = MagicMock(status_code=200)
+        detail_response.json.return_value = mock_dev_status_response
+        empty_response = MagicMock(status_code=200)
+        empty_response.json.return_value = {"detail": []}
+        development_mixin.jira._session.get.side_effect = [
+            summary_response,
+            detail_response,
+            empty_response,
+            empty_response,
+        ]
+
+        result = development_mixin.get_issue_development_info("TEST-123")
+
+        assert (
+            development_mixin.jira._session.get.call_args_list[1].kwargs["params"][
+                "applicationType"
+            ]
+            == "oAuth-com.github.integration.production"
+        )
+        assert len(result["pullRequests"]) == 1
+
+    def test_non_matching_application_type_returns_empty(self, development_mixin):
+        """An application_type that matches no summary entry returns empty data."""
+        development_mixin.jira.get_issue.return_value = {
+            "id": "12345",
+            "key": "TEST-123",
+        }
+        summary_response = MagicMock(status_code=200)
+        summary_response.json.return_value = self._connect_github_summary()
+        development_mixin.jira._session.get.return_value = summary_response
+
+        result = development_mixin.get_issue_development_info(
+            "TEST-123", application_type="GitLab", data_type="pullrequest"
+        )
+
+        assert development_mixin.jira._session.get.call_count == 1
+        assert result["issue_key"] == "TEST-123"
+        assert result["pullRequests"] == []
+        assert result["branches"] == []
+        assert result["commits"] == []
+        assert "error" not in result
