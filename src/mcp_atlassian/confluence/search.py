@@ -146,8 +146,8 @@ class SearchMixin(ConfluenceClient):
                         # Confluence Cloud truncates excerpts at a fixed length,
                         # which can split an astral code point (e.g. an emoji)
                         # and leave a lone surrogate. Drop it here, otherwise
-                        # the response fails UTF-8 JSON serialization and the
-                        # tool call never returns.
+                        # the excerpt cannot be encoded as UTF-8 and the whole
+                        # search fails.
                         excerpt = excerpt.encode("utf-8", errors="ignore").decode(
                             "utf-8"
                         )

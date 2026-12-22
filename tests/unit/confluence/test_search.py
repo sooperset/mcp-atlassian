@@ -10,6 +10,7 @@ from requests import HTTPError
 from mcp_atlassian.confluence.search import SearchMixin
 from mcp_atlassian.confluence.utils import quote_cql_identifier_if_needed
 from mcp_atlassian.exceptions import MCPAtlassianAuthenticationError
+from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
 
 
 class TestSearchMixin:
@@ -70,46 +71,44 @@ class TestSearchMixin:
         assert result[0].content == "Processed content"
 
     def test_search_strips_lone_surrogate_from_excerpt(self, search_mixin):
-        """A truncated emoji in an excerpt must not break the response.
+        """A truncated emoji in one excerpt must not break the whole search.
 
         Regression guard: Confluence Cloud cuts excerpts at a fixed length,
         and the cut can land inside an emoji, leaving a lone surrogate such as
-        ``\\ud83d``. That string cannot be encoded as UTF-8, so serializing
-        the result raised ``PydanticSerializationError`` and the tool call
-        never returned.
+        ``\\ud83d``. That string cannot be encoded as UTF-8, so HTML processing
+        of the excerpt raised and the search failed for every result. The real
+        preprocessor is used so the test runs the path that fails.
         """
+
+        def result_item(content_id, excerpt):
+            return {
+                "content": {
+                    "id": content_id,
+                    "title": f"Page {content_id}",
+                    "type": "page",
+                    "space": {"key": "SPACE", "name": "Test Space"},
+                    "version": {"number": 1},
+                },
+                "excerpt": excerpt,
+                "url": f"https://confluence.example.com/pages/{content_id}",
+            }
+
         search_mixin.confluence.cql.return_value = {
             "results": [
-                {
-                    "content": {
-                        "id": "123456789",
-                        "title": "Test Page",
-                        "type": "page",
-                        "space": {"key": "SPACE", "name": "Test Space"},
-                        "version": {"number": 1},
-                    },
-                    "excerpt": "Goal \ud83d",
-                    "url": "https://confluence.example.com/pages/123456789",
-                }
+                result_item("111", "fine"),
+                result_item("222", "Goal \ud83d"),
             ]
         }
-        # Echo the excerpt back so the assertion covers what reaches the model.
-        search_mixin.preprocessor.process_html_content.side_effect = (
-            lambda html, **kwargs: (html, html)
+        search_mixin.preprocessor = ConfluencePreprocessor(
+            base_url="https://confluence.example.com"
         )
 
         result = search_mixin.search("test query")
 
-        # The lone surrogate is gone before the excerpt is processed...
-        search_mixin.preprocessor.process_html_content.assert_called_once_with(
-            "Goal ",
-            space_key="SPACE",
-            confluence_client=search_mixin.confluence,
-        )
-        # ...and the result serializes to UTF-8 JSON without raising.
-        assert len(result) == 1
-        assert result[0].content == "Goal "
-        result[0].model_dump_json().encode("utf-8")
+        # Both results come back, and the lone surrogate is gone.
+        assert [page.content.strip() for page in result] == ["fine", "Goal"]
+        for page in result:
+            page.model_dump_json().encode("utf-8")
 
     def test_search_expands_content_metadata(self, search_mixin):
         """Search results should carry created/updated/author and version metadata.
