@@ -261,9 +261,15 @@ _HTML_ELEMENT_NAMES = frozenset(
     thead time title tr track tt u ul var video wbr xmp
     """.split()
 )
+# Elements that are often written without a closing tag. Any other element counts
+# as HTML only if the text has its closing tag, because its name may also be a type
+# or a placeholder, as in ``List<Object>``, ``List<Map<K, V>>`` or ``<title>``.
+# A wrong guess then leaves a tag visible instead of losing text.
+_UNCLOSED_ELEMENT_NAMES = frozenset("br dd div dt hr img li span td th tr wbr".split())
 # "<" and a whole tag name, which ends where the HTML parser ends it. So
-# ``<b@example.com>`` and ``<A, B>`` are not the elements "b" and "a".
-_TAG_OPENING_RE = re.compile(r"</?([A-Za-z][^\t\n\r\f /<>]*)")
+# ``<b@example.com>`` and ``<A, B>`` are not the elements "b" and "a". A name may
+# start with "?" to cover wildcards such as ``List<? extends Number>``.
+_TAG_OPENING_RE = re.compile(r"<(/?)([A-Za-z?][^\t\n\r\f /<>]*)")
 
 
 def _extract_blocks(
@@ -446,23 +452,27 @@ def _contains_html_tag(text: str) -> bool:
     return any("<" in piece[:-1] for piece in text.split(">")[:-1])
 
 
+def _html_elements(text: str) -> set[str]:
+    """Return the names of the HTML elements that the text uses as markup."""
+    tags = [(slash, name.lower()) for slash, name in _TAG_OPENING_RE.findall(text)]
+    unambiguous = _UNCLOSED_ELEMENT_NAMES | {name for slash, name in tags if slash}
+    return {name for _, name in tags} & _HTML_ELEMENT_NAMES & unambiguous
+
+
 def _has_html_markup(text: str) -> bool:
     """Return whether the text has an HTML element, comment or declaration."""
-    return (
-        "<!" in text
-        or "<?" in text
-        or any(
-            match.group(1).lower() in _HTML_ELEMENT_NAMES
-            for match in _TAG_OPENING_RE.finditer(text)
-        )
-    )
+    return "<!" in text or bool(_html_elements(text))
 
 
 def _escape_non_html_tokens(text: str) -> str:
     """Escape tokens such as ``<release>`` so the HTML parser keeps them."""
+    elements = _html_elements(text)
+    if elements & {"svg", "math"}:
+        # Their child elements, such as <path>, are not in the element list.
+        return text
 
     def escape(match: re.Match[str]) -> str:
-        if match.group(1).lower() in _HTML_ELEMENT_NAMES:
+        if match.group(2).lower() in elements:
             return match.group(0)
         return "&lt;" + match.group(0)[1:]
 

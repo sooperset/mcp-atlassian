@@ -349,14 +349,15 @@ def _protect_markdown_link_targets(text: str, store: Callable[[str], str]) -> st
     return _scan_sub(text, "[", convert)
 
 
-_URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+_URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*(?=:(?!:))")
 
 
 def _sub_markdown_autolinks(text: str, replace: Callable[[str], str]) -> str:
     r"""Replace Markdown autolinks with ``replace(target)`` in linear time.
 
-    An autolink is ``<scheme:...>`` or ``<user@host>``. Same as
-    ``<((?:[A-Za-z][A-Za-z0-9+.-]*:[^>\s]+|[^<>\s@]+@[^<>\s@]+))>``.
+    An autolink is ``<scheme:...>`` or ``<user@host>``, but not a C++ name such
+    as ``<std::string>``. Same as
+    ``<((?:[A-Za-z][A-Za-z0-9+.-]*:(?!:)[^>\s]+|[^<>\s@]+@[^<>\s@]+))>``.
     """
     url_end = _NextIndex(text, r"[>\s]")
     local_end = _NextIndex(text, r"[<>\s@]")
@@ -364,7 +365,7 @@ def _sub_markdown_autolinks(text: str, replace: Callable[[str], str]) -> str:
 
     def convert(start: int, _: int) -> tuple[int, int, str] | None:
         scheme = _URL_SCHEME.match(text, start + 1)
-        if scheme and text.startswith(":", scheme.end()):
+        if scheme:
             end = url_end(scheme.end() + 1)
             if scheme.end() + 1 < end < len(text) and text[end] == ">":
                 return start, end + 1, replace(text[start + 1 : end])

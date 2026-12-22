@@ -2212,6 +2212,16 @@ class TestPlainTextAngleBrackets:
                 "Pair<A, B> from <b@example.com>",
                 id="name-starts-like-html-element",
             ),
+            pytest.param(
+                "List<?> or List<? extends Number>",
+                "List<?> or List<? extends Number>",
+                id="wildcard-generics",
+            ),
+            pytest.param(
+                "List<Object>, List<Map<K, V>>, List<P> or <title>",
+                "List<Object>, List<Map<K, V>>, List<P> or <title>",
+                id="names-of-html-elements",
+            ),
         ],
     )
     def test_clean_jira_text_keeps_plain_angle_brackets(
@@ -2226,14 +2236,19 @@ class TestPlainTextAngleBrackets:
         assert result == "a **bold** <release>"
 
     def test_clean_jira_text_html_and_nested_generics(self, preprocessor):
-        """Nested generics next to real HTML are kept in full."""
-        result = preprocessor.clean_jira_text("<b>bold</b> List<List<String>>")
-        assert result == "**bold** List<List<String>>"
+        """Nested and wildcard generics next to real HTML are kept in full."""
+        result = preprocessor.clean_jira_text("<b>bold</b> List<List<?>>")
+        assert result == "**bold** List<List<?>>"
 
     def test_clean_jira_text_still_drops_script_and_comment(self, preprocessor):
         """Real HTML that has no Markdown form is dropped, not kept as text."""
         assert preprocessor.clean_jira_text("a<script>e()</script> b") == "a b"
         assert preprocessor.clean_jira_text("a<!-- c --> b") == "a b"
+
+    def test_clean_jira_text_parses_svg_and_math_children(self, preprocessor):
+        """Child elements of SVG and MathML are markup, not placeholders."""
+        assert preprocessor.clean_jira_text("<math><mi>x</mi></math>") == "x"
+        assert preprocessor.clean_jira_text('<svg><path d="M0"/></svg>a') == "a"
 
     def test_convert_html_to_markdown_without_html_is_unchanged(self, preprocessor):
         """Text without any HTML element is returned unchanged."""
@@ -2249,8 +2264,8 @@ class TestPlainTextAngleBrackets:
                 id="placeholders",
             ),
             pytest.param(
-                "Returns List<String>",
-                "Returns List<String>",
+                "Returns List<String> or vector<std::string>",
+                "Returns List<String> or vector<std::string>",
                 id="generics",
             ),
             pytest.param(
