@@ -2248,8 +2248,8 @@ class TestPlainTextAngleBrackets:
     @pytest.mark.parametrize(
         "tag",
         [
-            "<iframe src=//x>",
-            "<iframe a<b src=//x>",
+            "<embed src=//x>",
+            "<embed a<b src=//x>",
             "<image src=//x>",
             "<link href=x>",
             "<svg/onload=e()>",
