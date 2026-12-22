@@ -2175,3 +2175,162 @@ def test_deque_blocks_pop_matches_list(index: int) -> None:
         expected_error,
         reference,
     )
+
+
+def _storage(preprocessor: ConfluencePreprocessor, markdown: str) -> str:
+    return str(preprocessor.markdown_to_confluence_storage(markdown))
+
+
+@pytest.mark.parametrize(
+    ("two_space", "four_space"),
+    [
+        ("- outer\n  - inner\n", "- outer\n    - inner\n"),
+        (
+            "- level 1\n  - level 2\n    - level 3\n",
+            "- level 1\n    - level 2\n        - level 3\n",
+        ),
+        (
+            "- outer bullet\n  1. first\n  2. second\n- next bullet\n",
+            "- outer bullet\n    1. first\n    2. second\n- next bullet\n",
+        ),
+        (
+            "1. outer\n  - inner\n  - inner two\n2. next\n",
+            "1. outer\n    - inner\n    - inner two\n2. next\n",
+        ),
+        (
+            "- a\n  - b\n    - c\n      - d\n",
+            "- a\n    - b\n        - c\n            - d\n",
+        ),
+        ("- a\n   - b\n      - c\n", "- a\n    - b\n        - c\n"),
+        ("* a\n  * b\n", "* a\n    * b\n"),
+        ("+ a\n  + b\n", "+ a\n    + b\n"),
+    ],
+)
+def test_two_space_nested_lists_match_four_space(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+    two_space: str,
+    four_space: str,
+) -> None:
+    """CommonMark 2-space nesting converts like 4-space nesting (issue #1910)."""
+    assert _storage(preprocessor_with_confluence, two_space) == _storage(
+        preprocessor_with_confluence, four_space
+    )
+
+
+def test_two_space_nested_unordered_list_structure(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    storage = _storage(preprocessor_with_confluence, "- outer\n  - inner\n")
+    assert storage == ("<ul><li><p>outer</p><ul><li><p>inner</p></li></ul></li></ul>")
+
+    three = _storage(
+        preprocessor_with_confluence, "- level 1\n  - level 2\n    - level 3\n"
+    )
+    assert three == (
+        "<ul><li><p>level 1</p><ul><li><p>level 2</p>"
+        "<ul><li><p>level 3</p></li></ul></li></ul></li></ul>"
+    )
+
+
+def test_two_space_ordered_list_under_bullet(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    storage = _storage(
+        preprocessor_with_confluence,
+        "- outer bullet\n  1. first\n  2. second\n- next bullet\n",
+    )
+    assert storage == (
+        '<ul><li><p>outer bullet</p><ol start="1"><li><p>first</p></li>'
+        "<li><p>second</p></li></ol></li><li><p>next bullet</p></li></ul>"
+    )
+
+
+def test_four_space_nested_lists_keep_current_storage(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    storage = _storage(
+        preprocessor_with_confluence,
+        "- outer bullet\n    1. first\n    2. second\n- next bullet\n",
+    )
+    assert storage == (
+        '<ul><li><p>outer bullet</p><ol start="1"><li><p>first</p></li>'
+        "<li><p>second</p></li></ol></li><li><p>next bullet</p></li></ul>"
+    )
+
+    nested = _storage(preprocessor_with_confluence, "- a\n    - b\n        - c\n")
+    assert nested == (
+        "<ul><li><p>a</p><ul><li><p>b</p><ul><li><p>c</p></li></ul></li></ul></li></ul>"
+    )
+
+
+def test_multiline_list_items_keep_inline_formatting(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    storage = _storage(
+        preprocessor_with_confluence,
+        "- item with **bold**\n  and *italic* continuation\n  - nested `code`\n",
+    )
+    assert storage == (
+        "<ul><li><p>item with <strong>bold</strong>   and "
+        "<em>italic</em> continuation</p><ul><li><p>nested "
+        "<code>code</code></p></li></ul></li></ul>"
+    )
+
+    multiline = _storage(
+        preprocessor_with_confluence,
+        "- first\n  second line\n  - nested\n    nested cont\n- last\n",
+    )
+    assert multiline == (
+        "<ul><li><p>first   second line</p><ul><li><p>nested   nested cont"
+        "</p></li></ul></li><li><p>last</p></li></ul>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected_code"),
+    [
+        ("```\n  - item\n  - nested\n```\n", "  - item\n  - nested"),
+        ("~~~\n  - item\n~~~\n", "  - item"),
+        ("````\n```\n  - item\n```\n````\n", "```\n  - item\n```"),
+    ],
+)
+def test_fenced_code_keeps_two_space_list_markers(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+    markdown: str,
+    expected_code: str,
+) -> None:
+    storage = _storage(preprocessor_with_confluence, markdown)
+    assert "<ul>" not in storage
+    assert f"<![CDATA[{expected_code}]]>" in storage
+
+
+def test_fenced_code_inside_two_space_list_item(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    storage = _storage(
+        preprocessor_with_confluence,
+        "- item\n  ```\n  - not a list\n  ```\n- next\n",
+    )
+    assert storage.startswith("<ul><li><p>item</p>")
+    assert "<![CDATA[- not a list]]>" in storage
+    assert "<li><p>next</p></li>" in storage
+    assert "<p>- not a list</p>" not in storage
+
+
+def test_indented_code_and_paragraphs_are_not_rewritten(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    code = _storage(
+        preprocessor_with_confluence, "text\n\n    - indented code list marker\n"
+    )
+    assert "<ul>" not in code
+    assert "- indented code list marker" in code
+
+    paragraph = _storage(preprocessor_with_confluence, "para\n\n  two space indent\n")
+    assert paragraph == "<p>para</p><p>two space indent</p>"
+
+    after_list = _storage(preprocessor_with_confluence, "- a\n  - b\n\npara\n\n  - c\n")
+    assert after_list == (
+        "<ul><li><p>a</p><ul><li><p>b</p></li></ul></li></ul>"
+        "<p>para</p><ul><li><p>c</p></li></ul>"
+    )
