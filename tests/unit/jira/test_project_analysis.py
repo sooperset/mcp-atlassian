@@ -308,6 +308,20 @@ class TestProjectAnalysisMixin:
         with pytest.raises(MCPAtlassianAuthenticationError, match="token expired"):
             mixin.get_project_epic_hierarchy("PROJ")
 
+    def test_epic_hierarchy_escapes_quotes_in_project_key(self, mixin):
+        """A project_key containing a double quote must not break out of
+        its JQL string literal."""
+        mixin.search_issues = MagicMock(return_value=_search_result([]))
+
+        malicious_key = 'PROJ" OR project = "SECRET'
+        mixin.get_project_epic_hierarchy(malicious_key)
+
+        jql = mixin.search_issues.call_args.kwargs["jql"]
+        assert jql == (
+            'project = "PROJ\\" OR project = \\"SECRET" '
+            "AND issuetype = Epic ORDER BY updated DESC"
+        )
+
     # ---- get_cross_project_dependencies ----
 
     def test_cross_deps_basic(self, mixin):
@@ -369,6 +383,17 @@ class TestProjectAnalysisMixin:
         ext = result["by_project"]["EXT"]
         assert ext["total_links"] == 2
         assert len(ext["by_link_type"]["Blocks"]) == 2
+
+    def test_cross_deps_escapes_quotes_in_project_key(self, mixin):
+        """A project_key containing a double quote must not break out of
+        its JQL string literal."""
+        mixin.search_issues = MagicMock(return_value=_search_result([]))
+
+        malicious_key = 'PROJ" OR project = "SECRET'
+        mixin.get_cross_project_dependencies(malicious_key)
+
+        jql = mixin.search_issues.call_args.kwargs["jql"]
+        assert jql == 'project = "PROJ\\" OR project = \\"SECRET" ORDER BY updated DESC'
 
     def test_cross_deps_auth_error(self, mixin):
         mixin.search_issues = MagicMock(

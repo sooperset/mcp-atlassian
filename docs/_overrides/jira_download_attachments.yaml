@@ -1,4 +1,9 @@
 example: |
-  {"issue_key": "PROJ-123"}
-tips: |
-  Downloads all attachments from the issue. Files larger than 50MB are skipped. Returns base64-encoded content.
+  {"issue_key": "PROJ-123", "decode_text": true}
+tips: >-
+  Set `decode_text` to `true` to read UTF-8 or ASCII attachments such as Markdown,
+  CSV, JSON, XML, and YAML directly. Each decoded attachment starts with its
+  filename, followed by a blank line and the file contents. The default response
+  uses embedded resources for images and Base64 in JSON for other attachments.
+  With decoding enabled, binary files and files that cannot be decoded still use
+  those same formats. Downloads are subject to a 50 MB inline limit.

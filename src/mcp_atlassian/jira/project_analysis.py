@@ -7,6 +7,7 @@ from ..models.jira import JiraSearchResult
 from ..utils.decorators import handle_auth_errors
 from .client import JiraClient
 from .constants import CHILD_OF_PHRASES
+from .utils import quote_jql_string_literal
 
 _SERVER_DC_PAGE_SIZE = 50
 
@@ -102,7 +103,10 @@ class ProjectAnalysisMixin(JiraClient):
             MCPAtlassianAuthenticationError: If authentication fails.
             Exception: On API or query errors.
         """
-        jql = f'project = "{project_key}" AND issuetype = Epic ORDER BY updated DESC'
+        quoted_project_key = quote_jql_string_literal(project_key)
+        jql = (
+            f"project = {quoted_project_key} AND issuetype = Epic ORDER BY updated DESC"
+        )
         epic_dicts = self._fetch_project_issues_with_links(jql, max_epics)
 
         parent_keys: set[str] = set()
@@ -183,7 +187,8 @@ class ProjectAnalysisMixin(JiraClient):
             MCPAtlassianAuthenticationError: If authentication fails.
             Exception: On API or query errors.
         """
-        jql = f'project = "{project_key}" ORDER BY updated DESC'
+        quoted_project_key = quote_jql_string_literal(project_key)
+        jql = f"project = {quoted_project_key} ORDER BY updated DESC"
         issues = self._fetch_project_issues_with_links(jql, max_issues)
 
         by_project: dict[str, dict[str, list[dict[str, str]]]] = defaultdict(

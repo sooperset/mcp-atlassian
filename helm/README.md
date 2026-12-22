@@ -124,6 +124,7 @@ oauthProxy:
   requireConsent: true
   allowedClientRedirectUris: "https://chatgpt.com/connector_platform_oauth_redirect,http://localhost:*"
   allowedGrantTypes: "authorization_code,refresh_token"
+  enableCimd: true
 ```
 
 This sets:
@@ -132,6 +133,13 @@ This sets:
 - `ATLASSIAN_OAUTH_REQUIRE_CONSENT`
 - `ATLASSIAN_OAUTH_ALLOWED_CLIENT_REDIRECT_URIS`
 - `ATLASSIAN_OAUTH_ALLOWED_GRANT_TYPES`
+- `ATLASSIAN_OAUTH_ENABLE_CIMD`
+
+Set `oauthProxy.enableCimd: false` for air-gapped or restricted-egress
+deployments: the server can't fetch a client's CIMD (Client ID Metadata
+Document) URL there, and FastMCP also blocks fetching one hosted on a
+private address, so advertising CIMD support only breaks MCP clients that
+try it before falling back to DCR. DCR itself is unaffected.
 
 ### Custom OAuth Client Storage (factory mode)
 
@@ -142,7 +150,7 @@ without changing core chart API:
 oauthClientStorage:
   mode: factory
   factory:
-    importPath: "my_pkg.storage:create_store"
+    importPath: "key_value.aio.stores.redis:RedisStore"
     configJsonSecret:
       name: mcp-atlassian-storage-config
       key: config.json
@@ -155,7 +163,34 @@ This sets:
 - `ATLASSIAN_OAUTH_CLIENT_STORAGE_CONFIG_JSON` (optional)
 
 The factory callable should return an async key/value compatible storage object
-used by FastMCP OAuth proxy client registration storage.
+used by FastMCP OAuth proxy client registration storage. If its constructor
+takes individual keyword arguments (as `RedisStore` above does — `host`,
+`port`, `password`, etc., not one `config` dict), the configured JSON object
+is spread as keyword arguments automatically, as long as every key names a
+real parameter.
+
+`importPath` is only imported when its module is under the `key_value.*`
+namespace (the storage library this image already depends on — its Redis
+backend works with no extra install; other backends such as PostgreSQL or
+MongoDB need their own optional extra, e.g. `py-key-value-aio[postgresql]`,
+installed into the image) or `mcp_atlassian.storage.*` (reserved for this
+project's own factories; nothing ships there yet). The callable itself must
+also be defined in one of those namespaces, so a name that such a module
+only imports from another package is refused. A factory in your own
+package instead needs `ATLASSIAN_OAUTH_CLIENT_STORAGE_ALLOW_ARBITRARY_FACTORY=true`,
+set through `extraEnv` — deliberately not a value next to `importPath`, so
+enabling it is a separate, visible step:
+
+```yaml
+oauthClientStorage:
+  mode: factory
+  factory:
+    importPath: "my_pkg.storage:create_store"
+
+extraEnv:
+  - name: ATLASSIAN_OAUTH_CLIENT_STORAGE_ALLOW_ARBITRARY_FACTORY
+    value: "true"
+```
 
 ### Health Checks and Readiness Probe
 

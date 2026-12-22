@@ -9,12 +9,14 @@ from typing import Any
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import HTTPError
 
-from ..exceptions import MCPAtlassianAuthenticationError
+from ..exceptions import MCPAtlassianAuthenticationError, ScopeViolationError
 from ..models.jira import JiraIssue
 from ..models.jira.adf import merge_adf_with_preserved_media
 from ..models.jira.common import JiraChangelog
+from ..models.jira.issue import restrict_changelogs
 from ..utils import parse_date
-from .client import JiraClient
+from ..utils.truncation import merge_truncation
+from ..utils.urls import path_segment
 from .constants import DEFAULT_READ_JIRA_FIELDS
 from .protocols import (
     AttachmentsOperationsProto,
@@ -25,6 +27,7 @@ from .protocols import (
     ProjectsOperationsProto,
     UsersOperationsProto,
 )
+from .scope import ScopeMixin, allowed_project_keys, output_scope_kwargs
 
 logger = logging.getLogger("mcp-jira")
 
@@ -34,7 +37,7 @@ _EPIC_NAME_FIELD_SCHEMA = "com.pyxis.greenhopper.jira:gh-epic-label"
 
 
 class IssuesMixin(
-    JiraClient,
+    ScopeMixin,
     AttachmentsOperationsProto,
     EpicOperationsProto,
     FieldsOperationsProto,
@@ -53,7 +56,7 @@ class IssuesMixin(
         """Preserve existing Cloud description media during Markdown rewrites."""
         try:
             issue_data = self.jira.get(
-                f"rest/api/3/issue/{issue_key}",
+                f"rest/api/3/issue/{path_segment(issue_key)}",
                 params={"fields": "description", "updateHistory": "false"},
             )
             if not isinstance(issue_data, dict):
@@ -192,7 +195,7 @@ class IssuesMixin(
 
             # Get the issue data with all parameters
             issue = self.jira.get_issue(
-                issue_key,
+                path_segment(issue_key),
                 expand=expand_param,
                 fields=fields_param,
                 properties=properties_param,
@@ -245,6 +248,9 @@ class IssuesMixin(
                             if isinstance(raw_body, str) and raw_body:
                                 comment["body"] = self._clean_text(raw_body)
 
+            # An epic outside the allowlist is neither fetched nor returned.
+            self._drop_out_of_scope_epic_link(fields_data)
+
             # Extract epic information
             try:
                 epic_info = self._extract_epic_information(issue)
@@ -284,6 +290,7 @@ class IssuesMixin(
                 issue,
                 base_url=self.config.url if hasattr(self, "config") else None,
                 requested_fields=model_fields,
+                **output_scope_kwargs(self),
             )
         except HTTPError as http_err:
             status_code = (
@@ -365,7 +372,7 @@ class IssuesMixin(
         """
         if comment_limit is None or comment_limit > 0:
             try:
-                response = self.jira.issue_get_comments(issue_key)
+                response = self.jira.issue_get_comments(path_segment(issue_key))
                 if not isinstance(response, dict):
                     msg = f"Unexpected return value type from `jira.issue_get_comments`: {type(response)}"
                     logger.error(msg)
@@ -382,6 +389,28 @@ class IssuesMixin(
                 logger.warning(f"Error getting comments for {issue_key}: {str(e)}")
                 return []
         return []
+
+    def _drop_out_of_scope_epic_link(self, fields: dict[str, Any]) -> None:
+        """Remove an Epic Link value that points outside JIRA_PROJECTS_FILTER.
+
+        The epic is resolved to its current project before anything is read
+        from it. When it is outside the allowlist the Epic Link value is
+        removed, so the epic is not fetched and its key and name are not
+        returned.
+
+        Args:
+            fields: The ``fields`` of the issue returned by Jira (mutated).
+        """
+        if self.allowed_projects() is None:
+            return
+        field_id = self._epic_link_field_id()
+        if not field_id or not fields.get(field_id):
+            return
+        try:
+            self.ensure_issue_allowed(fields[field_id])
+        except ScopeViolationError:
+            logger.info("Dropping an Epic Link outside JIRA_PROJECTS_FILTER")
+            fields.pop(field_id, None)
 
     def _extract_epic_information(self, issue: dict) -> dict[str, str | None]:
         """
@@ -431,7 +460,7 @@ class IssuesMixin(
                     # Try to get epic details
                     try:
                         epic = self.jira.get_issue(
-                            epic_key,
+                            path_segment(epic_key),
                             expand=None,
                             fields=None,
                             properties=None,
@@ -602,7 +631,7 @@ class IssuesMixin(
         issue_type: str,
         description: str = "",
         assignee: str | None = None,
-        components: list[str] | None = None,
+        components: list[str | dict[str, Any]] | None = None,
         **kwargs: Any,  # noqa: ANN401 - Dynamic field types are necessary for Jira API
     ) -> JiraIssue:
         """
@@ -614,7 +643,8 @@ class IssuesMixin(
             issue_type: The type of issue to create
             description: The issue description
             assignee: The username or account ID of the assignee
-            components: List of component names to assign (e.g., ["Frontend", "API"])
+            components: Components to assign, as names (e.g., ["Frontend", "API"])
+                or {"id": ...} / {"name": ...} objects
             **kwargs: Additional fields to set on the issue
 
         Returns:
@@ -682,22 +712,27 @@ class IssuesMixin(
                     assignee_identifier = self._get_account_id(assignee)
                     self._add_assignee_to_fields(fields, assignee_identifier)
                 except ValueError as e:
-                    logger.warning(f"Could not resolve assignee: {str(e)}")
+                    # Same rule as update_issue: an explicit assignee that cannot
+                    # be resolved must fail loudly. Creating the issue anyway
+                    # leaves it unassigned while the call reports success.
+                    msg = f"Could not resolve assignee: {e}"
+                    raise ValueError(msg) from e
 
             # Add components if provided
             if components:
                 if isinstance(components, list):
-                    # Filter out any None or empty/whitespace-only strings
-                    valid_components = [
-                        comp_name.strip()
-                        for comp_name in components
-                        if isinstance(comp_name, str) and comp_name.strip()
-                    ]
+                    # Names become {"name": ...}; {"id"} / {"name"} objects are
+                    # kept. None, blank names and other items are skipped.
+                    valid_components: list[dict[str, Any]] = []
+                    for comp in components:
+                        if isinstance(comp, str) and comp.strip():
+                            valid_components.append({"name": comp.strip()})
+                        elif isinstance(comp, dict) and (
+                            "id" in comp or "name" in comp
+                        ):
+                            valid_components.append(comp)
                     if valid_components:
-                        # Format as list of {"name": ...} dicts for the API
-                        fields["components"] = [
-                            {"name": comp_name} for comp_name in valid_components
-                        ]
+                        fields["components"] = valid_components
 
             # Resolve epic link aliases (epicKey, epic_link, etc.) before
             # kwargs_copy so the alias is not double-processed.
@@ -721,6 +756,9 @@ class IssuesMixin(
             # Process **kwargs using the dynamic field map
             self._process_additional_fields(fields, kwargs_copy)
 
+            # The parent and epic link must not point outside the allowlist.
+            self.ensure_issue_relations_allowed(fields)
+
             # Create the issue (use v3 API on Cloud for any ADF field)
             has_adf = self._contains_adf_document(fields)
             if has_adf and self.config.is_cloud:
@@ -741,7 +779,7 @@ class IssuesMixin(
             # Assign the issue post-creation using the dedicated API endpoint
             if assignee_identifier:
                 try:
-                    self.jira.assign_issue(issue_key, assignee_identifier)
+                    self.jira.assign_issue(path_segment(issue_key), assignee_identifier)
                 except Exception as e:
                     logger.warning(
                         f"Could not assign issue {issue_key} to {assignee}: {e}"
@@ -766,12 +804,12 @@ class IssuesMixin(
                         )
 
             # Get the full issue data and convert to JiraIssue model
-            issue_data = self.jira.get_issue(issue_key)
+            issue_data = self.jira.get_issue(path_segment(issue_key))
             if not isinstance(issue_data, dict):
                 msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
                 logger.error(msg)
                 raise TypeError(msg)
-            return JiraIssue.from_api_response(issue_data)
+            return JiraIssue.from_api_response(issue_data, **output_scope_kwargs(self))
 
         except Exception as e:
             self._handle_create_issue_error(e, issue_type)
@@ -1095,6 +1133,16 @@ class IssuesMixin(
                 api_field_id = field_map[key]
                 logger.debug(f"Identified field '{key}' as standard system field ID.")
 
+            if api_field_id == "project":
+                # The project comes only from the explicit project_key argument,
+                # which is checked against JIRA_PROJECTS_FILTER. Letting an
+                # additional field replace it would bypass that check.
+                logger.warning(
+                    f"Ignoring additional field '{key}': set the project with "
+                    "project_key instead."
+                )
+                continue
+
             if api_field_id:
                 # Allow None values to pass through for clearing fields
                 if value is None:
@@ -1355,6 +1403,7 @@ class IssuesMixin(
 
             # Update the issue fields (use v3 API on Cloud for any ADF field)
             if update_fields:
+                self.ensure_issue_relations_allowed(update_fields)
                 has_adf = self._contains_adf_document(update_fields)
                 if has_adf and self.config.is_cloud:
                     if preserve_description_media:
@@ -1365,12 +1414,13 @@ class IssuesMixin(
                             )
                         )
                     self._put_api3(
-                        f"issue/{issue_key}",
+                        f"issue/{path_segment(issue_key)}",
                         {"fields": update_fields},
                     )
                 else:
                     self.jira.update_issue(
-                        issue_key=issue_key, update={"fields": update_fields}
+                        issue_key=path_segment(issue_key),
+                        update={"fields": update_fields},
                     )
 
             # Handle attachments if provided
@@ -1410,7 +1460,9 @@ class IssuesMixin(
                     # Continue with the update even if attachments fail
 
             # Get the updated issue data and convert to JiraIssue model
-            issue_data = self.jira.get_issue(issue_key, fields=return_fields_param)
+            issue_data = self.jira.get_issue(
+                path_segment(issue_key), fields=return_fields_param
+            )
             if isinstance(issue_data, str):
                 # atlassian-python-api can return a string on Jira Server/DC
                 # when response.json() fails. Try parsing it as JSON first.
@@ -1422,7 +1474,7 @@ class IssuesMixin(
                         f"re-fetching via direct GET"
                     )
                     issue_data = self.jira.get(
-                        self.jira.resource_url("issue/" + issue_key)
+                        self.jira.resource_url("issue/" + path_segment(issue_key))
                     )
             if not isinstance(issue_data, dict):
                 msg = (
@@ -1432,7 +1484,9 @@ class IssuesMixin(
                 logger.error(msg)
                 raise TypeError(msg)
             issue = JiraIssue.from_api_response(
-                issue_data, requested_fields=return_fields_param
+                issue_data,
+                requested_fields=return_fields_param,
+                **output_scope_kwargs(self),
             )
 
             # Add attachment results to the response if available
@@ -1441,6 +1495,8 @@ class IssuesMixin(
 
             return issue
 
+        except ScopeViolationError:
+            raise
         except Exception as e:
             error_msg = str(e)
             logger.error(f"Error updating issue {issue_key}: {error_msg}")
@@ -1476,7 +1532,7 @@ class IssuesMixin(
         try:
             if assignee is None or assignee == "":
                 # Unassign: the atlassian-python-api accepts None for unassignment
-                self.jira.assign_issue(issue_key, None)
+                self.jira.assign_issue(path_segment(issue_key), None)
             elif isinstance(assignee, dict):
                 if self.config.is_cloud:
                     assignee_identifier = assignee.get("accountId") or assignee.get(
@@ -1499,10 +1555,12 @@ class IssuesMixin(
                             "Server/DC assignee dict must include name, username, "
                             "key, accountId, or account_id"
                         )
-                self.jira.assign_issue(issue_key, str(assignee_identifier))
+                self.jira.assign_issue(
+                    path_segment(issue_key), str(assignee_identifier)
+                )
             else:
                 account_id = self._get_account_id(assignee, issue_key=issue_key)
-                self.jira.assign_issue(issue_key, account_id)
+                self.jira.assign_issue(path_segment(issue_key), account_id)
 
             # Return the updated issue
             return self.get_issue(issue_key)
@@ -1540,17 +1598,24 @@ class IssuesMixin(
 
         # First update any fields if needed
         if fields:
-            self.jira.update_issue(issue_key=issue_key, update={"fields": fields})
+            self.ensure_issue_relations_allowed(fields)
+            self.jira.update_issue(
+                issue_key=path_segment(issue_key), update={"fields": fields}
+            )
 
         # If no status change is requested, return the issue
         if not status:
-            issue_data = self.jira.get_issue(issue_key, fields=return_fields_param)
+            issue_data = self.jira.get_issue(
+                path_segment(issue_key), fields=return_fields_param
+            )
             if not isinstance(issue_data, dict):
                 msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
                 logger.error(msg)
                 raise TypeError(msg)
             return JiraIssue.from_api_response(
-                issue_data, requested_fields=return_fields_param
+                issue_data,
+                requested_fields=return_fields_param,
+                **output_scope_kwargs(self),
             )
 
         # Get available transitions (uses TransitionsMixin's normalized implementation)
@@ -1636,7 +1701,7 @@ class IssuesMixin(
         # Perform the transition
         logger.info(f"Performing transition with ID {transition_id}")
         self.jira.set_issue_status_by_transition_id(
-            issue_key=issue_key,
+            issue_key=path_segment(issue_key),
             transition_id=(
                 int(transition_id)
                 if isinstance(transition_id, str) and transition_id.isdigit()
@@ -1645,13 +1710,17 @@ class IssuesMixin(
         )
 
         # Get the updated issue data
-        issue_data = self.jira.get_issue(issue_key, fields=return_fields_param)
+        issue_data = self.jira.get_issue(
+            path_segment(issue_key), fields=return_fields_param
+        )
         if not isinstance(issue_data, dict):
             msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
             logger.error(msg)
             raise TypeError(msg)
         return JiraIssue.from_api_response(
-            issue_data, requested_fields=return_fields_param
+            issue_data,
+            requested_fields=return_fields_param,
+            **output_scope_kwargs(self),
         )
 
     def delete_issue(self, issue_key: str) -> bool:
@@ -1668,7 +1737,7 @@ class IssuesMixin(
             Exception: If there is an error deleting the issue
         """
         try:
-            self.jira.delete_issue(issue_key)
+            self.jira.delete_issue(path_segment(issue_key))
             return True
         except Exception as e:
             msg = f"Error deleting issue {issue_key}: {str(e)}"
@@ -1797,12 +1866,12 @@ class IssuesMixin(
             if isinstance(processed_issues, list) and processed_issues:
                 lookup_key = str(processed_issues[0])
 
-            issue_data = self.jira.get_issue(lookup_key)
+            issue_data = self.jira.get_issue(path_segment(lookup_key))
             if not isinstance(issue_data, dict):
                 msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
                 logger.error(msg)
                 raise TypeError(msg)
-            return JiraIssue.from_api_response(issue_data)
+            return JiraIssue.from_api_response(issue_data, **output_scope_kwargs(self))
 
         except (ValueError, NotImplementedError, TypeError):
             raise
@@ -1822,7 +1891,7 @@ class IssuesMixin(
         public tool accepts only a target project, preserve the source issue type
         by resolving the same type in the target project before submitting.
         """
-        source_issue = self.jira.get_issue(issue_key, fields="issuetype")
+        source_issue = self.jira.get_issue(path_segment(issue_key), fields="issuetype")
         if not isinstance(source_issue, dict):
             msg = (
                 f"Unexpected return value type from `jira.get_issue`: "
@@ -1930,7 +1999,7 @@ class IssuesMixin(
             Exception: If there is an error getting transitions
         """
         try:
-            transitions = self.jira.get_issue_transitions(issue_key)
+            transitions = self.jira.get_issue_transitions(path_segment(issue_key))
             return transitions
         except Exception as e:
             logger.error(f"Error getting transitions for issue {issue_key}: {str(e)}")
@@ -1954,7 +2023,10 @@ class IssuesMixin(
         """
         try:
             self.jira.set_issue_status(
-                issue_key=issue_key, status_name=transition_id, fields=None, update=None
+                issue_key=path_segment(issue_key),
+                status_name=transition_id,
+                fields=None,
+                update=None,
             )
             return self.get_issue(issue_key)
         except Exception as e:
@@ -2042,6 +2114,7 @@ class IssuesMixin(
 
                 # Add any remaining custom fields
                 self._process_additional_fields(fields, issue_data)
+                self.ensure_issue_relations_allowed(fields)
 
                 if validate_only:
                     # For validation, just log the issue that would be created
@@ -2053,6 +2126,8 @@ class IssuesMixin(
                 # Add to bulk creation list
                 issue_updates.append({"fields": fields})
 
+            except ScopeViolationError:
+                raise
             except Exception as e:
                 logger.error(f"Failed to prepare issue for creation: {str(e)}")
                 if not issue_updates:
@@ -2085,7 +2160,7 @@ class IssuesMixin(
                 if issue_key:
                     try:
                         # Fetch the full issue data
-                        issue_data = self.jira.get_issue(issue_key)
+                        issue_data = self.jira.get_issue(path_segment(issue_key))
                         if not isinstance(issue_data, dict):
                             msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
                             logger.error(msg)
@@ -2097,6 +2172,7 @@ class IssuesMixin(
                                 base_url=self.config.url
                                 if hasattr(self, "config")
                                 else None,
+                                **output_scope_kwargs(self),
                             )
                         )
                     except Exception as e:
@@ -2163,9 +2239,14 @@ class IssuesMixin(
 
                 issue_changelog_results[issue_id].extend(changelogs)
 
+        allowed = allowed_project_keys(self.config)
+        if allowed:
+            kinds = output_scope_kwargs(self)["changelog_field_kinds"]()
+            for changelogs in issue_changelog_results.values():
+                restrict_changelogs(changelogs, allowed, kinds)
         issues = [
             JiraIssue(id=issue_id, changelogs=changelogs)
             for issue_id, changelogs in issue_changelog_results.items()
         ]
 
-        return issues
+        return merge_truncation(issues, paged_api_results)

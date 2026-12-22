@@ -5,6 +5,7 @@ from typing import Any
 
 from requests import RequestException
 
+from ..utils.urls import path_segment
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -54,7 +55,7 @@ class DevelopmentMixin(JiraClient):
         """
         try:
             # First, get the issue to obtain its numeric ID
-            issue = self.jira.get_issue(issue_key, fields="id")
+            issue = self.jira.get_issue(path_segment(issue_key), fields="id")
             if not isinstance(issue, dict):
                 msg = f"Unexpected return value type from jira.get_issue: {type(issue)}"
                 logger.error(msg)
@@ -159,9 +160,9 @@ class DevelopmentMixin(JiraClient):
         # path (/rest/dev-status/1.0/...) not covered by the standard Jira client
         # wrappers. No higher-level wrapper method exists for this non-standard endpoint.
         url = f"{self.config.url}/rest/dev-status/1.0/issue/detail"
-        http_response = self.jira._session.get(
-            url, params=params, verify=self.config.ssl_verify
-        )
+        # SSL verification is configured at session level (adapter/CA bundle);
+        # a per-call verify bool would override it.
+        http_response = self.jira._session.get(url, params=params)
 
         if http_response.status_code == 404:
             logger.debug(
@@ -395,9 +396,7 @@ class DevelopmentMixin(JiraClient):
         params = {"issueId": str(issue_id)}
 
         try:
-            http_response = self.jira._session.get(
-                url, params=params, verify=self.config.ssl_verify
-            )
+            http_response = self.jira._session.get(url, params=params)
             if http_response.status_code in (403, 404):
                 logger.warning(
                     "Dev-status summary returned %s for %s; falling back to "
