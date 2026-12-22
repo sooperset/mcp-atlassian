@@ -2106,6 +2106,176 @@ class TestIssuesMixin:
         assert components[0]["name"] == "Frontend"
         assert components[1]["name"] == "Backend"
 
+    def _mock_batch_create_success(
+        self, issues_mixin: IssuesMixin, keys: list[str]
+    ) -> None:
+        """Stub bulk create and follow-up get_issue calls."""
+        issues_mixin.jira.create_issues.return_value = {
+            "issues": [
+                {"id": str(index), "key": key} for index, key in enumerate(keys, 1)
+            ],
+            "errors": [],
+        }
+
+        def get_issue_side_effect(key: str) -> dict[str, Any]:
+            return {"id": "1", "key": key, "fields": {"summary": key}}
+
+        issues_mixin.jira.get_issue.side_effect = get_issue_side_effect
+
+    @pytest.mark.parametrize(
+        "parent",
+        ["PROJ-1", {"key": "PROJ-1"}],
+        ids=["string", "dict"],
+    )
+    def test_batch_create_issues_subtask_with_top_level_parent(
+        self, issues_mixin: IssuesMixin, parent: str | dict[str, str]
+    ):
+        """Batch subtask create keeps a top-level parent in either form."""
+        self._mock_batch_create_success(issues_mixin, ["TEST-2"])
+
+        issues_mixin.batch_create_issues(
+            [
+                {
+                    "project_key": "TEST",
+                    "summary": "Child work",
+                    "issue_type": "Subtask",
+                    "parent": parent,
+                }
+            ]
+        )
+
+        sent_fields = issues_mixin.jira.create_issues.call_args[0][0][0]["fields"]
+        assert sent_fields["parent"] == {"key": "PROJ-1"}
+        assert sent_fields["issuetype"] == {"name": "Subtask"}
+
+    @pytest.mark.parametrize(
+        "additional_fields",
+        [
+            {"parent": "PROJ-1"},
+            {"parent": {"key": "PROJ-1"}},
+            '{"parent": "PROJ-1"}',
+        ],
+        ids=["dict-string-parent", "dict-object-parent", "json-string"],
+    )
+    def test_batch_create_issues_subtask_with_additional_fields_parent(
+        self,
+        issues_mixin: IssuesMixin,
+        additional_fields: dict[str, Any] | str,
+    ):
+        """Batch create unpacks additional_fields and prepares parent."""
+        self._mock_batch_create_success(issues_mixin, ["TEST-2"])
+
+        issues_mixin.batch_create_issues(
+            [
+                {
+                    "project_key": "TEST",
+                    "summary": "Localized child",
+                    "issue_type": "Unteraufgabe",
+                    "additional_fields": additional_fields,
+                }
+            ]
+        )
+
+        sent_fields = issues_mixin.jira.create_issues.call_args[0][0][0]["fields"]
+        assert sent_fields["parent"] == {"key": "PROJ-1"}
+        assert sent_fields["issuetype"] == {"name": "Unteraufgabe"}
+
+    def test_batch_create_issues_additional_fields_keeps_other_fields(
+        self, issues_mixin: IssuesMixin
+    ):
+        """Unpacked additional_fields still apply non-parent values."""
+        self._mock_batch_create_success(issues_mixin, ["TEST-2"])
+
+        issues_mixin.batch_create_issues(
+            [
+                {
+                    "project_key": "TEST",
+                    "summary": "Child with labels",
+                    "issue_type": "Subtask",
+                    "additional_fields": {
+                        "parent": "PROJ-1",
+                        "labels": ["backend", "urgent"],
+                    },
+                }
+            ]
+        )
+
+        sent_fields = issues_mixin.jira.create_issues.call_args[0][0][0]["fields"]
+        assert sent_fields["parent"] == {"key": "PROJ-1"}
+        assert sent_fields["labels"] == ["backend", "urgent"]
+
+    def test_batch_create_issues_mixed_regular_and_subtasks(
+        self, issues_mixin: IssuesMixin
+    ):
+        """A mixed batch keeps parents on subtasks and omits them elsewhere."""
+        self._mock_batch_create_success(issues_mixin, ["TEST-2", "TEST-3", "TEST-4"])
+
+        issues: list[dict[str, Any]] = [
+            {
+                "project_key": "TEST",
+                "summary": "Regular task",
+                "issue_type": "Task",
+            },
+            {
+                "project_key": "TEST",
+                "summary": "Child with string parent",
+                "issue_type": "Sub-task",
+                "parent": "TEST-1",
+            },
+            {
+                "project_key": "TEST",
+                "summary": "Child with wrapped parent",
+                "issue_type": "Subtask",
+                "additional_fields": {"parent": {"key": "TEST-1"}},
+            },
+        ]
+        original = [issue.copy() for issue in issues]
+
+        result = issues_mixin.batch_create_issues(issues)
+
+        assert [issue.key for issue in result] == ["TEST-2", "TEST-3", "TEST-4"]
+        sent = issues_mixin.jira.create_issues.call_args[0][0]
+        assert "parent" not in sent[0]["fields"]
+        assert sent[1]["fields"]["parent"] == {"key": "TEST-1"}
+        assert sent[2]["fields"]["parent"] == {"key": "TEST-1"}
+        assert issues == original
+
+    def test_batch_create_issues_rejects_conflicting_parent(
+        self, issues_mixin: IssuesMixin
+    ):
+        """Top-level parent and additional_fields.parent must agree."""
+        with pytest.raises(ValueError, match="parent"):
+            issues_mixin.batch_create_issues(
+                [
+                    {
+                        "project_key": "TEST",
+                        "summary": "Child work",
+                        "issue_type": "Subtask",
+                        "parent": "PROJ-1",
+                        "additional_fields": {"parent": "PROJ-2"},
+                    }
+                ]
+            )
+
+        issues_mixin.jira.create_issues.assert_not_called()
+
+    def test_batch_create_issues_subtask_requires_parent(
+        self, issues_mixin: IssuesMixin
+    ):
+        """English subtask types still require a parent in batch create."""
+        with pytest.raises(ValueError, match="parent"):
+            issues_mixin.batch_create_issues(
+                [
+                    {
+                        "project_key": "TEST",
+                        "summary": "Orphan subtask",
+                        "issue_type": "Subtask",
+                    }
+                ]
+            )
+
+        issues_mixin.jira.create_issues.assert_not_called()
+
     @pytest.mark.parametrize(
         "is_cloud, user_field, user_id",
         [
@@ -2981,6 +3151,15 @@ class TestIssuesMixin:
                 {"parent": "TEST-1"},
                 {
                     "issuetype": {"name": "Task"},
+                    "parent": {"key": "TEST-1"},
+                },
+                None,
+            ),
+            (
+                {"issuetype": {"name": "Subtask"}},
+                {"parent": {"key": "TEST-1"}},
+                {
+                    "issuetype": {"name": "Subtask"},
                     "parent": {"key": "TEST-1"},
                 },
                 None,

@@ -1314,6 +1314,107 @@ async def test_batch_create_issues(jira_client, mock_jira_fetcher):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "parent",
+    ["PROJ-1", {"key": "PROJ-1"}],
+    ids=["string", "dict"],
+)
+async def test_batch_create_issues_subtask_top_level_parent(
+    jira_client, mock_jira_fetcher, parent
+):
+    """Batch tool forwards a top-level parent for subtasks."""
+    test_issues = [
+        {
+            "project_key": "TEST",
+            "summary": "Child work",
+            "issue_type": "Subtask",
+            "parent": parent,
+        }
+    ]
+    response = await jira_client.call_tool(
+        "jira_batch_create_issues",
+        {"issues": json.dumps(test_issues), "validate_only": False},
+    )
+    content = json.loads(response.content[0].text)
+    assert content["message"] == "Issues created successfully"
+    call_args, _call_kwargs = mock_jira_fetcher.batch_create_issues.call_args
+    assert call_args[0][0]["parent"] == parent
+    assert call_args[0][0]["issue_type"] == "Subtask"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "additional_fields",
+    [
+        {"parent": "PROJ-1"},
+        '{"parent": "PROJ-1"}',
+        {"parent": {"key": "PROJ-1"}},
+    ],
+    ids=["dict", "json-string", "dict-parent-object"],
+)
+async def test_batch_create_issues_additional_fields_parent(
+    jira_client, mock_jira_fetcher, additional_fields
+):
+    """Batch tool unpacks additional_fields, including a parent wrapper."""
+    test_issues = [
+        {
+            "project_key": "TEST",
+            "summary": "Child work",
+            "issue_type": "Unteraufgabe",
+            "additional_fields": additional_fields,
+        }
+    ]
+    response = await jira_client.call_tool(
+        "jira_batch_create_issues",
+        {"issues": json.dumps(test_issues), "validate_only": False},
+    )
+    content = json.loads(response.content[0].text)
+    assert content["message"] == "Issues created successfully"
+    forwarded = mock_jira_fetcher.batch_create_issues.call_args[0][0][0]
+    assert "additional_fields" not in forwarded
+    assert forwarded["parent"] in ("PROJ-1", {"key": "PROJ-1"})
+    assert forwarded["issue_type"] == "Unteraufgabe"
+
+
+@pytest.mark.anyio
+async def test_batch_create_issues_mixed_regular_and_subtasks(
+    jira_client, mock_jira_fetcher
+):
+    """Batch tool accepts regular issues together with subtasks."""
+    test_issues = [
+        {
+            "project_key": "TEST",
+            "summary": "Regular task",
+            "issue_type": "Task",
+        },
+        {
+            "project_key": "TEST",
+            "summary": "Child work",
+            "issue_type": "Subtask",
+            "parent": "TEST-1",
+        },
+        {
+            "project_key": "TEST",
+            "summary": "Wrapped child",
+            "issue_type": "Subtask",
+            "additional_fields": '{"parent": "TEST-1", "labels": ["ops"]}',
+        },
+    ]
+    response = await jira_client.call_tool(
+        "jira_batch_create_issues",
+        {"issues": json.dumps(test_issues), "validate_only": False},
+    )
+    content = json.loads(response.content[0].text)
+    assert len(content["issues"]) == 3
+    forwarded = mock_jira_fetcher.batch_create_issues.call_args[0][0]
+    assert "parent" not in forwarded[0]
+    assert forwarded[1]["parent"] == "TEST-1"
+    assert forwarded[2]["parent"] == "TEST-1"
+    assert forwarded[2]["labels"] == ["ops"]
+    assert "additional_fields" not in forwarded[2]
+
+
+@pytest.mark.anyio
 async def test_batch_create_issues_invalid_json(jira_client):
     """Test error handling for invalid JSON in batch issue creation."""
     with pytest.raises(ToolError) as excinfo:

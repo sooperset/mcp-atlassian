@@ -323,6 +323,50 @@ def _parse_additional_fields(
     raise ValueError(f"{param_name} must be a dictionary or JSON string.")
 
 
+def _parent_input_key(parent_value: Any) -> Any:
+    """Return the comparable parent key from a string or dict input."""
+    if isinstance(parent_value, dict):
+        return parent_value.get("key")
+    return parent_value
+
+
+def _expand_batch_create_issue(issue: Any) -> dict[str, Any]:
+    """Parse one batch-create item and merge its additional_fields wrapper.
+
+    Args:
+        issue: One object from the batch ``issues`` array.
+
+    Returns:
+        A copy of the issue with ``additional_fields`` merged into the top
+        level. ``additional_fields`` may be a dict or a JSON object string.
+
+    Raises:
+        ValueError: If the item is not an object, additional_fields is
+            invalid, or a field is set twice with different values.
+    """
+    if not isinstance(issue, dict):
+        raise ValueError("Each issue in 'issues' must be a JSON object.")
+
+    expanded = dict(issue)
+    extra_fields = _parse_additional_fields(expanded.pop("additional_fields", None))
+    for key, value in extra_fields.items():
+        if key not in expanded or expanded[key] in (None, ""):
+            expanded[key] = value
+            continue
+        current = expanded[key]
+        if key == "parent":
+            matches = _parent_input_key(current) == _parent_input_key(value)
+        else:
+            matches = current == value
+        if not matches:
+            msg = (
+                f"'{key}' is set both on the issue and in additional_fields "
+                "with different values. Set it in one place."
+            )
+            raise ValueError(msg)
+    return expanded
+
+
 def _parse_request_field_values(
     request_field_values: dict[str, Any] | str,
 ) -> dict[str, Any]:
@@ -2215,8 +2259,16 @@ async def batch_create_issues(
                 + "\n"
                 "- assignee (optional): Assignee username or email\n"
                 "- components (optional): Array of component names\n"
+                "- parent (optional): Parent issue key for a subtask, as "
+                '\'PROJ-123\' or {"key": "PROJ-123"}\n'
+                "- additional_fields (optional): Extra fields as a JSON "
+                "object or JSON object string, same shape as "
+                "jira_create_issue. Put parent here or at the top level. "
+                "If both are set they must name the same parent.\n"
                 "Example: [\n"
                 '  {"project_key": "PROJ", "summary": "Issue 1", "issue_type": "Task"},\n'
+                '  {"project_key": "PROJ", "summary": "Subtask 1", '
+                '"issue_type": "Subtask", "parent": "PROJ-123"},\n'
                 '  {"project_key": "PROJ", "summary": "Issue 2", "issue_type": "Bug", "components": ["Frontend"]}\n'
                 "]"
             )
@@ -2249,6 +2301,7 @@ async def batch_create_issues(
         issues_list = json.loads(issues)
         if not isinstance(issues_list, list):
             raise ValueError("Input 'issues' must be a JSON array string.")
+        issues_list = [_expand_batch_create_issue(item) for item in issues_list]
     except json.JSONDecodeError:
         raise ValueError("Invalid JSON in issues")
     except Exception as e:

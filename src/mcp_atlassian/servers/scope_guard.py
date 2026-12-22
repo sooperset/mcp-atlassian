@@ -50,6 +50,15 @@ def _batch_issue_projects(fetcher: Any, value: Any) -> None:
         return
     for item in items:
         project_key = item.get("project_key") if isinstance(item, dict) else None
+        if not project_key and isinstance(item, dict) and "additional_fields" in item:
+            extra = item.get("additional_fields")
+            if isinstance(extra, str) and extra.strip():
+                try:
+                    extra = json.loads(extra)
+                except json.JSONDecodeError:
+                    extra = None
+            if isinstance(extra, dict):
+                project_key = extra.get("project_key")
         fetcher.ensure_project_allowed(project_key)
 
 

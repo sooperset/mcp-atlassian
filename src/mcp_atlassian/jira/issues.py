@@ -977,7 +977,7 @@ class IssuesMixin(
             ValueError: If parent issue key is not specified for a subtask
         """
         if "parent" in kwargs:
-            parent_key = kwargs.get("parent")
+            parent_key = self._parent_key_from_value(kwargs.get("parent"))
             if parent_key:
                 fields["parent"] = {"key": parent_key}
             # Remove parent from kwargs to avoid double processing
@@ -990,6 +990,109 @@ class IssuesMixin(
             raise ValueError(
                 "Issue type is a sub-task but parent issue key or id not specified. Please provide a 'parent' parameter with the parent issue key."
             )
+
+    def _parent_key_from_value(self, parent_value: Any) -> str | None:
+        """Return a parent issue key from a string or ``{"key": ...}`` dict.
+
+        Args:
+            parent_value: Parent given as an issue key, a dict with ``key``,
+                or an empty value.
+
+        Returns:
+            The parent issue key, or None when no parent was provided.
+
+        Raises:
+            ValueError: If the parent value is not a usable issue key.
+        """
+        if parent_value is None or parent_value == "":
+            return None
+        if isinstance(parent_value, str):
+            return parent_value
+        if isinstance(parent_value, dict):
+            key = parent_value.get("key")
+            if isinstance(key, str) and key:
+                return key
+            raise ValueError(
+                "Parent must be an issue key string or a dict with a 'key'."
+            )
+        raise ValueError("Parent must be an issue key string or a dict with a 'key'.")
+
+    def _parent_values_match(self, left: Any, right: Any) -> bool:
+        """Return True when two parent inputs name the same issue."""
+        try:
+            return self._parent_key_from_value(left) == self._parent_key_from_value(
+                right
+            )
+        except ValueError:
+            return left == right
+
+    def _parse_batch_additional_fields(self, additional_fields: Any) -> dict[str, Any]:
+        """Parse a batch item's additional_fields from a dict or JSON string.
+
+        Args:
+            additional_fields: Dict, JSON object string, or empty value.
+
+        Returns:
+            Parsed additional fields.
+
+        Raises:
+            ValueError: If the value is not a JSON object.
+        """
+        if additional_fields is None or additional_fields == "":
+            return {}
+        if isinstance(additional_fields, dict):
+            return dict(additional_fields)
+        if isinstance(additional_fields, str):
+            if not additional_fields.strip():
+                return {}
+            try:
+                parsed = json.loads(additional_fields)
+            except json.JSONDecodeError as e:
+                msg = f"additional_fields is not valid JSON: {e}"
+                raise ValueError(msg) from e
+            if not isinstance(parsed, dict):
+                raise ValueError("additional_fields is not a JSON object (dict).")
+            return parsed
+        raise ValueError("additional_fields must be a dictionary or JSON string.")
+
+    def _unpack_batch_issue_fields(self, issue_data: dict[str, Any]) -> dict[str, Any]:
+        """Copy a batch item and merge its additional_fields wrapper.
+
+        Top-level keys win when they match the wrapper. Conflicting values
+        raise ValueError. Parent strings and ``{"key": ...}`` dicts count as
+        the same parent when they name the same issue.
+
+        Args:
+            issue_data: One issue dictionary from a batch create request.
+
+        Returns:
+            A new dictionary with additional_fields merged in.
+
+        Raises:
+            ValueError: If additional_fields is invalid or conflicts with a
+                top-level field.
+        """
+        unpacked = dict(issue_data)
+        extra_fields = self._parse_batch_additional_fields(
+            unpacked.pop("additional_fields", None)
+        )
+        for key, value in extra_fields.items():
+            if key not in unpacked or unpacked[key] in (None, ""):
+                unpacked[key] = value
+                continue
+            current = unpacked[key]
+            matches = (
+                self._parent_values_match(current, value)
+                if key == "parent"
+                else current == value
+            )
+            if not matches:
+                msg = (
+                    f"'{key}' is set both on the issue and in additional_fields "
+                    "with different values. Set it in one place."
+                )
+                raise ValueError(msg)
+        return unpacked
 
     def _prepare_epic_link_fields(
         self, fields: dict[str, Any], kwargs: dict[str, Any]
@@ -2048,6 +2151,11 @@ class IssuesMixin(
                 - description (str, optional): Issue description
                 - assignee (str, optional): Username of assignee
                 - components (list[str], optional): List of component names
+                - parent (str | dict, optional): Parent issue key, or
+                  ``{"key": "PROJ-123"}``, required for subtasks
+                - additional_fields (dict | str, optional): Extra fields as a
+                  dict or JSON object string, matching ``create_issue``.
+                  ``parent`` may also be supplied here.
                 - **kwargs: Additional fields specific to your Jira instance
             validate_only: If True, only validates the issues without creating them
 
@@ -2063,8 +2171,12 @@ class IssuesMixin(
 
         # Prepare issues for bulk creation
         issue_updates = []
-        for issue_data in issues:
+        for raw_issue_data in issues:
             try:
+                if not isinstance(raw_issue_data, dict):
+                    raise ValueError("Each issue must be a dictionary.")
+                issue_data = self._unpack_batch_issue_fields(raw_issue_data)
+
                 # Extract and validate required fields
                 project_key = issue_data.pop("project_key", None)
                 summary = issue_data.pop("summary", None)
@@ -2111,6 +2223,14 @@ class IssuesMixin(
                             fields["components"] = [
                                 {"name": comp_name} for comp_name in valid_components
                             ]
+
+                # Prepare parent for subtasks and any issue that names one.
+                # Localized subtask type names still work when parent is set.
+                if (
+                    isinstance(issue_type, str)
+                    and issue_type.lower() in ("subtask", "sub-task")
+                ) or "parent" in issue_data:
+                    self._prepare_parent_fields(fields, issue_data)
 
                 # Add any remaining custom fields
                 self._process_additional_fields(fields, issue_data)
