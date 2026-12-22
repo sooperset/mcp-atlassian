@@ -2207,6 +2207,11 @@ class TestPlainTextAngleBrackets:
                 "Set <name> first. More content after the placeholder.",
                 id="text-after-placeholder",
             ),
+            pytest.param(
+                "Pair<A, B> from <b@example.com>",
+                "Pair<A, B> from <b@example.com>",
+                id="name-starts-like-html-element",
+            ),
         ],
     )
     def test_clean_jira_text_keeps_plain_angle_brackets(
@@ -2219,6 +2224,11 @@ class TestPlainTextAngleBrackets:
         """Real HTML is converted while a placeholder next to it is kept."""
         result = preprocessor.clean_jira_text("a <b>bold</b> <release>")
         assert result == "a **bold** <release>"
+
+    def test_clean_jira_text_html_and_nested_generics(self, preprocessor):
+        """Nested generics next to real HTML are kept in full."""
+        result = preprocessor.clean_jira_text("<b>bold</b> List<List<String>>")
+        assert result == "**bold** List<List<String>>"
 
     def test_clean_jira_text_still_drops_script_and_comment(self, preprocessor):
         """Real HTML that has no Markdown form is dropped, not kept as text."""

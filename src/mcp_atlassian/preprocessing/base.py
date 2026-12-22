@@ -261,8 +261,9 @@ _HTML_ELEMENT_NAMES = frozenset(
     thead time title tr track tt u ul var video wbr xmp
     """.split()
 )
-# The lookahead keeps the scan linear on a long name that is never closed.
-_ANGLE_TOKEN_RE = re.compile(r"</?([A-Za-z][\w:.-]*)(?![\w:.-])[^<>]*>")
+# "<" and a whole tag name, which ends where the HTML parser ends it. So
+# ``<b@example.com>`` and ``<A, B>`` are not the elements "b" and "a".
+_TAG_OPENING_RE = re.compile(r"</?([A-Za-z][^\t\n\r\f /<>]*)")
 
 
 def _extract_blocks(
@@ -452,7 +453,7 @@ def _has_html_markup(text: str) -> bool:
         or "<?" in text
         or any(
             match.group(1).lower() in _HTML_ELEMENT_NAMES
-            for match in _ANGLE_TOKEN_RE.finditer(text)
+            for match in _TAG_OPENING_RE.finditer(text)
         )
     )
 
@@ -463,9 +464,9 @@ def _escape_non_html_tokens(text: str) -> str:
     def escape(match: re.Match[str]) -> str:
         if match.group(1).lower() in _HTML_ELEMENT_NAMES:
             return match.group(0)
-        return "&lt;" + match.group(0)[1:-1] + "&gt;"
+        return "&lt;" + match.group(0)[1:]
 
-    return _ANGLE_TOKEN_RE.sub(escape, text)
+    return _TAG_OPENING_RE.sub(escape, text)
 
 
 def _code_language_from_element(el: Tag) -> str:
