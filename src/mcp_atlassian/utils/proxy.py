@@ -144,7 +144,9 @@ def get_explicit_proxy_map(config: ProxyConfigProtocol) -> dict[str, str]:
     if config.https_proxy:
         proxies["https"] = config.https_proxy
     if config.socks_proxy:
-        proxies["socks"] = config.socks_proxy
+        # requests selects a proxy by URL scheme, then falls back to "all".
+        # A "socks" key is never read, so SOCKS has to live under "all".
+        proxies["all"] = config.socks_proxy
     return proxies
 
 
@@ -165,11 +167,16 @@ def apply_proxy_configuration(
 
     if explicit_proxies:
         session.proxies.update(explicit_proxies)
+        proxy_log_names = {
+            "http": "HTTP_PROXY",
+            "https": "HTTPS_PROXY",
+            "all": "SOCKS_PROXY",
+        }
         for scheme, proxy_url in explicit_proxies.items():
             log_config_param(
                 logger,
                 service_name,
-                f"{scheme.upper()}_PROXY",
+                proxy_log_names.get(scheme, f"{scheme.upper()}_PROXY"),
                 proxy_url,
                 sensitive=True,
             )
