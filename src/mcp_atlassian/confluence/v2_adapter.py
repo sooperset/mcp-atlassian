@@ -424,15 +424,84 @@ class ConfluenceV2Adapter:
 
             return v1_compatible
 
-        except Exception as e:
-            if isinstance(e, HTTPError) and e.response is not None:
-                logger.error(
-                    f"HTTP error getting page '{page_id}': {e}\n"
-                    f"Response: {e.response.text}"
-                )
-            else:
-                logger.error(f"Error getting page '{page_id}': {e}")
+        except HTTPError as e:
+            if e.response is not None and e.response.status_code in (401, 403):
+                raise
+            logger.error(
+                f"HTTP error getting page '{page_id}': {e}\n"
+                f"Response: {e.response.text if e.response is not None else ''}"
+            )
             raise ValueError(f"Failed to get page '{page_id}': {e}") from e
+        except Exception as e:
+            logger.error(f"Error getting page '{page_id}': {e}")
+            raise ValueError(f"Failed to get page '{page_id}': {e}") from e
+
+    def get_page_by_title(self, space_key: str, title: str) -> dict[str, Any] | None:
+        """Find a page by title in a space using the v2 API.
+
+        Looks up the space ID, then lists pages with ``space-id`` and
+        ``title``. The matching page is loaded with ``get_page`` so the
+        result matches a fetch by ID.
+
+        Args:
+            space_key: The key of the space containing the page
+            title: The exact page title
+
+        Returns:
+            The page data in v1-compatible format, or None if no page matches
+
+        Raises:
+            HTTPError: If authentication fails (401/403)
+            ValueError: If the space lookup or page fetch fails
+        """
+        try:
+            space_id = self._get_space_id(space_key)
+            url = f"{self.base_url}/api/v2/pages"
+            params: dict[str, Any] = {
+                "space-id": space_id,
+                "title": title,
+                "status": "current",
+                "limit": 1,
+            }
+            response = self.session.get(url, params=params)
+            response.raise_for_status()
+
+            data = response.json()
+            results = data.get("results", [])
+            if not isinstance(results, list) or not results:
+                return None
+
+            match = next(
+                (
+                    item
+                    for item in results
+                    if isinstance(item, dict) and item.get("title") == title
+                ),
+                None,
+            )
+            if match is None:
+                match = results[0] if isinstance(results[0], dict) else None
+            if not match or not match.get("id"):
+                return None
+
+            return self.get_page(str(match["id"]))
+
+        except HTTPError as e:
+            if e.response is not None and e.response.status_code in (401, 403):
+                raise
+            logger.error(
+                f"HTTP error getting page '{title}' in space '{space_key}': {e}"
+            )
+            raise ValueError(
+                f"Failed to get page '{title}' in space '{space_key}': {e}"
+            ) from e
+        except ValueError:
+            raise
+        except Exception as e:
+            logger.error(f"Error getting page '{title}' in space '{space_key}': {e}")
+            raise ValueError(
+                f"Failed to get page '{title}' in space '{space_key}': {e}"
+            ) from e
 
     def get_spaces(self, start: int = 0, limit: int = 10) -> dict[str, Any]:
         """List spaces using the v2 API, in the v1 ``get_all_spaces`` shape.
@@ -1828,14 +1897,18 @@ class ConfluenceV2Adapter:
 
             return v1_compatible
 
+        except HTTPError as e:
+            if e.response is not None and e.response.status_code in (401, 403):
+                raise
+            logger.error(
+                f"HTTP error getting page '{page_id}' version {version}: {e}\n"
+                f"Response: {e.response.text if e.response is not None else ''}"
+            )
+            raise ValueError(
+                f"Failed to get page '{page_id}' version {version}: {e}"
+            ) from e
         except Exception as e:
-            if isinstance(e, HTTPError) and e.response is not None:
-                logger.error(
-                    f"HTTP error getting page '{page_id}' version {version}: {e}\n"
-                    f"Response: {e.response.text}"
-                )
-            else:
-                logger.error(f"Error getting page '{page_id}' version {version}: {e}")
+            logger.error(f"Error getting page '{page_id}' version {version}: {e}")
             raise ValueError(
                 f"Failed to get page '{page_id}' version {version}: {e}"
             ) from e
