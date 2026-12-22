@@ -2217,9 +2217,13 @@ class TestPlainTextAngleBrackets:
 
     def test_clean_jira_text_html_and_placeholder(self, preprocessor):
         """Real HTML is converted while a placeholder next to it is kept."""
-        result = preprocessor.clean_jira_text("<b>bold</b> for <release>")
-        assert "**bold**" in result
-        assert "<release>" in result
+        result = preprocessor.clean_jira_text("a <b>bold</b> <release>")
+        assert result == "a **bold** <release>"
+
+    def test_clean_jira_text_still_drops_script_and_comment(self, preprocessor):
+        """Real HTML that has no Markdown form is dropped, not kept as text."""
+        assert preprocessor.clean_jira_text("a<script>e()</script> b") == "a b"
+        assert preprocessor.clean_jira_text("a<!-- c --> b") == "a b"
 
     def test_convert_html_to_markdown_without_html_is_unchanged(self, preprocessor):
         """Text without any HTML element is returned unchanged."""
