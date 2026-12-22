@@ -100,6 +100,10 @@ class IssueOperationsProto(Protocol):
     def _is_epic_issue_type(self, issue_type: str) -> bool:
         """Return whether an issue type name is recognized as an Epic."""
 
+    @abstractmethod
+    def _add_assignee_to_fields(self, fields: dict[str, Any], assignee: str) -> None:
+        """Set fields["assignee"] in the shape this Jira deployment expects."""
+
 
 class SearchOperationsProto(Protocol):
     """Protocol defining search operations interface."""

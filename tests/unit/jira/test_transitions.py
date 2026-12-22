@@ -676,21 +676,54 @@ class TestTransitionsMixin:
         assert "priority" not in result
         assert result["resolution"] == {"name": "Fixed"}
 
+    @pytest.mark.parametrize(
+        "url, user_field, user_id",
+        [
+            pytest.param(
+                "https://test.atlassian.net", "accountId", "account-123", id="cloud"
+            ),
+            pytest.param("https://jira.example.com", "name", "jdoe", id="server"),
+        ],
+    )
     def test_sanitize_transition_fields_with_assignee_and_get_account_id(
-        self, transitions_mixin
+        self,
+        transitions_mixin: TransitionsMixin,
+        url: str,
+        user_field: str,
+        user_id: str,
     ):
-        """Test _sanitize_transition_fields with assignee when _get_account_id is available."""
-        # Setup mock for _get_account_id
-        transitions_mixin._get_account_id = MagicMock(return_value="account-123")
+        """Assignee is sent as accountId on Cloud and as name on Server/DC."""
+        transitions_mixin.config.url = url
+        transitions_mixin._get_account_id = MagicMock(return_value=user_id)
 
-        # Fields with assignee
         fields = {"assignee": "user.name"}
 
         result = transitions_mixin._sanitize_transition_fields(fields)
 
-        # Assignee should be converted to account ID format
         transitions_mixin._get_account_id.assert_called_once_with("user.name")
-        assert result["assignee"] == {"accountId": "account-123"}
+        assert result["assignee"] == {user_field: user_id}
+
+    def test_transition_issue_dc_sends_assignee_as_name(
+        self, transitions_mixin: TransitionsMixin
+    ):
+        """Server/DC transitions post the assignee login name, not an accountId."""
+        transitions_mixin.config.url = "https://jira.example.com"
+        transitions_mixin._get_account_id = MagicMock(return_value="jdoe")
+        transitions_mixin.jira.resource_url.return_value = (
+            "https://jira.example.com/rest/api/2/issue"
+        )
+
+        transitions_mixin.transition_issue(
+            "TEST-123", "10", fields={"assignee": "jdoe@example.com"}
+        )
+
+        transitions_mixin.jira.post.assert_called_once_with(
+            "https://jira.example.com/rest/api/2/issue/TEST-123/transitions",
+            data={
+                "transition": {"id": "10"},
+                "fields": {"assignee": {"name": "jdoe"}},
+            },
+        )
 
     def test_sanitize_transition_fields_with_assignee_error(
         self, transitions_mixin: TransitionsMixin
