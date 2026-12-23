@@ -1384,6 +1384,7 @@ class _ReplayServer:
     def __init__(self, responses: list[tuple[int, dict[str, str], bytes]]) -> None:
         script = list(responses)
         self.paths: list[str] = []
+        self.client_ports: list[int] = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -1391,6 +1392,7 @@ class _ReplayServer:
 
             def do_GET(self) -> None:  # noqa: N802
                 outer.paths.append(self.path)
+                outer.client_ports.append(self.client_address[1])
                 status, headers, body = script.pop(0)
                 self.send_response(status)
                 for name, value in headers.items():
@@ -1545,6 +1547,16 @@ def test_retried_response_body_is_limited(monkeypatch, scripted, body_meter):
     assert response.json() == {"ok": True}
     assert len(server.paths) == 2
     assert body_meter[0] <= _CAP + _SLACK
+
+
+def test_retried_response_within_the_limit_keeps_the_connection(monkeypatch, scripted):
+    """A small retried body is drained, so the retry reuses the connection."""
+    headers = {"Retry-After": "0"}
+    server = scripted([(503, headers, b"busy"), (200, {}, b'{"ok": true}')])
+    session = _capped_session(monkeypatch, server.url, retries=1)
+    assert session.get(f"{server.url}/rest/api/2/myself").json() == {"ok": True}
+    assert len(server.paths) == 2
+    assert len(set(server.client_ports)) == 1
 
 
 def test_body_within_the_limit_is_unchanged(monkeypatch, scripted):
