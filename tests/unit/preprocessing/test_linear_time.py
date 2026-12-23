@@ -51,19 +51,24 @@ def _time_budget(seconds: float) -> Iterator[None]:
     The regex engine checks for signals while matching, so the alarm also
     stops a regex that is backtracking.
     """
+    alarm_signal = getattr(signal, "SIGALRM", None)
+    setitimer = getattr(signal, "setitimer", None)
+    timer_real = getattr(signal, "ITIMER_REAL", None)
+    if alarm_signal is None or setitimer is None or timer_real is None:
+        pytest.skip("SIGALRM time budgets are not supported on this platform")
     if threading.current_thread() is not threading.main_thread():
         pytest.skip("SIGALRM budget needs the main thread")
 
     def _on_alarm(signum: int, frame: Any) -> None:
         raise _BudgetExceededError(f"call ran longer than {seconds} s")
 
-    previous = signal.signal(signal.SIGALRM, _on_alarm)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
+    previous = signal.signal(alarm_signal, _on_alarm)
+    setitimer(timer_real, seconds)
     try:
         yield
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
+        setitimer(timer_real, 0)
+        signal.signal(alarm_signal, previous)
 
 
 def _finishes_in_budget(call: Callable[[], object]) -> None:
