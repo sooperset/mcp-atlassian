@@ -1,6 +1,7 @@
 """Tests for the shared MIME detection and attachment download utilities."""
 
 import base64
+from unittest.mock import patch
 
 import pytest
 
@@ -230,6 +231,18 @@ class TestFetchAndEncodeAttachment:
         assert encoded is not None
         assert mime == expected_mime
         assert size == 4
+
+    def test_windows_zip_mime_alias_is_normalized(self) -> None:
+        with patch(
+            "mcp_atlassian.utils.media.mimetypes.guess_type",
+            return_value=("application/x-zip-compressed", None),
+        ):
+            _, mime, _ = fetch_and_encode_attachment(
+                fetch_fn=lambda _url: b"data",
+                url="https://example.com/archive.zip",
+                filename="archive.zip",
+            )
+        assert mime == "application/zip"
 
     def test_fetched_size_at_limit_passes(self) -> None:
         """Fetched size exactly at the limit is allowed."""

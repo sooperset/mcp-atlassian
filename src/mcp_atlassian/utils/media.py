@@ -274,5 +274,7 @@ def fetch_and_encode_attachment(
 
     if mime_type is None:
         mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        if mime_type == "application/x-zip-compressed":
+            mime_type = "application/zip"
 
     return encoded, mime_type, actual_size
