@@ -51,8 +51,11 @@ def _clean_env():
 
 @pytest.fixture()
 def resolver() -> CredentialCommandResolver:
-    """Return a fresh resolver instance (not the global singleton)."""
-    return CredentialCommandResolver()
+    """Return a fresh resolver (not the global singleton) using POSIX parsing.
+
+    Pinned so results do not depend on the platform running the tests.
+    """
+    return CredentialCommandResolver(is_windows=False)
 
 
 # ---------------------------------------------------------------------------
@@ -198,11 +201,11 @@ class TestResolve:
             with pytest.raises(ValueError, match="could not be started"):
                 resolver.resolve("jira")
 
-    def test_invalid_command_quoting(self) -> None:
+    def test_invalid_command_quoting(self, resolver: CredentialCommandResolver) -> None:
         os.environ["JIRA_API_TOKEN_COMMAND"] = "secret-tool 'unterminated"
 
         with pytest.raises(ValueError, match="invalid quoting"):
-            CredentialCommandResolver(is_windows=False).resolve("jira")
+            resolver.resolve("jira")
 
     def test_skips_when_plain_var_set(
         self, resolver: CredentialCommandResolver
@@ -215,14 +218,14 @@ class TestResolve:
         mock_run.assert_not_called()
         assert os.environ["JIRA_API_TOKEN"] == "already-set"
 
-    def test_custom_timeout(self) -> None:
+    def test_custom_timeout(self, resolver: CredentialCommandResolver) -> None:
         os.environ["JIRA_API_TOKEN_COMMAND"] = "echo secret"
         os.environ["CREDENTIAL_COMMAND_TIMEOUT"] = "5"
         with patch("mcp_atlassian.utils.credential_command.subprocess.run") as mock_run:
             mock_run.return_value = subprocess.CompletedProcess(
                 args="echo secret", returncode=0, stdout="secret\n", stderr=""
             )
-            CredentialCommandResolver(is_windows=False).resolve("jira")
+            resolver.resolve("jira")
 
         mock_run.assert_called_once_with(
             ["echo", "secret"],
@@ -341,15 +344,15 @@ class TestResolve:
         with pytest.raises(ValueError, match="Unsupported credential service"):
             resolver.resolve("unknown")
 
-    def test_command_cannot_consume_stdin(
-        self, resolver: CredentialCommandResolver
-    ) -> None:
+    def test_command_cannot_consume_stdin(self) -> None:
         """A helper reading stdin must not see the MCP stdio transport.
 
         Runs a real subprocess with a readable pipe on file descriptor 0. Under
         pytest's default capture fd 0 is already ``/dev/null``, so the pipe is
-        what makes this fail when the child inherits stdin.
+        what makes this fail when the child inherits stdin. It uses the
+        platform's own parsing, because the command really runs.
         """
+        resolver = CredentialCommandResolver()
         frame = b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n'
         args = [
             sys.executable,
