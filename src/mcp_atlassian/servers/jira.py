@@ -44,12 +44,12 @@ logger = logging.getLogger(__name__)
 
 # Regex patterns for Jira key validation.
 # Per Atlassian docs, Cloud project keys are 2-10 chars. Server/Data Center
-# allows longer keys (configurable). We accept any length to support both.
-# Underscores are also allowed to support non-standard project key formats.
+# allows longer keys (configurable). We require at least two characters but
+# allow leading digits, numeric keys and underscores after the first character.
 # Server/Data Center may use hyphens between numeric suffix segments
 # (e.g., B7-214-68901), but every segment must contain digits.
 # A Server/Data Center instance with a custom `jira.projectkey.pattern` can use
-# keys the defaults reject (leading digit, single character, lowercase). Such a
+# keys the defaults reject (single character, lowercase). Such a
 # deployment overrides these with JIRA_ISSUE_KEY_PATTERN /
 # JIRA_PROJECT_KEY_PATTERN; both are read once at import time, so they must be
 # set in the environment (or .env) before the server starts.

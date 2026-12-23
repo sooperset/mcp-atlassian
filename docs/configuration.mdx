@@ -261,21 +261,24 @@ projects. Use Jira permissions for that.
 ### Jira Key Validation
 
 Jira tools validate their `issue_key` / `project_key` arguments before calling the
-API. The defaults match the Cloud key format, which cannot be changed. On Server/Data
-Center the format is an instance setting (`jira.projectkey.pattern`), so widen these
-patterns if your instance allows keys the defaults reject — a leading digit, a single
-character, or lowercase. An invalid regex is ignored (a warning is logged) and the
-default is kept. Both are read once at startup.
+API. By default, project keys must contain at least two characters and start with
+an uppercase letter or digit. Keys such as `4ME` and `0000074751` need no override.
+The issue key pattern also controls which keys become links when converting Jira
+text and Atlassian Document Format (ADF) content.
+
+If your Server/Data Center instance uses a different `jira.projectkey.pattern`,
+set both patterns to match it. The server reads them at startup and logs a warning
+before falling back to the default for an invalid regex.
 
 | Variable | Description |
 |----------|-------------|
-| `JIRA_ISSUE_KEY_PATTERN` | Regex accepted for `issue_key` arguments (default: `^[A-Z][A-Z0-9_]+-\d+(?:-\d+)*$`) |
-| `JIRA_PROJECT_KEY_PATTERN` | Regex accepted for `project_key` arguments (default: `^[A-Z][A-Z0-9_]+$`) |
+| `JIRA_ISSUE_KEY_PATTERN` | Regex accepted for `issue_key` arguments (default: `^[A-Z0-9][A-Z0-9_]+-\d+(?:-\d+)*$`) |
+| `JIRA_PROJECT_KEY_PATTERN` | Regex accepted for `project_key` arguments (default: `^[A-Z0-9][A-Z0-9_]+$`) |
 
 ```bash
-# Data Center instance whose project keys may start with a digit (e.g. 4ME-123)
-JIRA_ISSUE_KEY_PATTERN=^[A-Z0-9][A-Z0-9_]*-\d+(?:-\d+)*$
-JIRA_PROJECT_KEY_PATTERN=^[A-Z0-9][A-Z0-9_]*$
+# Allow single-character project keys, e.g. X in X-123.
+JIRA_ISSUE_KEY_PATTERN='^[A-Z0-9][A-Z0-9_]*-\d+(?:-\d+)*$'
+JIRA_PROJECT_KEY_PATTERN='^[A-Z0-9][A-Z0-9_]*$'
 ```
 
 ### Server Options

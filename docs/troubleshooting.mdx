@@ -210,21 +210,21 @@ Header values containing sensitive information are automatically masked in logs.
 
   <Accordion title="String should match pattern — issue_key / project_key rejected">
     **Symptom:** A tool call fails before reaching Jira with a validation error such as
-    `project_key: String should match pattern '^[A-Z][A-Z0-9_]+$'`, even though the
+    `project_key: String should match pattern '^[A-Z0-9][A-Z0-9_]+$'`, even though the
     project exists and the key is correct.
 
     **Cause:** `issue_key` and `project_key` arguments are validated against a regex
-    first. The defaults require an uppercase letter followed by at least one more
-    character, which is the fixed Cloud format. Server/Data Center instances configure
-    their own `jira.projectkey.pattern` and may allow keys the defaults reject — a
-    leading digit (`4ME`), a single character, or lowercase.
+    first. The defaults accept digit-leading and numeric project keys such as `4ME`
+    and `0000074751`, but not single-character or lowercase keys. Server/Data Center
+    instances may allow these through `jira.projectkey.pattern`.
 
-    **Fix:** Widen the patterns to match your instance, then restart the server (they
-    are read once at startup):
+    **Fix:** Check for an override that still requires a leading letter. Remove it
+    if the defaults match your instance. Otherwise, adjust both patterns and restart
+    the server. For example, to allow single-character keys such as `X`:
 
     ```bash
-    JIRA_ISSUE_KEY_PATTERN=^[A-Z0-9][A-Z0-9_]*-\d+(?:-\d+)*$
-    JIRA_PROJECT_KEY_PATTERN=^[A-Z0-9][A-Z0-9_]*$
+    JIRA_ISSUE_KEY_PATTERN='^[A-Z0-9][A-Z0-9_]*-\d+(?:-\d+)*$'
+    JIRA_PROJECT_KEY_PATTERN='^[A-Z0-9][A-Z0-9_]*$'
     ```
 
     See [Jira Key Validation](/docs/configuration#jira-key-validation).
