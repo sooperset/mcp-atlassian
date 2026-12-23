@@ -440,6 +440,7 @@ def test_confluence_fetcher_attachment_method_calls():
 
         fetcher = ConfluenceFetcher()
 
+        fetcher.config.is_cloud = False
         # Test upload_attachment can be called
         with (
             patch("os.getcwd", return_value="/path/to"),

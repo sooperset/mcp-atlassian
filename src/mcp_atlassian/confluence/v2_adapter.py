@@ -79,7 +79,7 @@ class ConfluenceV2Adapter:
         """Initialize the v2 adapter.
 
         Args:
-            session: Authenticated requests session (OAuth configured)
+            session: Authenticated requests session
             base_url: Base URL for the Confluence instance
         """
         self.session = session
@@ -215,43 +215,6 @@ class ConfluenceV2Adapter:
                 logger.error(f"Error creating page '{title}': {e}")
             raise ValueError(f"Failed to create page '{title}': {e}") from e
 
-    def _get_page_version(self, page_id: str) -> int:
-        """Get the current version number of a page.
-
-        Args:
-            page_id: The ID of the page
-
-        Returns:
-            The current version number
-
-        Raises:
-            ValueError: If page not found or API error
-        """
-        try:
-            url = f"{self.base_url}/api/v2/pages/{path_segment(page_id)}"
-            params = {"body-format": "storage"}
-
-            response = self.session.get(url, params=params)
-            response.raise_for_status()
-
-            data = response.json()
-            version_number = data.get("version", {}).get("number")
-
-            if version_number is None:
-                raise ValueError(f"No version number found for page '{page_id}'")
-
-            return version_number
-
-        except Exception as e:
-            if isinstance(e, HTTPError) and e.response is not None:
-                logger.error(
-                    f"HTTP error getting page version for '{page_id}': {e}\n"
-                    f"Response: {e.response.text}"
-                )
-            else:
-                logger.error(f"Error getting page version for '{page_id}': {e}")
-            raise ValueError(f"Failed to get page version for '{page_id}': {e}") from e
-
     def update_page(
         self,
         page_id: str,
@@ -260,6 +223,7 @@ class ConfluenceV2Adapter:
         representation: str = "storage",
         version_comment: str = "",
         status: str = "current",
+        parent_id: str | None = None,
     ) -> dict[str, Any]:
         """Update a page using the v2 API.
 
@@ -269,6 +233,7 @@ class ConfluenceV2Adapter:
             body: The new content body in the specified representation
             representation: Content representation format (default: "storage")
             version_comment: Optional comment for this version
+            parent_id: New parent page ID, if supplied
             status: Page status (default: "current")
 
         Returns:
@@ -278,9 +243,15 @@ class ConfluenceV2Adapter:
             ValueError: If page update fails
         """
         try:
-            # Get current version and increment it
-            current_version = self._get_page_version(page_id)
-            new_version = current_version + 1
+            # Resolve metadata before the write so a failed refresh cannot
+            # lose the space key or make a successful PUT look unsuccessful.
+            url = f"{self.base_url}/api/v2/pages/{path_segment(page_id)}"
+            current = self.session.get(url)
+            current.raise_for_status()
+            page = current.json()
+            new_version = page["version"]["number"] + 1
+            space_id = page.get("spaceId")
+            space = self._get_space_from_id(space_id) if space_id else None
 
             # Prepare request data for v2 API
             data = {
@@ -296,24 +267,24 @@ class ConfluenceV2Adapter:
                 },
             }
 
+            if parent_id:
+                data["parentId"] = parent_id
+
             # Add version comment if provided
             if version_comment:
                 data["version"]["message"] = version_comment
 
-            # Make the v2 API call
-            url = f"{self.base_url}/api/v2/pages/{path_segment(page_id)}"
             response = self.session.put(url, json=data)
             response.raise_for_status()
 
             result = response.json()
             logger.debug(f"Successfully updated page '{title}' with v2 API")
 
-            # Convert v2 response to v1-compatible format for consistency
-            # For update, we need to extract space key from the result
-            space_id = result.get("spaceId")
-            space_key = self._get_space_key_from_id(space_id) if space_id else "unknown"
-
-            return self._convert_v2_to_v1_format(result, space_key)
+            if space and result.get("spaceId", space_id) == space_id:
+                saved = self._convert_v2_to_v1_format(result, space["key"])
+                saved["space"] = space
+                return saved
+            return self._normalize_page(result)
 
         except Exception as e:
             if isinstance(e, HTTPError) and e.response is not None:
@@ -367,9 +338,74 @@ class ConfluenceV2Adapter:
             # Return the space_id as fallback
             return {"id": space_id, "key": space_id, "name": f"Space {space_id}"}
 
-    def _get_space_key_from_id(self, space_id: str) -> str:
-        """Get space key from space ID using v2 API."""
-        return self._get_space_from_id(space_id)["key"]
+    def _normalize_page(
+        self, page: dict[str, Any], expand: str | None = None
+    ) -> dict[str, Any]:
+        """Restore the nested space and requested attachments for the page model."""
+        space_id = page.get("spaceId")
+        space = self._get_space_from_id(space_id) if space_id else {"key": "unknown"}
+        result = self._convert_v2_to_v1_format(page, space["key"])
+        if space_id:
+            result["space"] = space
+        if "children.attachment" in (expand or "") and page.get("id"):
+            try:
+                attachments = self.get_page_attachments(page["id"])
+                result["children"] = {"attachment": attachments}
+            except (HTTPError, ValueError) as exc:
+                logger.warning("Could not load attachments for %s: %s", page["id"], exc)
+        return result
+
+    def get_page_by_title(self, space_key: str, title: str) -> dict[str, Any] | None:
+        """Find the current page with this title in the requested space."""
+        space_id = self._get_space_id(space_key)
+        response = self.session.get(
+            f"{self.base_url}/api/v2/pages",
+            params={
+                "space-id": space_id,
+                "title": title,
+                "status": "current",
+                "body-format": "storage",
+                "limit": 1,
+            },
+        )
+        response.raise_for_status()
+        for page in response.json().get("results", []):
+            if str(page.get("spaceId")) == space_id and page.get("title") == title:
+                return self._normalize_page(page, "children.attachment")
+        return None
+
+    def get_space_pages(
+        self, space_key: str, start: int, limit: int
+    ) -> list[dict[str, Any]]:
+        """Translate an offset and limit to a bounded v2 cursor read."""
+        if limit <= 0:
+            return []
+        space_id = self._get_space_id(space_key)
+        start = max(start, 0)
+        wanted = start + limit
+        pages = self._get_all_cursor_results(
+            f"{self.base_url}/api/v2/spaces/{path_segment(space_id)}/pages",
+            params={"body-format": "storage", "limit": min(wanted, 250)},
+            budget=ReadBudget(items=wanted, requests=MAX_CURSOR_PAGES),
+        )
+        space = self._get_space_from_id(space_id)
+        return [
+            {**self._convert_v2_to_v1_format(page, space_key), "space": space}
+            for page in pages[start:wanted]
+        ]
+
+    def get_page_ancestors(self, page_id: str) -> list[dict[str, Any]]:
+        """Load ancestor details because the v2 list only supplies IDs and types."""
+        ancestors = self._get_all_cursor_results(
+            f"{self.base_url}/api/v2/pages/{path_segment(page_id)}/ancestors",
+            params={"limit": 250},
+        )
+        return [
+            self.get_page(str(item["id"]))
+            if item.get("type", "page") == "page"
+            else item
+            for item in ancestors
+        ]
 
     def get_page(
         self,
@@ -380,7 +416,7 @@ class ConfluenceV2Adapter:
 
         Args:
             page_id: The ID of the page to retrieve
-            expand: Fields to expand in the response (not used in v2 API, for compatibility only)
+            expand: Optional v1 expansion list, including children.attachment
 
         Returns:
             The page data from the API response in v1-compatible format
@@ -401,28 +437,7 @@ class ConfluenceV2Adapter:
             v2_response = response.json()
             logger.debug(f"Successfully retrieved page '{page_id}' with v2 API")
 
-            # Get space key from space ID
-            space_id = v2_response.get("spaceId")
-            space_key = self._get_space_key_from_id(space_id) if space_id else "unknown"
-
-            # Convert v2 response to v1-compatible format
-            v1_compatible = self._convert_v2_to_v1_format(v2_response, space_key)
-
-            # Add body.storage structure if body content exists
-            if "body" in v2_response and v2_response["body"].get("storage"):
-                storage_value = v2_response["body"]["storage"].get("value", "")
-                v1_compatible["body"] = {
-                    "storage": {"value": storage_value, "representation": "storage"}
-                }
-
-            # Add space information with more details
-            if space_id:
-                v1_compatible["space"] = {
-                    "key": space_key,
-                    "id": space_id,
-                }
-
-            return v1_compatible
+            return self._normalize_page(v2_response, expand)
 
         except Exception as e:
             if isinstance(e, HTTPError) and e.response is not None:
@@ -437,8 +452,8 @@ class ConfluenceV2Adapter:
     def get_spaces(self, start: int = 0, limit: int = 10) -> dict[str, Any]:
         """List spaces using the v2 API, in the v1 ``get_all_spaces`` shape.
 
-        Confluence Cloud has removed ``GET /rest/api/space`` from the OAuth
-        gateway (410 Gone). ``GET /spaces`` pages by cursor, not by offset, so
+        Cloud removed ``GET /rest/api/space`` (410 Gone).
+        The v2 listing uses cursors. To support callers that supply offsets,
         the listing is read from the beginning and the ``start`` offset is
         applied to what comes back.
 
@@ -549,8 +564,7 @@ class ConfluenceV2Adapter:
     def get_space_pages_for_tree(self, space_key: str, limit: int) -> dict[str, Any]:
         """List a space's current pages for a page tree using the v2 API.
 
-        Confluence Cloud has removed the v1 space page listing from the OAuth
-        gateway (410 Gone). This reads ``/spaces/{id}/pages`` cursor by cursor
+        Read ``/spaces/{id}/pages`` cursor by cursor
         until ``limit`` pages are collected or the listing ends.
 
         Args:
@@ -796,7 +810,7 @@ class ConfluenceV2Adapter:
         v1_compatible = {
             "id": v2_response.get("id"),
             "type": "page",
-            "status": v2_response.get("status"),
+            "status": v2_response.get("status", "current"),
             "title": v2_response.get("title"),
             "space": {
                 "key": space_key,
@@ -821,10 +835,12 @@ class ConfluenceV2Adapter:
             v1_compatible["history"] = history
 
         # Add body if present in v2 response
-        if "body" in v2_response:
+        if v2_response.get("body"):
             v1_compatible["body"] = {
                 "storage": {
-                    "value": v2_response["body"].get("storage", {}).get("value", ""),
+                    "value": (v2_response["body"].get("storage") or {}).get(
+                        "value", ""
+                    ),
                     "representation": "storage",
                 }
             }
@@ -1032,8 +1048,7 @@ class ConfluenceV2Adapter:
     ) -> list[dict[str, Any]]:
         """Get the footer comment threads for a page using the v2 API.
 
-        Confluence Cloud has removed ``GET /rest/api/content/{id}/child/comment``
-        from the OAuth gateway (410 Gone), so footer comments are read from
+        Cloud removed ``GET /rest/api/content/{id}/child/comment``. Read from
         ``/pages/{id}/footer-comments`` and each thread's ``/children``.
 
         Args:
@@ -1407,7 +1422,7 @@ class ConfluenceV2Adapter:
         v1_compatible: dict[str, Any] = {
             "id": v2_response.get("id"),
             "type": "comment",
-            "status": v2_response.get("status"),
+            "status": v2_response.get("status", "current"),
             "title": v2_response.get("title"),
             "body": {
                 "view": {
@@ -1461,7 +1476,7 @@ class ConfluenceV2Adapter:
         v1_compatible: dict[str, Any] = {
             "id": v2_response.get("id"),
             "type": "comment",
-            "status": v2_response.get("status"),
+            "status": v2_response.get("status", "current"),
             "title": v2_response.get("title"),
             "body": {
                 "view": {
@@ -1547,6 +1562,13 @@ class ConfluenceV2Adapter:
             logger.error(f"Error moving page '{page_id}': {e}")
             raise ValueError(f"Failed to move page '{page_id}': {e}") from e
 
+    def get_page_properties(self, page_id: str) -> list[dict[str, Any]]:
+        """Read page properties, including width and emoji."""
+        return self._get_all_cursor_results(
+            f"{self.base_url}/api/v2/pages/{path_segment(page_id)}/properties",
+            params={"limit": 250},
+        )
+
     def get_page_emoji(self, page_id: str) -> str | None:
         """Get the page title emoji from content properties using v2 API.
 
@@ -1560,14 +1582,7 @@ class ConfluenceV2Adapter:
             The emoji character if set, None otherwise
         """
         try:
-            # Use v2 content properties API
-            url = f"{self.base_url}/api/v2/pages/{path_segment(page_id)}/properties"
-
-            response = self.session.get(url)
-            response.raise_for_status()
-
-            data = response.json()
-            properties = data.get("results", [])
+            properties = self.get_page_properties(page_id)
 
             # Look for emoji-title-published first, then emoji-title-draft
             for prop in properties:
@@ -1588,7 +1603,7 @@ class ConfluenceV2Adapter:
                 logger.debug(f"Error getting emoji for page '{page_id}': {e}")
             return None
 
-    def _set_page_property(
+    def set_page_property(
         self, page_id: str, property_key: str, value: str | None
     ) -> bool:
         """Set or remove a single page property.
@@ -1602,19 +1617,21 @@ class ConfluenceV2Adapter:
             True if the operation succeeded, False otherwise
         """
         try:
-            if value is None:
-                # Delete the property
-                url = f"{self.base_url}/api/v2/pages/{path_segment(page_id)}/properties/{path_segment(property_key)}"
-                response = self.session.delete(url)
-                # 204 No Content or 404 Not Found are both success cases
-                return response.status_code in [200, 204, 404]
-
-            # Check if the property already exists
-            existing_property = self._get_property(page_id, property_key)
-
+            # v2 addresses an existing property by numeric ID, not by key.
+            url = f"{self.base_url}/api/v2/pages/{path_segment(page_id)}/properties"
+            existing_property = next(
+                (
+                    p
+                    for p in self.get_page_properties(page_id)
+                    if p.get("key") == property_key
+                ),
+                None,
+            )
             if existing_property:
-                # Update existing property
-                url = f"{self.base_url}/api/v2/pages/{path_segment(page_id)}/properties/{path_segment(property_key)}"
+                url += f"/{path_segment(existing_property['id'])}"
+                if value is None:
+                    response = self.session.delete(url)
+                    return response.status_code in (200, 204, 404)
                 current_version = existing_property.get("version", {}).get("number", 1)
                 data = {
                     "key": property_key,
@@ -1623,8 +1640,8 @@ class ConfluenceV2Adapter:
                 }
                 response = self.session.put(url, json=data)
             else:
-                # Create new property
-                url = f"{self.base_url}/api/v2/pages/{path_segment(page_id)}/properties"
+                if value is None:
+                    return True
                 data = {
                     "key": property_key,
                     "value": value,
@@ -1665,12 +1682,10 @@ class ConfluenceV2Adapter:
             emoji_value = emoji_to_hex_id(emoji) if emoji else None
 
             # Set both published and draft properties
-            published_ok = self._set_page_property(
+            published_ok = self.set_page_property(
                 page_id, "emoji-title-published", emoji_value
             )
-            draft_ok = self._set_page_property(
-                page_id, "emoji-title-draft", emoji_value
-            )
+            draft_ok = self.set_page_property(page_id, "emoji-title-draft", emoji_value)
 
             if not published_ok:
                 logger.warning(
@@ -1684,26 +1699,6 @@ class ConfluenceV2Adapter:
         except Exception as e:
             logger.warning(f"Error setting emoji for page '{page_id}': {e}")
             return False
-
-    def _get_property(self, page_id: str, property_key: str) -> dict[str, Any] | None:
-        """Get a specific content property by key.
-
-        Args:
-            page_id: The ID of the page
-            property_key: The property key to retrieve
-
-        Returns:
-            The property data if found, None otherwise
-        """
-        try:
-            url = f"{self.base_url}/api/v2/pages/{path_segment(page_id)}/properties/{path_segment(property_key)}"
-            response = self.session.get(url)
-            if response.status_code == 404:
-                return None
-            response.raise_for_status()
-            return response.json()
-        except Exception:
-            return None
 
     def get_page_versions_list(self, page_id: str) -> list[dict[str, Any]]:
         """Get list of all versions for a page using v2 API.
@@ -1779,19 +1774,7 @@ class ConfluenceV2Adapter:
                 raise ValueError(f"Version {version} not found for page '{page_id}'")
             logger.debug(f"Successfully retrieved page '{page_id}' version {version}")
 
-            # Get space key from space ID if present
-            space_id = v2_response.get("spaceId")
-            space_key = self._get_space_key_from_id(space_id) if space_id else "unknown"
-
-            # Convert v2 response to v1-compatible format
-            v1_compatible = self._convert_v2_to_v1_format(v2_response, space_key)
-
-            # Add body.storage structure if body content exists
-            if "body" in v2_response and v2_response["body"].get("storage"):
-                storage_value = v2_response["body"]["storage"].get("value", "")
-                v1_compatible["body"] = {
-                    "storage": {"value": storage_value, "representation": "storage"}
-                }
+            v1_compatible = self._normalize_page(v2_response, expand)
 
             # Add version information from version response
             # In versions API, version info is at the top level
@@ -1808,18 +1791,6 @@ class ConfluenceV2Adapter:
                 ):
                     version_data["by"] = author
                 v1_compatible["version"] = version_data
-            elif "version" in v2_response and "number" in v2_response["version"]:
-                v1_compatible["version"] = self._convert_v2_to_v1_format(
-                    v2_response, space_key
-                )["version"]
-
-            # Add space information
-            if space_id:
-                v1_compatible["space"] = {
-                    "key": space_key,
-                    "id": space_id,
-                }
-
             # Add children.attachment for compatibility with v1 expand
             if "children" in v2_response and "attachment" in v2_response["children"]:
                 v1_compatible.setdefault("children", {})["attachment"] = v2_response[
@@ -1838,52 +1809,6 @@ class ConfluenceV2Adapter:
                 logger.error(f"Error getting page '{page_id}' version {version}: {e}")
             raise ValueError(
                 f"Failed to get page '{page_id}' version {version}: {e}"
-            ) from e
-
-    def get_page_views(self, page_id: str) -> dict[str, Any]:
-        """Get view statistics for a page using the Analytics API.
-
-        Note: This API is only available for Confluence Cloud.
-
-        Args:
-            page_id: The ID of the page
-
-        Returns:
-            Dictionary containing view statistics:
-            - count: Total view count
-            - lastSeen: Last viewed timestamp (if available)
-
-        Raises:
-            HTTPError: If the API request fails (propagates 401/403)
-            ValueError: If page not found or other errors
-        """
-        try:
-            # Use the Analytics API endpoint
-            url = f"{self.base_url}/rest/api/analytics/content/{path_segment(page_id)}/views"
-
-            response = self.session.get(url)
-            response.raise_for_status()
-
-            data = response.json()
-            logger.debug(f"Successfully retrieved view stats for page '{page_id}'")
-
-            return data
-
-        except HTTPError as e:
-            # Propagate auth errors (401, 403)
-            if e.response is not None and e.response.status_code in [401, 403]:
-                logger.error(
-                    f"Authentication error getting views for page '{page_id}': {e}"
-                )
-                raise
-            logger.warning(f"HTTP error getting views for page '{page_id}': {e}")
-            raise ValueError(
-                f"Failed to get view statistics for page '{page_id}': {e}"
-            ) from e
-        except Exception as e:
-            logger.error(f"Error getting views for page '{page_id}': {e}")
-            raise ValueError(
-                f"Failed to get view statistics for page '{page_id}': {e}"
             ) from e
 
     def get_page_attachments(

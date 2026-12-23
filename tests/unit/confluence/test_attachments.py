@@ -378,6 +378,7 @@ class TestAttachmentsMixin:
         then GET the existing attachment ID and POST to /child/attachment/{id}/data
         to create a new version.
         """
+        attachments_mixin.config.url = "https://confluence.example.com"
         filename = "test file & notes #1.txt"
         updated_attachment = {
             "id": "att12345",
@@ -880,6 +881,7 @@ class TestAttachmentsMixin:
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test in-memory upload can update an existing attachment version."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         filename = "test file & notes #1.txt"
         updated_attachment = {
             "id": "att12345",
@@ -1566,6 +1568,7 @@ class TestAttachmentsMixin:
 
     def test_get_content_attachments_success(self, attachments_mixin: AttachmentsMixin):
         """Test successful retrieval of content attachments."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         # Mock the Confluence API response
         mock_api_response = {
             "results": [
@@ -1606,6 +1609,7 @@ class TestAttachmentsMixin:
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test retrieval with custom pagination parameters."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         # Mock the Confluence API response
         mock_api_response = {
             "results": [{"id": "att1", "title": "test1.txt"}],
@@ -1630,6 +1634,7 @@ class TestAttachmentsMixin:
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test retrieval when no attachments exist."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         # Mock the Confluence API response with empty results
         mock_api_response = {"results": [], "start": 0, "limit": 50, "size": 0}
         attachments_mixin.confluence.get_attachments_from_content.return_value = (
@@ -1659,6 +1664,7 @@ class TestAttachmentsMixin:
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test retrieval when API error occurs."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         # Mock the Confluence API to raise an exception
         attachments_mixin.confluence.get_attachments_from_content.side_effect = (
             Exception("API Error")
@@ -1695,7 +1701,7 @@ class TestAttachmentsMixin:
             )
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.get_page_attachments = mock_v2_get
@@ -1738,7 +1744,7 @@ class TestAttachmentsMixin:
             )
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.get_page_attachments = mock_v2_get
@@ -1773,7 +1779,7 @@ class TestAttachmentsMixin:
             attachments_mixin.config.auth_type = "oauth"
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.get_page_attachments.side_effect = ValueError(
@@ -1790,8 +1796,8 @@ class TestAttachmentsMixin:
 
     # Delete attachment tests
     def test_delete_attachment_success_v1(self, attachments_mixin: AttachmentsMixin):
-        """Test successful deletion using v1 API (non-OAuth)."""
-        # Ensure non-OAuth (v1 path)
+        """Test successful deletion using v1 API (Server/DC)."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         attachments_mixin.config.auth_type = "basic"
 
         # Mock the session delete call
@@ -1809,8 +1815,8 @@ class TestAttachmentsMixin:
         attachments_mixin.confluence._session.delete.assert_called_once()
 
     def _capture_delete_url(self, attachments_mixin, config_url: str) -> str:
-        """Run a v1 delete with the given config URL and return the request URL."""
-        attachments_mixin.config.auth_type = "basic"  # force v1 path
+        """Run a delete with the given config URL and return the request URL."""
+        attachments_mixin.config.auth_type = "basic"
         attachments_mixin.config.url = config_url
 
         mock_response = Mock()
@@ -1821,15 +1827,15 @@ class TestAttachmentsMixin:
 
         return attachments_mixin.confluence._session.delete.call_args[0][0]
 
-    def test_delete_attachment_v1_cloud_adds_wiki_prefix(
+    def test_delete_attachment_v2_cloud_adds_wiki_prefix(
         self, attachments_mixin: AttachmentsMixin
     ):
-        """Cloud bare site URL gets the /wiki prefix on the v1 delete endpoint."""
+        """Cloud bare site URL gets the /wiki prefix on the v2 delete endpoint."""
         url = self._capture_delete_url(attachments_mixin, "https://test.atlassian.net")
 
-        assert url == "https://test.atlassian.net/wiki/rest/api/content/att123"
+        assert url == "https://test.atlassian.net/wiki/api/v2/attachments/att123"
 
-    def test_delete_attachment_v1_cloud_no_double_wiki_prefix(
+    def test_delete_attachment_v2_cloud_no_double_wiki_prefix(
         self, attachments_mixin: AttachmentsMixin
     ):
         """Cloud URL already ending in /wiki must not become /wiki/wiki."""
@@ -1838,7 +1844,7 @@ class TestAttachmentsMixin:
         )
 
         assert "/wiki/wiki" not in url
-        assert url == "https://test.atlassian.net/wiki/rest/api/content/att123"
+        assert url == "https://test.atlassian.net/wiki/api/v2/attachments/att123"
 
     def test_delete_attachment_v1_server_dc_no_wiki_prefix(
         self, attachments_mixin: AttachmentsMixin
@@ -1860,7 +1866,7 @@ class TestAttachmentsMixin:
             attachments_mixin.config.auth_type = "oauth"
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.delete_attachment.return_value = None
@@ -1884,7 +1890,7 @@ class TestAttachmentsMixin:
 
     def test_delete_attachment_v1_http_error(self, attachments_mixin: AttachmentsMixin):
         """Test deletion fails with HTTP error using v1 API."""
-        # Ensure non-OAuth (v1 path)
+        attachments_mixin.config.url = "https://confluence.example.com"
         attachments_mixin.config.auth_type = "basic"
 
         # Mock session delete to raise HTTPError
@@ -1908,7 +1914,7 @@ class TestAttachmentsMixin:
             attachments_mixin.config.auth_type = "oauth"
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.delete_attachment.side_effect = ValueError(
@@ -1927,7 +1933,7 @@ class TestAttachmentsMixin:
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test deletion handles network errors gracefully."""
-        # Ensure non-OAuth (v1 path)
+        attachments_mixin.config.url = "https://confluence.example.com"
         attachments_mixin.config.auth_type = "basic"
 
         # Mock session delete to raise connection error

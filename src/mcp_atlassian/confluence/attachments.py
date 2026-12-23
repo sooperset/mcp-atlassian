@@ -29,7 +29,6 @@ from ..utils.ssrf_adapter import ensure_attachment_origin
 from ..utils.urls import path_segment, resolve_relative_url
 from .client import ConfluenceClient
 from .protocols import AttachmentsOperationsProto
-from .v2_adapter import ConfluenceV2Adapter
 
 # Configure logging
 logger = logging.getLogger("mcp-confluence")
@@ -178,19 +177,6 @@ def validate_attachment_id(attachment_id: str) -> str:
 
 class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
     """Mixin for Confluence attachment operations."""
-
-    @property
-    def _v2_adapter(self) -> ConfluenceV2Adapter | None:
-        """Get v2 API adapter for OAuth authentication.
-
-        Returns:
-            ConfluenceV2Adapter instance if OAuth is configured, None otherwise
-        """
-        if self.config.auth_type == "oauth" and self.config.is_cloud:
-            return ConfluenceV2Adapter(
-                session=self.confluence._session, base_url=self.confluence.url
-            )
-        return None
 
     def _rest_base_url(self) -> str:
         """Return the base URL for direct attachment REST API calls.
@@ -761,11 +747,10 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
         try:
             logger.info(f"Fetching attachments for content {content_id}")
 
-            # Use v2 API for OAuth authentication, v1 API for token/basic auth
             v2_adapter = self._v2_adapter
             if v2_adapter:
                 logger.debug(
-                    f"Using v2 API for OAuth authentication to get attachments for '{content_id}'"
+                    f"Using v2 API on Cloud to get attachments for '{content_id}'"
                 )
                 # V2 API supports server-side filtering
                 response = v2_adapter.get_page_attachments(
@@ -777,7 +762,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 )
             else:
                 logger.debug(
-                    f"Using v1 API for token/basic authentication to get attachments for '{content_id}'"
+                    f"Using v1 API on Server/DC to get attachments for '{content_id}'"
                 )
                 # V1 API doesn't support filtering - fetch all, then filter client-side
                 response = self.confluence.get_attachments_from_content(
@@ -906,22 +891,13 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
     ) -> list[dict[str, Any]]:
         """Find the attachments on ``content_id`` whose title is ``filename``.
 
-        Replacing an existing attachment needs its id. Under Cloud OAuth the v1
-        list endpoint answers 410 Gone, so ask the v2 API there and keep the v1
-        GET for token, basic, and Server/DC auth.
+        Cloud removed the v1 list endpoint, including for token authentication.
         """
-        v2_adapter = self._v2_adapter
-        if v2_adapter:
-            try:
-                results = v2_adapter.get_page_attachments(
-                    content_id, filename=filename
-                ).get("results", [])
-                return [r for r in results if isinstance(r, dict)]
-            except Exception as e:
-                logger.warning(
-                    f"v2 attachment lookup for '{filename}' on {content_id} "
-                    f"failed, falling back to v1: {e}"
-                )
+        if adapter := self._v2_adapter:
+            results = adapter.get_page_attachments(content_id, filename=filename).get(
+                "results", []
+            )
+            return [r for r in results if isinstance(r, dict)]
 
         encoded_filename = urllib.parse.quote(filename, safe="")
         att_list = self.confluence._session.get(
@@ -1131,16 +1107,15 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             validate_attachment_id(attachment_id)
             logger.info(f"Deleting attachment {attachment_id}")
 
-            # Use v2 API for OAuth authentication, v1 API for token/basic auth
             v2_adapter = self._v2_adapter
             if v2_adapter:
                 logger.debug(
-                    f"Using v2 API for OAuth authentication to delete attachment '{attachment_id}'"
+                    f"Using v2 API on Cloud to delete attachment '{attachment_id}'"
                 )
                 v2_adapter.delete_attachment(attachment_id)
             else:
                 logger.debug(
-                    f"Using v1 API for token/basic authentication to delete attachment '{attachment_id}'"
+                    f"Using v1 API on Server/DC to delete attachment '{attachment_id}'"
                 )
                 # Use v1 API endpoint for deletion
                 base_url = self._rest_base_url()

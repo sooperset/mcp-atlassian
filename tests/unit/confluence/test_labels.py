@@ -24,6 +24,7 @@ class TestLabelsMixin:
             # Copy the necessary attributes from our mocked client
             mixin.confluence = confluence_client.confluence
             mixin.config = confluence_client.config
+            mixin.config.url = "https://confluence.example.com"
             mixin.preprocessor = confluence_client.preprocessor
             return mixin
 
@@ -152,7 +153,7 @@ class TestLabelsMixinCloudOAuth:
     def test_get_page_labels_uses_v2_on_cloud_oauth(self, oauth_labels_mixin):
         """The v2 adapter is used and the v1 library call is never made."""
         with patch(
-            "mcp_atlassian.confluence.labels.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as adapter_class:
             adapter = MagicMock()
             adapter.get_page_labels.return_value = {
@@ -180,7 +181,7 @@ class TestLabelsMixinCloudOAuth:
     def test_add_page_label_reads_back_through_v2(self, oauth_labels_mixin):
         """The v1 write still works on the gateway; the read-back uses v2."""
         with patch(
-            "mcp_atlassian.confluence.labels.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as adapter_class:
             adapter = MagicMock()
             adapter.get_page_labels.return_value = {

@@ -311,11 +311,6 @@ class TestConfluenceV2Adapter:
         "method,call_kwargs,expected_path",
         [
             (
-                "get_page_views",
-                {"page_id": "123"},
-                "/rest/api/analytics/content/123/views",
-            ),
-            (
                 "get_page_attachments",
                 {"page_id": "123"},
                 "/api/v2/pages/123/attachments",
@@ -331,7 +326,7 @@ class TestConfluenceV2Adapter:
                 "/api/v2/attachments/att-1",
             ),
         ],
-        ids=["analytics", "page_attachments", "get_attachment", "delete_attachment"],
+        ids=["page_attachments", "get_attachment", "delete_attachment"],
     )
     def test_no_double_wiki_prefix(
         self, v2_adapter, mock_session, method, call_kwargs, expected_path
@@ -838,7 +833,7 @@ class TestConfluenceV2AdapterPageByVersion:
         assert result["id"] == "1310359554"
         assert result["version"]["number"] == 1
         assert result["body"]["storage"]["value"] == "<p>Version one of the body.</p>"
-        assert result["space"] == {"key": "~me", "id": "120193605"}
+        assert result["space"] == {"key": "~me", "id": "120193605", "name": "Me"}
 
     def test_version_mismatch_is_not_found(self, v2_adapter, mock_session):
         """A response for another version number is reported as not found."""

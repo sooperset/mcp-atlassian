@@ -15,7 +15,6 @@ from .scope import allowed_space_keys
 from .v2_adapter import (
     MAX_COMMENT_REQUESTS_PER_READ,
     MAX_COMMENTS_PER_READ,
-    ConfluenceV2Adapter,
 )
 
 logger = logging.getLogger("mcp-atlassian")
@@ -98,36 +97,6 @@ class CommentsMixin(ConfluenceClient):
             return mark_truncated(results[:max_items], certain=len(results) > max_items)
         return results
 
-    @property
-    def _v2_adapter(self) -> ConfluenceV2Adapter | None:
-        """Get v2 API adapter for supported Confluence Cloud authentication.
-
-        Returns:
-            ConfluenceV2Adapter for Cloud OAuth/PAT, None otherwise
-        """
-        if self.config.is_cloud and self.config.auth_type in ("oauth", "pat"):
-            return ConfluenceV2Adapter(
-                session=self.confluence._session, base_url=self.confluence.url
-            )
-        return None
-
-    @property
-    def _inline_v2_adapter(self) -> ConfluenceV2Adapter | None:
-        """Get v2 API adapter for inline comment operations.
-
-        Inline comments require the v2 API on all Cloud instances because the
-        v1 ``POST /rest/api/content/`` endpoint does not support inline comment
-        creation on Confluence Cloud regardless of auth method.
-
-        Returns:
-            ConfluenceV2Adapter instance if this is a Cloud instance, None otherwise
-        """
-        if self.config.is_cloud:
-            return ConfluenceV2Adapter(
-                session=self.confluence._session, base_url=self.confluence.url
-            )
-        return None
-
     def get_page_comments(
         self, page_id: str, *, return_markdown: bool = True
     ) -> list[ConfluenceComment]:
@@ -149,10 +118,7 @@ class CommentsMixin(ConfluenceClient):
         try:
             v2_adapter = self._v2_adapter
             if v2_adapter:
-                # Cloud OAuth: the v1 page and comment reads are gone from the
-                # gateway (410), so take both the space key and the comments
-                # from v2. The v1 read returned footer and inline comments
-                # together; keep that.
+                # The v1 listing included both footer and inline comments.
                 page = v2_adapter.get_page(page_id)
                 space_key = page.get("space", {}).get("key", "")
                 # Each collection read is bounded (ReadBudget defaults).
@@ -281,7 +247,6 @@ class CommentsMixin(ConfluenceClient):
         """
         content = self._comment_body_to_storage(content, content_format)
         try:
-            # Route through v2 API for OAuth Cloud
             v2_adapter = self._v2_adapter
             if v2_adapter:
                 response = v2_adapter.create_footer_comment(
@@ -337,7 +302,6 @@ class CommentsMixin(ConfluenceClient):
             v2_adapter = self._v2_adapter
             parent: dict[str, Any] = {}
             if v2_adapter:
-                # The v1 content read is gone on the Cloud OAuth gateway (410)
                 is_inline = v2_adapter.is_inline_comment(comment_id)
             else:
                 parent = self.confluence.get_page_by_id(
@@ -351,9 +315,8 @@ class CommentsMixin(ConfluenceClient):
                 )
 
             # Inline replies need the v2 inline endpoint on every Cloud auth type
-            inline_v2_adapter = self._inline_v2_adapter if is_inline else None
-            if inline_v2_adapter:
-                response = inline_v2_adapter.create_inline_comment_reply(
+            if v2_adapter and is_inline:
+                response = v2_adapter.create_inline_comment_reply(
                     parent_comment_id=comment_id, body=content
                 )
                 space_key = ""
@@ -458,7 +421,7 @@ class CommentsMixin(ConfluenceClient):
             List of ConfluenceComment models with location="inline"
         """
         try:
-            v2_adapter = self._inline_v2_adapter
+            v2_adapter = self._v2_adapter
             if v2_adapter:
                 raw_comments = v2_adapter.get_inline_comments(page_id)
                 read_parts: tuple[Any, ...] = (raw_comments,)
@@ -565,7 +528,7 @@ class CommentsMixin(ConfluenceClient):
         """
         content = self._comment_body_to_storage(content, content_format)
         try:
-            v2_adapter = self._inline_v2_adapter
+            v2_adapter = self._v2_adapter
             if v2_adapter:
                 response = v2_adapter.create_inline_comment(
                     page_id=page_id,
