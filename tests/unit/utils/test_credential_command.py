@@ -198,11 +198,11 @@ class TestResolve:
             with pytest.raises(ValueError, match="could not be started"):
                 resolver.resolve("jira")
 
-    def test_invalid_command_quoting(self, resolver: CredentialCommandResolver) -> None:
+    def test_invalid_command_quoting(self) -> None:
         os.environ["JIRA_API_TOKEN_COMMAND"] = "secret-tool 'unterminated"
 
         with pytest.raises(ValueError, match="invalid quoting"):
-            resolver.resolve("jira")
+            CredentialCommandResolver(is_windows=False).resolve("jira")
 
     def test_skips_when_plain_var_set(
         self, resolver: CredentialCommandResolver
@@ -215,14 +215,14 @@ class TestResolve:
         mock_run.assert_not_called()
         assert os.environ["JIRA_API_TOKEN"] == "already-set"
 
-    def test_custom_timeout(self, resolver: CredentialCommandResolver) -> None:
+    def test_custom_timeout(self) -> None:
         os.environ["JIRA_API_TOKEN_COMMAND"] = "echo secret"
         os.environ["CREDENTIAL_COMMAND_TIMEOUT"] = "5"
         with patch("mcp_atlassian.utils.credential_command.subprocess.run") as mock_run:
             mock_run.return_value = subprocess.CompletedProcess(
                 args="echo secret", returncode=0, stdout="secret\n", stderr=""
             )
-            resolver.resolve("jira")
+            CredentialCommandResolver(is_windows=False).resolve("jira")
 
         mock_run.assert_called_once_with(
             ["echo", "secret"],
@@ -351,13 +351,14 @@ class TestResolve:
         what makes this fail when the child inherits stdin.
         """
         frame = b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n'
-        os.environ["JIRA_API_TOKEN_COMMAND"] = shlex.join(
-            [
-                sys.executable,
-                "-c",
-                "import sys; sys.stdout.write(sys.stdin.read() or 'ISOLATED')",
-            ]
-        )
+        args = [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.write(sys.stdin.read() or 'ISOLATED')",
+        ]
+        # Windows passes the command line to CreateProcess unsplit.
+        join = subprocess.list2cmdline if os.name == "nt" else shlex.join
+        os.environ["JIRA_API_TOKEN_COMMAND"] = join(args)
 
         read_fd, write_fd = os.pipe()
         os.write(write_fd, frame)
