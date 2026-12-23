@@ -69,14 +69,17 @@ class TestTransportLifecycleBehavior:
                         )
                         called_coro = mock_asyncio_run.call_args[0][0]
 
-                        # Ensure NO stdin monitoring wrapper is used
-                        coro_str = str(called_coro)
-                        assert "run_with_stdio_monitoring" not in coro_str, (
-                            f"{transport} should not use stdin monitoring"
-                        )
-                        assert "run_async" in coro_str or hasattr(
-                            called_coro, "cr_code"
-                        ), f"{transport} should use direct run_async execution"
+                        try:
+                            # Ensure NO stdin monitoring wrapper is used
+                            coro_str = str(called_coro)
+                            assert "run_with_stdio_monitoring" not in coro_str, (
+                                f"{transport} should not use stdin monitoring"
+                            )
+                            assert "run_async" in coro_str or hasattr(
+                                called_coro, "cr_code"
+                            ), f"{transport} should use direct run_async execution"
+                        finally:
+                            called_coro.close()
 
     @pytest.mark.anyio
     async def test_stdio_no_race_condition(self):
@@ -172,10 +175,13 @@ class TestTransportLifecycleBehavior:
 
                         # All transports now run directly without stdin monitoring
                         called_coro = mock_asyncio_run.call_args[0][0]
-                        # Should always call run_async directly
-                        assert hasattr(called_coro, "cr_code") or "run_async" in str(
-                            called_coro
-                        )
+                        try:
+                            # Should always call run_async directly
+                            assert hasattr(
+                                called_coro, "cr_code"
+                            ) or "run_async" in str(called_coro)
+                        finally:
+                            called_coro.close()
 
     @pytest.mark.anyio
     async def test_shutdown_event_handling(self, monkeypatch):
@@ -231,10 +237,13 @@ class TestTransportLifecycleBehavior:
                     assert mock_asyncio_run.called
                     called_coro = mock_asyncio_run.call_args[0][0]
 
-                    # All transports now use run_async directly
-                    assert hasattr(called_coro, "cr_code") or "run_async" in str(
-                        called_coro
-                    )
+                    try:
+                        # All transports now use run_async directly
+                        assert hasattr(called_coro, "cr_code") or "run_async" in str(
+                            called_coro
+                        )
+                    finally:
+                        called_coro.close()
 
 
 class TestRegressionPrevention:
@@ -256,7 +265,7 @@ class TestRegressionPrevention:
     def test_signal_handlers_are_setup(self):
         """Verify signal handlers are properly configured."""
         with patch("mcp_atlassian.setup_signal_handlers") as mock_setup:
-            with patch("asyncio.run"):
+            with patch("asyncio.run") as mock_asyncio_run:
                 with patch("mcp_atlassian.servers.main.AtlassianMCP"):
                     with patch("sys.argv", ["mcp-atlassian"]):
                         try:
@@ -266,3 +275,6 @@ class TestRegressionPrevention:
 
                     # Signal handlers should always be set up
                     mock_setup.assert_called_once()
+                    if mock_asyncio_run.called:
+                        called_coro = mock_asyncio_run.call_args[0][0]
+                        called_coro.close()
