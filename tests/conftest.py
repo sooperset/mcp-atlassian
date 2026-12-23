@@ -6,8 +6,14 @@ across all test modules. It integrates with the new test utilities framework
 to provide efficient, reusable test fixtures.
 """
 
+import os
+
 import pytest
 
+from mcp_atlassian.utils.jira_patterns import (
+    DEFAULT_ISSUE_KEY_PATTERN,
+    DEFAULT_PROJECT_KEY_PATTERN,
+)
 from tests.utils.factories import (
     AuthConfigFactory,
     ConfluencePageFactory,
@@ -15,6 +21,9 @@ from tests.utils.factories import (
     JiraIssueFactory,
 )
 from tests.utils.mocks import MockAtlassianClient, MockEnvironment
+
+os.environ.setdefault("JIRA_ISSUE_KEY_PATTERN", DEFAULT_ISSUE_KEY_PATTERN)
+os.environ.setdefault("JIRA_PROJECT_KEY_PATTERN", DEFAULT_PROJECT_KEY_PATTERN)
 
 # Restrict anyio tests to asyncio backend only (FastMCP client requires asyncio)
 pytest_plugins = ("anyio",)

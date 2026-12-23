@@ -13,12 +13,17 @@ from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from typing import Any
 
+from mcp_atlassian.utils.env import get_regex_env
+from mcp_atlassian.utils.jira_patterns import DEFAULT_ISSUE_KEY_PATTERN
 from mcp_atlassian.utils.markdown import link_target_end, table_cells
 
 _MEDIA_NODE_TYPES = frozenset({"media", "mediaSingle", "mediaGroup"})
+_JIRA_ISSUE_KEY_PATTERN = get_regex_env(
+    "JIRA_ISSUE_KEY_PATTERN", DEFAULT_ISSUE_KEY_PATTERN
+)
 _JIRA_ISSUE_KEY_RE = re.compile(
     r"(?<![A-Za-z0-9_/-])"
-    r"([A-Z][A-Z0-9_]+-\d+(?:-\d+)*)"
+    rf"({_JIRA_ISSUE_KEY_PATTERN.removeprefix('^').removesuffix('$')})"
     r"(?![A-Za-z0-9_/-])"
 )
 _VALID_STATUS_COLORS = frozenset(

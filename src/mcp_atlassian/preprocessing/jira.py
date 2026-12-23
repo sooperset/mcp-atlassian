@@ -7,13 +7,19 @@ from array import array
 from collections.abc import Callable
 from typing import Any
 
+from mcp_atlassian.utils.env import get_regex_env
+from mcp_atlassian.utils.jira_patterns import DEFAULT_ISSUE_KEY_PATTERN
 from mcp_atlassian.utils.markdown import link_target_end, table_cells
 
 from .base import BasePreprocessor, _extract_blocks, _restore_blocks
 
 logger = logging.getLogger("mcp-atlassian")
 
-_ISSUE_KEY_PATTERN = r"[A-Z][A-Z0-9_]+-\d+(?:-\d+)*"
+_ISSUE_KEY_PATTERN = (
+    get_regex_env("JIRA_ISSUE_KEY_PATTERN", DEFAULT_ISSUE_KEY_PATTERN)
+    .removeprefix("^")
+    .removesuffix("$")
+)
 
 
 def _sub_up_to_last(

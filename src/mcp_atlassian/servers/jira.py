@@ -26,6 +26,10 @@ from mcp_atlassian.servers.helpers import resolve_transition
 from mcp_atlassian.servers.scope_guard import JIRA_SCOPE_POLICY, ToolScopeGuard
 from mcp_atlassian.utils.decorators import check_write_access
 from mcp_atlassian.utils.env import get_regex_env
+from mcp_atlassian.utils.jira_patterns import (
+    DEFAULT_ISSUE_KEY_PATTERN,
+    DEFAULT_PROJECT_KEY_PATTERN,
+)
 from mcp_atlassian.utils.media import (
     ATTACHMENT_MAX_BYTES,
     AttachmentBudget,
@@ -49,10 +53,10 @@ logger = logging.getLogger(__name__)
 # deployment overrides these with JIRA_ISSUE_KEY_PATTERN /
 # JIRA_PROJECT_KEY_PATTERN; both are read once at import time, so they must be
 # set in the environment (or .env) before the server starts.
-ISSUE_KEY_PATTERN = get_regex_env(
-    "JIRA_ISSUE_KEY_PATTERN", r"^[A-Z][A-Z0-9_]+-\d+(?:-\d+)*$"
+ISSUE_KEY_PATTERN = get_regex_env("JIRA_ISSUE_KEY_PATTERN", DEFAULT_ISSUE_KEY_PATTERN)
+PROJECT_KEY_PATTERN = get_regex_env(
+    "JIRA_PROJECT_KEY_PATTERN", DEFAULT_PROJECT_KEY_PATTERN
 )
-PROJECT_KEY_PATTERN = get_regex_env("JIRA_PROJECT_KEY_PATTERN", r"^[A-Z][A-Z0-9_]+$")
 # Sub-object IDs are placed in REST paths after the parent the scope guard
 # checked, so each must stay one segment of the expected shape.
 NUMERIC_ID_PATTERN = r"^\d+$"

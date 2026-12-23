@@ -2403,10 +2403,10 @@ def test_issue_key_pattern_validation():
     assert re.match(ISSUE_KEY_PATTERN, "MY_PROJECT-1")
     assert re.match(ISSUE_KEY_PATTERN, "B7-214-68901")
     assert re.match(ISSUE_KEY_PATTERN, "PRJ-1-2-3")
+    assert re.match(ISSUE_KEY_PATTERN, "0000074751-1978")
     # Invalid issue keys
     assert not re.match(ISSUE_KEY_PATTERN, "a-1")
     assert not re.match(ISSUE_KEY_PATTERN, "PROJ")
-    assert not re.match(ISSUE_KEY_PATTERN, "2ABC-1")
     assert not re.match(ISSUE_KEY_PATTERN, "A-1-2")
     assert not re.match(ISSUE_KEY_PATTERN, "B7-214--68901")
     assert not re.match(ISSUE_KEY_PATTERN, "B7-214-")
@@ -2420,9 +2420,9 @@ def test_issue_key_pattern_validation():
     assert re.match(PROJECT_KEY_PATTERN, "ABCDEFGHIJ")
     assert re.match(PROJECT_KEY_PATTERN, "D_DEV")
     assert re.match(PROJECT_KEY_PATTERN, "MY_PROJECT")
+    assert re.match(PROJECT_KEY_PATTERN, "0000074751")
     # Invalid project keys
     assert not re.match(PROJECT_KEY_PATTERN, "a")
-    assert not re.match(PROJECT_KEY_PATTERN, "2ABC")
     assert not re.match(PROJECT_KEY_PATTERN, "A")
 
 
@@ -2441,11 +2441,11 @@ def test_issue_and_project_key_patterns_reject_invalid_keys():
     from src.mcp_atlassian.servers.jira import ISSUE_KEY_PATTERN, PROJECT_KEY_PATTERN
 
     assert not re.match(ISSUE_KEY_PATTERN, "lowercase-123")
-    assert not re.match(ISSUE_KEY_PATTERN, "123-456")
     assert not re.match(ISSUE_KEY_PATTERN, "-123")
+    assert not re.match(ISSUE_KEY_PATTERN, "1-123")
 
     assert not re.match(PROJECT_KEY_PATTERN, "lowercase")
-    assert not re.match(PROJECT_KEY_PATTERN, "123")
+    assert not re.match(PROJECT_KEY_PATTERN, "1")
 
 
 def _reload_jira_server_module():
@@ -2511,7 +2511,9 @@ def test_key_patterns_ignore_uncompilable_env_override(
     with caplog.at_level(logging.WARNING):
         jira_server = reloaded_jira_server()
 
-    assert jira_server.PROJECT_KEY_PATTERN == r"^[A-Z][A-Z0-9_]+$"
+    from mcp_atlassian.utils.jira_patterns import DEFAULT_PROJECT_KEY_PATTERN
+
+    assert jira_server.PROJECT_KEY_PATTERN == DEFAULT_PROJECT_KEY_PATTERN
     assert "JIRA_PROJECT_KEY_PATTERN" in caplog.text
 
 
