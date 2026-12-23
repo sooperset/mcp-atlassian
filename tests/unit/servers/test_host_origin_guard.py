@@ -42,7 +42,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _reload_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = fastmcp.settings.__class__(_env_file=None)
+    settings = fastmcp.settings.__class__(_env_file=None)  # type: ignore[call-arg]
     monkeypatch.setattr("mcp_atlassian.servers.main.fastmcp_settings", settings)
     monkeypatch.setattr(fastmcp, "settings", settings)
 

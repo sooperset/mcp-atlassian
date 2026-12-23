@@ -1452,8 +1452,10 @@ def test_jql_field_names_match_metadata_with_repeated_spaces() -> None:
             "<p>x</p>",
         ),
         (
-            '<p><a href="/browse/SECRET-1" title="secret">'
-            '<a href="/browse/ALLOWED-1">ok</a></a> tail</p>',
+            (
+                '<p><a href="/browse/SECRET-1" title="secret">'
+                '<a href="/browse/ALLOWED-1">ok</a></a> tail</p>'
+            ),
             '<p><a href="/browse/ALLOWED-1">ok</a></a> tail</p>',
         ),
         (

@@ -69,7 +69,7 @@ class TestJiraGetIssueImages:
             "jira_get_issue_images",
             {"issue_key": dc_image_issue},
         )
-        assert not result.is_error
+        assert not result.isError
         assert len(result.content) >= 2
 
         # First: JSON summary
@@ -94,7 +94,7 @@ class TestJiraGetIssueImages:
             "jira_get_issue_images",
             {"issue_key": dc_instance.test_issue_key},
         )
-        assert not result.is_error
+        assert not result.isError
         assert len(result.content) >= 1
         assert isinstance(result.content[0], TextContent)
         text = result.content[0].text
@@ -120,7 +120,7 @@ class TestConfluenceGetPageImages:
             "confluence_get_page_images",
             {"content_id": dc_image_page},
         )
-        assert not result.is_error
+        assert not result.isError
         assert len(result.content) >= 2
 
         # First: JSON summary
@@ -145,7 +145,7 @@ class TestConfluenceGetPageImages:
             "confluence_get_page_images",
             {"content_id": dc_instance.test_page_id},
         )
-        assert not result.is_error
+        assert not result.isError
         assert len(result.content) >= 1
         assert isinstance(result.content[0], TextContent)
         text = result.content[0].text
@@ -170,7 +170,7 @@ class TestAcImageConversion:
             "confluence_get_page",
             {"page_id": dc_image_page},
         )
-        assert not result.is_error
+        assert not result.isError
         assert isinstance(result.content[0], TextContent)
         page_text = result.content[0].text
         # ac:image → markdown conversion: ![test.png] or ![](url)

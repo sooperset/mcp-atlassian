@@ -69,7 +69,7 @@ class TestJiraGetIssueImages:
             "jira_get_issue_images",
             {"issue_key": cloud_image_issue},
         )
-        assert not result.is_error
+        assert not result.isError
         assert len(result.content) >= 2
 
         # First: JSON summary
@@ -94,7 +94,7 @@ class TestJiraGetIssueImages:
             "jira_get_issue_images",
             {"issue_key": cloud_instance.test_issue_key},
         )
-        assert not result.is_error
+        assert not result.isError
         assert len(result.content) >= 1
         assert isinstance(result.content[0], TextContent)
         text = result.content[0].text
@@ -119,7 +119,7 @@ class TestConfluenceGetPageImages:
             "confluence_get_page_images",
             {"content_id": cloud_image_page},
         )
-        assert not result.is_error
+        assert not result.isError
         assert len(result.content) >= 2
 
         # First: JSON summary
@@ -144,7 +144,7 @@ class TestConfluenceGetPageImages:
             "confluence_get_page_images",
             {"content_id": cloud_instance.test_page_id},
         )
-        assert not result.is_error
+        assert not result.isError
         assert len(result.content) >= 1
         assert isinstance(result.content[0], TextContent)
         text = result.content[0].text
@@ -169,7 +169,7 @@ class TestAcImageConversion:
             "confluence_get_page",
             {"page_id": cloud_image_page},
         )
-        assert not result.is_error
+        assert not result.isError
         assert isinstance(result.content[0], TextContent)
         page_text = result.content[0].text
         assert "![test.png]" in page_text or "![](http" in page_text, (

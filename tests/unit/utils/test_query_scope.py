@@ -69,8 +69,10 @@ def test_rejects_queries_that_could_escape_the_allowlist(query: str) -> None:
         # JQL functions keep their own balanced parentheses.
         (
             'assignee in membersOf("devs") AND sprint in openSprints()',
-            f'(assignee in membersOf("devs") AND sprint in openSprints()) '
-            f"AND ({SCOPE})",
+            (
+                f'(assignee in membersOf("devs") AND sprint in openSprints()) '
+                f"AND ({SCOPE})"
+            ),
         ),
         ("ORDER BY created DESC", f"{SCOPE} ORDER BY created DESC"),
         (

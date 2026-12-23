@@ -121,10 +121,14 @@ def test_clean_jira_text_finishes_in_budget(jira: JiraPreprocessor, text: str) -
             "[PROJ-1](https://jira.example.invalid/browse/PROJ-1)",
         ),
         (
-            "see [x|https://site.example/wiki/spaces/S/pages/1/My+Page?a=1"
-            "|smart-link] and [y|https://other.example/p?q=1|smart-link]",
-            "see [My Page](https://site.example/wiki/spaces/S/pages/1/My+Page?a=1)"
-            " and [y](https://other.example/p)",
+            (
+                "see [x|https://site.example/wiki/spaces/S/pages/1/My+Page?a=1"
+                "|smart-link] and [y|https://other.example/p?q=1|smart-link]"
+            ),
+            (
+                "see [My Page](https://site.example/wiki/spaces/S/pages/1/My+Page?a=1)"
+                " and [y](https://other.example/p)"
+            ),
         ),
         (
             "hi [~accountid:abc123] and [~accountid:abc123]",
@@ -428,8 +432,10 @@ def test_nested_storage_elements_finish_in_budget(
             "_process_user_mentions_in_soup",
         ),
         (
-            '<ac:structured-macro ac:name="expand"><ac:rich-text-body>'
-            "<p>a</p><p>b</p></ac:rich-text-body></ac:structured-macro>",
+            (
+                '<ac:structured-macro ac:name="expand"><ac:rich-text-body>'
+                "<p>a</p><p>b</p></ac:rich-text-body></ac:structured-macro>"
+            ),
             "_process_remaining_macros_in_soup",
         ),
     ],
@@ -447,14 +453,18 @@ def test_sibling_storage_elements_finish_in_budget(
     ("html", "expected"),
     [
         (
-            '<ac:image><ri:url ri:value="https://i.example/a.png"/>'
-            '<ac:image><ri:attachment ri:filename="f.png"/></ac:image></ac:image>',
+            (
+                '<ac:image><ri:url ri:value="https://i.example/a.png"/>'
+                '<ac:image><ri:attachment ri:filename="f.png"/></ac:image></ac:image>'
+            ),
             "![f.png](f.png)",
         ),
         (
-            '<ac:structured-macro ac:name="code"><ac:structured-macro ac:name="info">'
-            "<ac:plain-text-body><![CDATA[x]]></ac:plain-text-body>"
-            "</ac:structured-macro></ac:structured-macro>",
+            (
+                '<ac:structured-macro ac:name="code"><ac:structured-macro ac:name="info">'
+                "<ac:plain-text-body><![CDATA[x]]></ac:plain-text-body>"
+                "</ac:structured-macro></ac:structured-macro>"
+            ),
             "```\nx\n```",
         ),
         (
@@ -513,8 +523,10 @@ def test_long_lists_and_tables_finish_in_budget(
         ("<ol><li>a\n<p>more</p></li><li>b</li></ol>", "1. a\n\n   more\n2. b"),
         ("<ul><li>a<ul><li>b</li></ul></li></ul>", "* a\n  + b"),
         (
-            "<table><thead><tr><th>h</th></tr></thead>"
-            "<tbody><tr><td>v</td></tr></tbody></table>",
+            (
+                "<table><thead><tr><th>h</th></tr></thead>"
+                "<tbody><tr><td>v</td></tr></tbody></table>"
+            ),
             "| h |\n| --- |\n| v |",
         ),
         (
@@ -674,10 +686,12 @@ _GROWTH_CASES = {
     ),
     "adf_read_nested_lists": (
         "adf_read",
-        "{'type': 'doc', 'content': [functools.reduce(lambda node, _: "
-        "{'type': 'bulletList', 'content': [{'type': 'listItem', 'content': "
-        "[{'type': 'paragraph', 'content': [{'type': 'text', 'text': 'b' * 32}]}, "
-        "node]}]}, range(k), {'type': 'text', 'text': 'a'})]}",
+        (
+            "{'type': 'doc', 'content': [functools.reduce(lambda node, _: "
+            "{'type': 'bulletList', 'content': [{'type': 'listItem', 'content': "
+            "[{'type': 'paragraph', 'content': [{'type': 'text', 'text': 'b' * 32}]}, "
+            "node]}]}, range(k), {'type': 'text', 'text': 'a'})]}"
+        ),
         1000,
     ),
 }
@@ -839,8 +853,10 @@ def test_storage_conversion_matches_stock(monkeypatch: pytest.MonkeyPatch) -> No
         for _ in range(400)
     ]
     texts += [
-        "# T\n\n- [ ] a\n- [x] b\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n"
-        "```py\nx\n```\n\n> q [^1]\n\n[^1]: note\n\n<b>raw</b> ![i](a.png)",
+        (
+            "# T\n\n- [ ] a\n- [x] b\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n"
+            "```py\nx\n```\n\n> q [^1]\n\n[^1]: note\n\n<b>raw</b> ![i](a.png)"
+        ),
         "[a](b) " * 300 + "\n\n" + "`c` *e* " * 300,
         # Normal documents near and past the old document-wide budgets.
         '[a](b "t") ' * 2000,

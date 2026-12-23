@@ -48,7 +48,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "CONFLUENCE_URL",
     ):
         monkeypatch.delenv(name, raising=False)
-    settings = fastmcp.settings.__class__(_env_file=None)
+    settings = fastmcp.settings.__class__(_env_file=None)  # type: ignore[call-arg]
     monkeypatch.setattr("mcp_atlassian.servers.main.fastmcp_settings", settings)
     monkeypatch.setattr(fastmcp, "settings", settings)
 

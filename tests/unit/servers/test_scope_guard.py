@@ -458,7 +458,7 @@ _EMPTY_REFUSED = "outside the configured|String should match pattern|Invalid JSO
 
 
 def _empty_values(values: dict[str, Any]) -> dict[str, Any]:
-    return {name: "" for name in values}
+    return dict.fromkeys(values, "")
 
 
 @pytest.mark.anyio

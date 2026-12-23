@@ -1716,7 +1716,6 @@ class TestAttachmentsMixin:
         When a relative path is given, os.path.abspath resolves it.  If the
         resolved path escapes cwd, the guard rejects it and returns False.
         """
-        import os
 
         cwd = os.getcwd()
         with patch("os.getcwd", return_value=cwd):

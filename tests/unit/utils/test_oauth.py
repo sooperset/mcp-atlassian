@@ -188,8 +188,10 @@ class TestOAuthConfig:
         ("body", "expected_fragment"),
         [
             (
-                '{"error":"invalid_grant","error_description":"bad code",'
-                '"access_token":"LEAKED-ACCESS-TOKEN"}',
+                (
+                    '{"error":"invalid_grant","error_description":"bad code",'
+                    '"access_token":"LEAKED-ACCESS-TOKEN"}'
+                ),
                 "error='invalid_grant'",
             ),
             ("not json LEAKED-ACCESS-TOKEN", "Response body omitted."),
