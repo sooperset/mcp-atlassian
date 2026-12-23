@@ -373,6 +373,35 @@ class TestOpenConfined:
         with pytest.raises(ValueError):
             open_confined(base / "sub", "rb", base_dir=base)
 
+    @pytest.mark.parametrize("mode", ["rb", "wb"])
+    def test_directory_is_not_a_file_where_it_cannot_be_opened(
+        self, boundary, monkeypatch, mode
+    ):
+        """Windows raises PermissionError for a directory; report it as one."""
+        base, _ = boundary
+        _cannot_open_a_directory(monkeypatch)
+        from mcp_atlassian.utils.io import open_confined
+
+        with pytest.raises(ValueError, match="Not a regular file"):
+            open_confined(base / "sub", mode, base_dir=base)
+
+    def test_permission_error_on_a_file_is_not_misreported(self, boundary, monkeypatch):
+        """Only a directory is reported as not a regular file."""
+        base, _ = boundary
+        _cannot_open_a_directory(monkeypatch)
+        real_open = os.open
+
+        def deny_file(path, flags, mode=0o777, *, dir_fd=None):
+            if str(path).endswith("in.txt"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+
+        monkeypatch.setattr(os, "open", deny_file)
+        from mcp_atlassian.utils.io import open_confined
+
+        with pytest.raises(PermissionError):
+            open_confined(base / "sub" / "in.txt", "rb", base_dir=base)
+
     def test_traversal_still_rejected(self, boundary):
         from mcp_atlassian.utils.io import open_confined
 
