@@ -1688,14 +1688,21 @@ def test_deflate_body_without_output_keeps_little_in_memory(
 def test_middle_decoding_step_keeps_little_in_memory(monkeypatch, scripted):
     """With three gzip layers, urllib3 feeds the middle layer faster than its
     limited output lets it consume, so its unread input piles up."""
-    inner = _empty_gzip_blocks_compressed(200)
-    server = scripted([(200, {"Content-Encoding": "gzip, gzip, gzip"}, _gzip(inner))])
+    headers = {"Content-Encoding": "gzip, gzip, gzip"}
+    small = _gzip(_empty_gzip_blocks_compressed(1))
+    large = _gzip(_empty_gzip_blocks_compressed(200))
+    server = scripted([(200, headers, small), (200, headers, large)])
     session = _capped_session(monkeypatch, server.url)
     monkeypatch.setenv("ATLASSIAN_MAX_RESPONSE_BYTES", str(1 << 30))
+    # The small body sets the baseline: socket buffers, zlib state and first
+    # imports are fixed costs that vary by Python build (3.14 uses 128 KiB
+    # buffers and zlib-ng), so only memory that grows with the body counts.
+    with _peak_memory() as baseline:
+        assert session.get(f"{server.url}/rest/api/2/search").content == b""
     with _peak_memory() as memory:
         response = session.get(f"{server.url}/rest/api/2/search")
         assert response.content == b""
-    assert memory["peak"] < 4 * _CAP
+    assert memory["peak"] - baseline["peak"] < 4 * _CAP
 
 
 def test_deflate_without_zlib_header_still_decodes(monkeypatch, scripted):
