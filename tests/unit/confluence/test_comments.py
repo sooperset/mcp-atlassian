@@ -30,6 +30,7 @@ def comments_mixin(confluence_client):
         mixin = CommentsMixin()
         mixin.confluence = confluence_client.confluence
         mixin.config = confluence_client.config
+        mixin.config.url = "https://confluence.example.com"
         mixin.preprocessor = confluence_client.preprocessor
         return mixin
 
@@ -352,9 +353,9 @@ class TestCommentsMixin:
 class TestReplyToComment:
     """Tests for reply_to_comment method."""
 
-    def test_reply_to_comment_v1_cloud_basic_success(self, comments_mixin):
-        """V1 Cloud Basic replies use the parent page as the container."""
-        assert comments_mixin.config.is_cloud is True
+    def test_reply_to_comment_v1_server_basic_success(self, comments_mixin):
+        """V1 Server Basic replies use the parent page as the container."""
+        assert comments_mixin.config.is_cloud is False
         comments_mixin.confluence.get_page_by_id.side_effect = [
             MOCK_PARENT_COMMENT_V1_RESPONSE,
             {"id": "987654321", "space": {"key": "TEST"}},
@@ -478,10 +479,7 @@ class TestReplyToComment:
     ):
         """Cloud replies to inline comments use the v2 inline endpoint."""
         comments_mixin.config.auth_type = auth_type
-        comments_mixin.confluence.get_page_by_id.return_value = {
-            **MOCK_PARENT_COMMENT_V1_RESPONSE,
-            "extensions": {"location": "inline"},
-        }
+        comments_mixin.config.url = "https://example.atlassian.net/wiki"
         comments_mixin.preprocessor.markdown_to_confluence_storage.return_value = (
             "<p>Inline reply</p>"
         )
@@ -492,19 +490,10 @@ class TestReplyToComment:
             "parentCommentId": "456789123",
         }
 
-        with (
-            patch.object(
-                type(comments_mixin),
-                "_inline_v2_adapter",
-                new_callable=lambda: property(lambda self: mock_adapter),
-            ),
-            patch.object(
-                type(comments_mixin),
-                "_v2_adapter",
-                new_callable=lambda: property(
-                    lambda self: mock_adapter if auth_type == "oauth" else None
-                ),
-            ),
+        with patch.object(
+            type(comments_mixin),
+            "_v2_adapter",
+            new_callable=lambda: property(lambda self: mock_adapter),
         ):
             result = comments_mixin.reply_to_comment("456789123", "Inline reply")
 
@@ -515,9 +504,7 @@ class TestReplyToComment:
         )
         mock_adapter.create_footer_comment.assert_not_called()
         comments_mixin.confluence.post.assert_not_called()
-        if auth_type == "oauth":
-            # The v1 content read answers 410 on the Cloud OAuth gateway
-            comments_mixin.confluence.get_page_by_id.assert_not_called()
+        comments_mixin.confluence.get_page_by_id.assert_not_called()
 
     def test_reply_to_comment_v2_oauth_success(self, comments_mixin):
         """T2: reply_to_comment v2/OAuth routes through v2_adapter."""
@@ -682,18 +669,18 @@ class TestAddCommentV2Routing:
         [
             ("oauth", "https://test.atlassian.net/wiki", True),
             ("pat", "https://test.atlassian.net/wiki", True),
-            ("basic", "https://test.atlassian.net/wiki", False),
+            ("basic", "https://test.atlassian.net/wiki", True),
             ("pat", "https://confluence.example.com", False),
         ],
     )
-    def test_v2_adapter_supports_only_cloud_oauth_and_pat(
+    def test_v2_adapter_supports_all_cloud_auth(
         self, comments_mixin, auth_type, url, uses_v2
     ):
         """Only supported Cloud authentication routes footer comments through v2."""
         comments_mixin.config.auth_type = auth_type
         comments_mixin.config.url = url
 
-        with patch("mcp_atlassian.confluence.comments.ConfluenceV2Adapter") as adapter:
+        with patch("mcp_atlassian.confluence.client.ConfluenceV2Adapter") as adapter:
             result = comments_mixin._v2_adapter
 
         if uses_v2:
@@ -968,7 +955,7 @@ class TestGetInlineComments:
 
         with patch.object(
             type(comments_mixin),
-            "_inline_v2_adapter",
+            "_v2_adapter",
             new_callable=lambda: property(lambda self: mock_adapter),
         ):
             result = comments_mixin.get_inline_comments("12345")
@@ -1165,7 +1152,7 @@ class TestAddInlineComment:
 
         with patch.object(
             type(comments_mixin),
-            "_inline_v2_adapter",
+            "_v2_adapter",
             new_callable=lambda: property(lambda self: mock_adapter),
         ):
             result = comments_mixin.add_inline_comment(
@@ -1329,7 +1316,7 @@ class TestCommentsMixinCloudOAuthRead:
             }
         ]
         with patch(
-            "mcp_atlassian.confluence.comments.ConfluenceV2Adapter",
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter",
             return_value=adapter,
         ):
             result = oauth_comments_mixin.get_page_comments("1")
@@ -1352,7 +1339,7 @@ class TestCommentsMixinCloudOAuthRead:
         adapter.get_page.return_value = {"id": "1", "space": {"key": "FDE"}}
         adapter.get_footer_comments.side_effect = ValueError("boom")
         with patch(
-            "mcp_atlassian.confluence.comments.ConfluenceV2Adapter",
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter",
             return_value=adapter,
         ):
             assert oauth_comments_mixin.get_page_comments("1") == []

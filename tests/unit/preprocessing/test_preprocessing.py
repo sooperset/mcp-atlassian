@@ -3,7 +3,7 @@ import threading
 from unittest.mock import MagicMock
 
 import pytest
-from md2conf.converter import markdown_to_html as md2conf_markdown_to_html
+from md2conf.markdown import markdown_to_html as md2conf_markdown_to_html
 
 from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor, _DequeBlocks
 from mcp_atlassian.preprocessing.confluence import (

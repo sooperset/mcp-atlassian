@@ -108,46 +108,6 @@ def _is_not_found(error: BaseException) -> bool:
 class PagesMixin(ConfluenceClient):
     """Mixin for Confluence page operations."""
 
-    @property
-    def _v2_adapter(self) -> ConfluenceV2Adapter | None:
-        """Get v2 API adapter for OAuth authentication.
-
-        Returns:
-            ConfluenceV2Adapter instance if OAuth is configured, None otherwise
-        """
-        if self.config.auth_type == "oauth" and self.config.is_cloud:
-            return ConfluenceV2Adapter(
-                session=self.confluence._session, base_url=self.confluence.url
-            )
-        return None
-
-    def _cloud_v2_adapter(self) -> ConfluenceV2Adapter | None:
-        """Get a v2 API adapter for any Confluence Cloud auth mode."""
-        if not self.config.is_cloud:
-            return None
-
-        if self.config.auth_type == "oauth":
-            base_url = self.confluence.url
-        else:
-            base_url = self.config.url
-        return ConfluenceV2Adapter(
-            session=self.confluence._session,
-            base_url=base_url,
-        )
-
-    @property
-    def _page_children_v2_adapter(self) -> ConfluenceV2Adapter | None:
-        """Get v2 API adapter for Cloud page-children lookups.
-
-        Returns:
-            ConfluenceV2Adapter instance for Cloud, None for Server/Data Center.
-        """
-        if self.config.is_cloud:
-            return ConfluenceV2Adapter(
-                session=self.confluence._session, base_url=self.confluence.url
-            )
-        return None
-
     @staticmethod
     def _v2_next_cursor(response: dict[str, Any]) -> str | None:
         """Extract the next cursor from a Confluence v2 paginated response."""
@@ -286,21 +246,15 @@ class PagesMixin(ConfluenceClient):
             Exception: If there is an error retrieving the page
         """
         try:
-            # Use v2 API for OAuth, v1 API for token/basic auth
             v2_adapter = self._v2_adapter
             if v2_adapter:
-                logger.debug(
-                    f"Using v2 API for OAuth authentication to get page '{page_id}'"
-                )
+                logger.debug(f"Using v2 API on Cloud to get page '{page_id}'")
                 page = v2_adapter.get_page(
                     page_id=page_id,
                     expand="body.storage,version,space,children.attachment,history",
                 )
             else:
-                logger.debug(
-                    "Using v1 API for token/basic"
-                    f" authentication to get page '{page_id}'"
-                )
+                logger.debug(f"Using v1 API on Server/DC to get page '{page_id}'")
                 page = self.confluence.get_page_by_id(
                     page_id=path_segment(page_id),
                     expand="body.storage,version,space,children.attachment,history",
@@ -340,7 +294,7 @@ class PagesMixin(ConfluenceClient):
 
             return ConfluencePage.from_api_response(
                 page,
-                base_url=self.config.url,
+                base_url=self._site_url,
                 include_body=True,
                 content_override=page_content,
                 content_format=("storage" if not convert_to_markdown else "markdown"),
@@ -374,13 +328,19 @@ class PagesMixin(ConfluenceClient):
                 fails with the Confluence API (401/403)
         """
         try:
-            ancestors = self.confluence.get_page_ancestors(path_segment(page_id))
+            adapter = self._v2_adapter
+            ancestors = (
+                adapter.get_page_ancestors(page_id)
+                if adapter
+                else self.confluence.get_page_ancestors(path_segment(page_id))
+            )
 
             ancestor_models = []
             for ancestor in ancestors:
                 page_model = ConfluencePage.from_api_response(
                     ancestor,
-                    base_url=self.config.url,
+                    is_cloud=self.config.is_cloud,
+                    base_url=self._site_url,
                     include_body=False,
                 )
                 ancestor_models.append(page_model)
@@ -406,12 +366,10 @@ class PagesMixin(ConfluenceClient):
             The emoji character if set, None otherwise
         """
         try:
-            # Use v2 API for OAuth authentication
             v2_adapter = self._v2_adapter
             if v2_adapter:
                 return v2_adapter.get_page_emoji(page_id)
 
-            # For token/basic auth, use v1 API via atlassian library
             properties = self.confluence.get_page_properties(path_segment(page_id))
             if not properties:
                 return None
@@ -436,7 +394,7 @@ class PagesMixin(ConfluenceClient):
     def _set_single_property(
         self, page_id: str, property_key: str, value: str | None
     ) -> bool:
-        """Set or remove a single page property via v1 API.
+        """Set or remove a single page property.
 
         Uses create (POST) for new properties and update (PUT) for existing ones.
         The v1 API requires a version number when updating existing properties.
@@ -449,6 +407,8 @@ class PagesMixin(ConfluenceClient):
         Returns:
             True if the operation succeeded, False otherwise
         """
+        if adapter := self._v2_adapter:
+            return adapter.set_page_property(page_id, property_key, value)
         try:
             if value is None:
                 # Delete the property. A property that is already absent leaves the
@@ -536,12 +496,10 @@ class PagesMixin(ConfluenceClient):
             True if the operation succeeded, False otherwise
         """
         try:
-            # Use v2 API for OAuth authentication
             v2_adapter = self._v2_adapter
             if v2_adapter:
                 return v2_adapter.set_page_emoji(page_id, emoji)
 
-            # For token/basic auth, use v1 API via atlassian library
             # Convert emoji to hex code, or None to delete
             emoji_value = emoji_to_hex_id(emoji) if emoji else None
 
@@ -579,8 +537,12 @@ class PagesMixin(ConfluenceClient):
             The width setting if set ('full-width', 'max', or 'default'), None otherwise
         """
         try:
-            # For token/basic auth, use v1 API via atlassian library
-            properties = self.confluence.get_page_properties(path_segment(page_id))
+            adapter = self._v2_adapter
+            properties = (
+                adapter.get_page_properties(page_id)
+                if adapter
+                else self.confluence.get_page_properties(path_segment(page_id))
+            )
             if not properties:
                 return None
 
@@ -666,10 +628,13 @@ class PagesMixin(ConfluenceClient):
             ConfluencePage model containing the page content and metadata, or None if not found
         """
         try:
-            # Directly try to find the page by title
-            page = self.confluence.get_page_by_title(
-                space_key, title, expand="body.storage,version"
-            )
+            page: Any
+            if adapter := self._v2_adapter:
+                page = adapter.get_page_by_title(space_key, title)
+            else:
+                page = self.confluence.get_page_by_title(
+                    space_key, title, expand="body.storage,version"
+                )
             if isinstance(page, dict) and isinstance(page.get("results"), list):
                 page = page["results"][0] if page["results"] else None
 
@@ -693,6 +658,9 @@ class PagesMixin(ConfluenceClient):
                     space_key=space_key,
                     confluence_client=self.confluence,
                     content_id=str(page.get("id", "")),
+                    attachments=page.get("children", {})
+                    .get("attachment", {})
+                    .get("results", []),
                 )
             else:
                 page_content = content
@@ -704,7 +672,7 @@ class PagesMixin(ConfluenceClient):
             # Create and return the ConfluencePage model
             return ConfluencePage.from_api_response(
                 page,
-                base_url=self.config.url,
+                base_url=self._site_url,
                 include_body=True,
                 # Override content with our processed version
                 content_override=page_content,
@@ -750,8 +718,13 @@ class PagesMixin(ConfluenceClient):
         Returns:
             List of ConfluencePage models containing page content and metadata
         """
-        pages = self.confluence.get_all_pages_from_space(
-            space_key, start=start, limit=limit, expand="body.storage"
+        adapter = self._v2_adapter
+        pages = (
+            adapter.get_space_pages(space_key, start, limit)
+            if adapter
+            else self.confluence.get_all_pages_from_space(
+                space_key, start=start, limit=limit, expand="body.storage"
+            )
         )
 
         page_models = []
@@ -783,7 +756,7 @@ class PagesMixin(ConfluenceClient):
             # Create the ConfluencePage model
             page_model = ConfluencePage.from_api_response(
                 page,
-                base_url=self.config.url,
+                base_url=self._site_url,
                 include_body=True,
                 # Override content with our processed version
                 content_override=page_content,
@@ -847,19 +820,13 @@ class PagesMixin(ConfluenceClient):
                 final_body = body
                 representation = content_representation or "storage"
 
-            # Use v2 API for OAuth authentication and for Cloud page subtypes
-            # such as Live Docs. The v1 API/client does not expose subtype.
             v2_adapter = self._v2_adapter
-            if subtype:
-                v2_adapter = self._cloud_v2_adapter()
-                if not v2_adapter:
-                    raise ValueError(
-                        "Confluence page subtype is only supported for Confluence Cloud"
-                    )
-            if v2_adapter:
-                logger.debug(
-                    f"Using v2 API for OAuth authentication to create page '{title}'"
+            if subtype and not v2_adapter:
+                raise ValueError(
+                    "Confluence page subtype is only supported for Confluence Cloud"
                 )
+            if v2_adapter:
+                logger.debug(f"Using v2 API on Cloud to create page '{title}'")
                 create_kwargs = {
                     "space_key": space_key,
                     "title": title,
@@ -871,9 +838,7 @@ class PagesMixin(ConfluenceClient):
                     create_kwargs["subtype"] = subtype
                 result = v2_adapter.create_page(**create_kwargs)
             else:
-                logger.debug(
-                    f"Using v1 API for token/basic authentication to create page '{title}'"
-                )
+                logger.debug(f"Using v1 API on Server/DC to create page '{title}'")
                 result = self.confluence.create_page(
                     space=space_key,
                     title=title,
@@ -998,13 +963,16 @@ class PagesMixin(ConfluenceClient):
 
             logger.debug(f"Updating page {page_id} with title '{title}'")
 
-            # Use v2 API for OAuth authentication, v1 API for token/basic auth
             v2_adapter = self._v2_adapter
             if v2_adapter:
-                logger.debug(
-                    f"Using v2 API for OAuth authentication to update page '{page_id}'"
-                )
+                logger.debug(f"Using v2 API on Cloud to update page '{page_id}'")
+                if is_minor_edit:
+                    logger.warning(
+                        "Confluence REST v2 ignores is_minor_edit "
+                        "and saves a regular edit"
+                    )
                 response = v2_adapter.update_page(
+                    parent_id=parent_id,
                     page_id=page_id,
                     title=title,
                     body=final_body,
@@ -1012,9 +980,7 @@ class PagesMixin(ConfluenceClient):
                     version_comment=version_comment,
                 )
             else:
-                logger.debug(
-                    f"Using v1 API for token/basic authentication to update page '{page_id}'"
-                )
+                logger.debug(f"Using v1 API on Server/DC to update page '{page_id}'")
                 update_kwargs = {
                     "page_id": path_segment(page_id),
                     "title": title,
@@ -1054,7 +1020,23 @@ class PagesMixin(ConfluenceClient):
                     )
                     raise RuntimeError(error_message)
 
-            # After update, refresh the page data
+            # Refresh optional metadata, but never invite a duplicate write on
+            # read failure. The Cloud PUT already returned the saved version.
+            if v2_adapter:
+                try:
+                    return self.get_page_content(page_id)
+                except Exception as exc:
+                    logger.warning("Page %s saved but refresh failed: %s", page_id, exc)
+                    return ConfluencePage.from_api_response(
+                        response,
+                        base_url=self._site_url,
+                        is_cloud=True,
+                        include_body=True,
+                        content_override=body,
+                        content_format="markdown" if is_markdown else representation,
+                        emoji=emoji,
+                        page_width=page_width,
+                    )
             return self.get_page_content(page_id)
         except Exception as e:
             logger.error(f"Error updating page {page_id}: {str(e)}")
@@ -1259,7 +1241,7 @@ class PagesMixin(ConfluenceClient):
         try:
             limit = clamp_limit(limit, context="confluence.get_page_children")
 
-            v2_adapter = self._page_children_v2_adapter
+            v2_adapter = self._v2_adapter
             if v2_adapter:
                 logger.debug(f"Using v2 API to get children for Cloud page '{page_id}'")
                 child_items = self._get_v2_page_children_items(
@@ -1349,7 +1331,7 @@ class PagesMixin(ConfluenceClient):
                 # Create the page model (works for both pages and folders)
                 page_model = ConfluencePage.from_api_response(
                     item,
-                    base_url=self.config.url,
+                    base_url=self._site_url,
                     include_body=True,
                     content_override=content_override,
                     content_format="markdown" if convert_to_markdown else "storage",
@@ -1402,8 +1384,7 @@ class PagesMixin(ConfluenceClient):
             all_pages: list[dict[str, Any]]
             v2_adapter = self._v2_adapter
             if v2_adapter:
-                # Cloud OAuth: the v1 space page listing is gone from the
-                # gateway (410), so read the pages from v2 and derive depth by
+                # Cloud returns a flat list. Derive depth by
                 # walking parent_id within the fetched set. A parent outside
                 # the set (a folder, or a page beyond the limit) ends the walk.
                 start = 0
@@ -1560,17 +1541,12 @@ class PagesMixin(ConfluenceClient):
         try:
             logger.debug(f"Deleting page {page_id}")
 
-            # Use v2 API for OAuth authentication, v1 API for token/basic auth
             v2_adapter = self._v2_adapter
             if v2_adapter:
-                logger.debug(
-                    f"Using v2 API for OAuth authentication to delete page '{page_id}'"
-                )
+                logger.debug(f"Using v2 API on Cloud to delete page '{page_id}'")
                 return v2_adapter.delete_page(page_id=page_id)
             else:
-                logger.debug(
-                    f"Using v1 API for token/basic authentication to delete page '{page_id}'"
-                )
+                logger.debug(f"Using v1 API on Server/DC to delete page '{page_id}'")
                 response = self.confluence.remove_page(page_id=path_segment(page_id))
 
                 # The Atlassian library's remove_page returns the raw response from
@@ -1625,7 +1601,7 @@ class PagesMixin(ConfluenceClient):
             v2_adapter = self._v2_adapter
             if v2_adapter:
                 logger.debug(
-                    "Using v2 API for OAuth authentication"
+                    "Using v2 API on Cloud"
                     " to get page history for"
                     f" '{page_id}' version {version}"
                 )
@@ -1636,9 +1612,7 @@ class PagesMixin(ConfluenceClient):
                 )
             else:
                 logger.debug(
-                    "Using v1 API for token/basic"
-                    " authentication to get page history"
-                    f" for '{page_id}'"
+                    f"Using v1 API on Server/DC to get page history for '{page_id}'"
                 )
                 page = self.confluence.get_page_by_id(
                     page_id=path_segment(page_id),
@@ -1677,7 +1651,7 @@ class PagesMixin(ConfluenceClient):
             emoji = self._get_page_emoji(page_id)
             return ConfluencePage.from_api_response(
                 page,
-                base_url=self.config.url,
+                base_url=self._site_url,
                 include_body=True,
                 content_override=page_content,
                 content_format=("markdown" if convert_to_markdown else "storage"),
@@ -1727,12 +1701,9 @@ class PagesMixin(ConfluenceClient):
             )
 
         try:
-            # Use v2 adapter for OAuth authentication
             v2_adapter = self._v2_adapter
             if v2_adapter:
-                logger.debug(
-                    f"Using REST API for OAuth authentication to move page '{page_id}'"
-                )
+                logger.debug(f"Using REST API on Cloud to move page '{page_id}'")
                 v2_adapter.move_page(
                     page_id=page_id,
                     position=position,
