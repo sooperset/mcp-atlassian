@@ -26,6 +26,10 @@ from mcp_atlassian.servers.helpers import resolve_transition
 from mcp_atlassian.servers.scope_guard import JIRA_SCOPE_POLICY, ToolScopeGuard
 from mcp_atlassian.utils.decorators import check_write_access
 from mcp_atlassian.utils.env import get_regex_env
+from mcp_atlassian.utils.jira_patterns import (
+    DEFAULT_ISSUE_KEY_PATTERN,
+    DEFAULT_PROJECT_KEY_PATTERN,
+)
 from mcp_atlassian.utils.media import (
     ATTACHMENT_MAX_BYTES,
     AttachmentBudget,
@@ -40,19 +44,19 @@ logger = logging.getLogger(__name__)
 
 # Regex patterns for Jira key validation.
 # Per Atlassian docs, Cloud project keys are 2-10 chars. Server/Data Center
-# allows longer keys (configurable). We accept any length to support both.
-# Underscores are also allowed to support non-standard project key formats.
+# allows longer keys (configurable). We require at least two characters but
+# allow leading digits, numeric keys and underscores after the first character.
 # Server/Data Center may use hyphens between numeric suffix segments
 # (e.g., B7-214-68901), but every segment must contain digits.
 # A Server/Data Center instance with a custom `jira.projectkey.pattern` can use
-# keys the defaults reject (leading digit, single character, lowercase). Such a
+# keys the defaults reject (single character, lowercase). Such a
 # deployment overrides these with JIRA_ISSUE_KEY_PATTERN /
 # JIRA_PROJECT_KEY_PATTERN; both are read once at import time, so they must be
 # set in the environment (or .env) before the server starts.
-ISSUE_KEY_PATTERN = get_regex_env(
-    "JIRA_ISSUE_KEY_PATTERN", r"^[A-Z][A-Z0-9_]+-\d+(?:-\d+)*$"
+ISSUE_KEY_PATTERN = get_regex_env("JIRA_ISSUE_KEY_PATTERN", DEFAULT_ISSUE_KEY_PATTERN)
+PROJECT_KEY_PATTERN = get_regex_env(
+    "JIRA_PROJECT_KEY_PATTERN", DEFAULT_PROJECT_KEY_PATTERN
 )
-PROJECT_KEY_PATTERN = get_regex_env("JIRA_PROJECT_KEY_PATTERN", r"^[A-Z][A-Z0-9_]+$")
 # Sub-object IDs are placed in REST paths after the parent the scope guard
 # checked, so each must stay one segment of the expected shape.
 NUMERIC_ID_PATTERN = r"^\d+$"

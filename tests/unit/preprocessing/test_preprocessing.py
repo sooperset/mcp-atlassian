@@ -167,6 +167,10 @@ def test_clean_jira_text_smart_links(preprocessor_with_jira):
             "[B7-214-68901](https://example.atlassian.net/browse/B7-214-68901)",
         ),
         (
+            "0000074751-1978",
+            "[0000074751-1978](https://example.atlassian.net/browse/0000074751-1978)",
+        ),
+        (
             "B7-214--68901",
             "[Issue](https://example.atlassian.net/browse/B7-214--68901)",
         ),

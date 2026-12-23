@@ -640,6 +640,7 @@ class TestMarkdownToAdf:
         [
             ("PROJ-123", True),
             ("B7-214-68901", True),
+            ("0000074751-1978", True),
             ("B7-214--68901", False),
             ("B7-214-68901A", False),
         ],
