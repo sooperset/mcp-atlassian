@@ -6,30 +6,12 @@ from typing import Any
 from ..models.confluence import ConfluenceLabel
 from ..utils.urls import path_segment
 from .client import ConfluenceClient
-from .v2_adapter import ConfluenceV2Adapter
 
 logger = logging.getLogger("mcp-atlassian")
 
 
 class LabelsMixin(ConfluenceClient):
     """Mixin for Confluence label operations."""
-
-    @property
-    def _v2_adapter(self) -> ConfluenceV2Adapter | None:
-        """Get the v2 API adapter for Cloud OAuth.
-
-        Confluence Cloud has removed the v1 label read endpoint from the OAuth
-        gateway (410 Gone), so label reads go through v2 there.
-
-        Returns:
-            ConfluenceV2Adapter instance if OAuth is configured on Cloud,
-            None otherwise.
-        """
-        if self.config.auth_type == "oauth" and self.config.is_cloud:
-            return ConfluenceV2Adapter(
-                session=self.confluence._session, base_url=self.confluence.url
-            )
-        return None
 
     def get_page_labels(self, page_id: str) -> list[ConfluenceLabel]:
         """
