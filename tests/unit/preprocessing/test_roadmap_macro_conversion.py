@@ -61,45 +61,73 @@ ROADMAP_DATA = {
 ROADMAP_MACRO = _make_roadmap_macro(ROADMAP_DATA)
 
 
-def test_roadmap_macro_title_and_dates():
+def _convert(html: str) -> str:
     preprocessor = BasePreprocessor(base_url="https://confluence.example.com")
-    _, markdown = preprocessor.process_html_content(ROADMAP_MACRO)
-    assert "Q3 Plan" in markdown
-    assert "2024-07-01" in markdown
-    assert "2024-09-30" in markdown
+    return preprocessor.process_html_content(html)[1]
 
 
-def test_roadmap_macro_table_header():
-    preprocessor = BasePreprocessor(base_url="https://confluence.example.com")
-    _, markdown = preprocessor.process_html_content(ROADMAP_MACRO)
-    assert "| Lane | Item | Start | Duration (months) | Description |" in markdown
-
-
-def test_roadmap_macro_lanes_and_bars():
-    preprocessor = BasePreprocessor(base_url="https://confluence.example.com")
-    _, markdown = preprocessor.process_html_content(ROADMAP_MACRO)
-    assert "Backend" in markdown
-    assert "API v2" in markdown
-    assert "REST rewrite" in markdown
-    assert "Auth service" in markdown
-    assert "Frontend" in markdown
-    assert "Dashboard" in markdown
-    assert "New UI" in markdown
-
-
-def test_roadmap_macro_markers():
-    preprocessor = BasePreprocessor(base_url="https://confluence.example.com")
-    _, markdown = preprocessor.process_html_content(ROADMAP_MACRO)
-    assert "Markers:" in markdown
-    assert "2024-09-01" in markdown
-    assert "Beta release" in markdown
+def test_roadmap_macro_exact_markdown():
+    assert _convert(ROADMAP_MACRO) == (
+        "**Q3 Plan** (2024-07-01 to 2024-09-30)\n"
+        "\n"
+        "| Lane | Item | Start | Duration (months) | Description |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| Backend | API v2 | 2024-07-01 | 2 | REST rewrite |\n"
+        "| Backend | Auth service | 2024-07-15 | 1 |  |\n"
+        "| Frontend | Dashboard | 2024-08-01 | 3 | New UI |\n"
+        "\n"
+        "Markers:\n"
+        "\n"
+        "* 2024-09-01: Beta release"
+    )
 
 
 def test_roadmap_macro_no_encoded_json_in_output():
-    preprocessor = BasePreprocessor(base_url="https://confluence.example.com")
-    _, markdown = preprocessor.process_html_content(ROADMAP_MACRO)
+    markdown = _convert(ROADMAP_MACRO)
     assert "%7B" not in markdown
     assert "%22" not in markdown
+
+
+def test_roadmap_macro_keeps_markdown_syntax_and_escapes_text():
+    data = {
+        "title": "Plan",
+        "timeline": {
+            "startDate": "2024-01-01T00:00:00Z",
+            "endDate": "2024-12-31T00:00:00Z",
+            "displayOption": "Month",
+        },
+        "lanes": [
+            {
+                "title": "Lane|A",
+                "bars": [
+                    {
+                        "title": "snake_case *bar*",
+                        "startDate": "2024-01-01T09:30:00Z",
+                        "duration": 1,
+                        "description": "line one\nline|two",
+                    }
+                ],
+            }
+        ],
+    }
+    assert _convert(_make_roadmap_macro(data)) == (
+        "**Plan** (2024-01-01 to 2024-12-31)\n"
+        "\n"
+        "| Lane | Item | Start | Duration (months) | Description |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| Lane\\|A | snake\\_case \\*bar\\* | 2024-01-01 | 1 "
+        "| line one line\\|two |"
+    )
+
+
+def test_roadmap_macro_without_title_or_bars():
+    data = {"timeline": {"displayOption": ""}}
+    assert _convert(_make_roadmap_macro(data)) == (
+        "**Roadmap** ( to )\n"
+        "\n"
+        "| Lane | Item | Start | Duration (units) | Description |\n"
+        "| --- | --- | --- | --- | --- |"
+    )
 
 
 def test_roadmap_macro_fallback_on_bad_source():
@@ -108,46 +136,17 @@ def test_roadmap_macro_fallback_on_bad_source():
         '<ac:parameter ac:name="source">not-valid-json-or-encoded</ac:parameter>'
         "</ac:structured-macro>"
     )
-    preprocessor = BasePreprocessor(base_url="https://confluence.example.com")
-    _, markdown = preprocessor.process_html_content(bad_macro)
-    assert "[roadmap macro]" in markdown
+    assert _convert(f"<p>a</p>{bad_macro}<p>b</p>") == "a\n\n[roadmap macro]\n\nb"
 
 
 def test_roadmap_macro_fallback_on_missing_source():
     no_source = '<ac:structured-macro ac:name="roadmap"></ac:structured-macro>'
-    preprocessor = BasePreprocessor(base_url="https://confluence.example.com")
-    _, markdown = preprocessor.process_html_content(no_source)
-    assert "[roadmap macro]" in markdown
+    assert _convert(no_source) == "[roadmap macro]"
 
 
-def test_roadmap_macro_pipe_escaping():
-    data = {
-        "title": "Plan",
-        "timeline": {
-            "startDate": "2024-01-01",
-            "endDate": "2024-12-31",
-            "displayOption": "Month",
-        },
-        "lanes": [
-            {
-                "title": "Lane|A",
-                "bars": [
-                    {
-                        "title": "Bar|B",
-                        "startDate": "2024-01-01",
-                        "duration": 1,
-                        "description": "desc|C",
-                    }
-                ],
-            }
-        ],
-    }
-    preprocessor = BasePreprocessor(base_url="https://confluence.example.com")
-    _, markdown = preprocessor.process_html_content(_make_roadmap_macro(data))
-    # Pipes inside cell values must be escaped so the table stays valid
-    assert "Lane\\|A" in markdown
-    assert "Bar\\|B" in markdown
-    assert "desc\\|C" in markdown
+def test_roadmap_macro_fallback_on_non_object_source():
+    macro = _make_roadmap_macro([1, 2])
+    assert _convert(macro) == "[roadmap macro]"
 
 
 def test_roadmap_macro_html_output_unmodified():
@@ -158,9 +157,6 @@ def test_roadmap_macro_html_output_unmodified():
 
 
 def test_roadmap_macro_surrounding_content_preserved():
-    content = f"<p>Before</p>{ROADMAP_MACRO}<p>After</p>"
-    preprocessor = BasePreprocessor(base_url="https://confluence.example.com")
-    _, markdown = preprocessor.process_html_content(content)
-    assert "Before" in markdown
-    assert "After" in markdown
-    assert "Q3 Plan" in markdown
+    markdown = _convert(f"<p>Before</p>{ROADMAP_MACRO}<p>After</p>")
+    assert markdown.startswith("Before\n\n**Q3 Plan** (2024-07-01 to 2024-09-30)\n")
+    assert markdown.endswith("* 2024-09-01: Beta release\n\nAfter")

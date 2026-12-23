@@ -944,60 +944,90 @@ class BasePreprocessor:
                 task.append(body)
 
     @staticmethod
+    @_keeps_sibling_positions
     def _process_roadmap_macros_in_soup(soup: BeautifulSoup) -> None:
-        """Replace Confluence Roadmap Planner macros with readable Markdown tables.
+        """Replace Confluence Roadmap Planner macros with real HTML tags.
 
         The roadmap macro stores its entire plan as URL-encoded JSON in the
-        ``source`` parameter.  Without this handler markdownify dumps kilobytes
-        of ``%7B%22title%22...`` noise into the output.  On decode failure a
-        short placeholder is substituted so the page still converts cleanly.
+        ``source`` parameter. A bold title and a table are built as elements
+        so markdownify renders and escapes them. Plain strings would be
+        escaped as text and the Markdown would show up literally. A macro
+        whose source cannot be decoded is left for the generic macro pass.
 
         Args:
             soup: BeautifulSoup object containing parsed Confluence storage HTML.
         """
 
-        def _cell(value: object) -> str:
-            return str(value or "").replace("|", "\\|").replace("\n", " ").strip()
+        def _tag(name: str, text: object = "", parent: Tag | None = None) -> Tag:
+            tag = soup.new_tag(name)
+            if text != "":
+                tag.string = str(text)
+            if parent is not None:
+                parent.append(tag)
+            return tag
+
+        def _text(value: object) -> str:
+            return str(value or "").replace("\n", " ").strip()
 
         for macro in soup.find_all("ac:structured-macro", attrs={"ac:name": "roadmap"}):
-            params = {
-                p.get("ac:name", ""): p.get_text()
-                for p in macro.find_all("ac:parameter", recursive=False)
-            }
+            source = macro.find(
+                "ac:parameter", attrs={"ac:name": "source"}, recursive=False
+            )
             try:
-                data = json.loads(urllib.parse.unquote(params.get("source", "")))
-            except (ValueError, TypeError):
-                macro.replace_with("[roadmap macro]")
+                data = json.loads(
+                    urllib.parse.unquote(source.get_text() if source else "")
+                )
+            except ValueError:
+                continue
+            if not isinstance(data, dict):
                 continue
 
             tl = data.get("timeline") or {}
-            unit = (_cell(tl.get("displayOption")) or "unit").lower()
-            title = _cell(data.get("title")) or "Roadmap"
-            start_date = _cell(tl.get("startDate"))[:10]
-            end_date = _cell(tl.get("endDate"))[:10]
+            unit = (_text(tl.get("displayOption")) or "unit").lower()
+            start_date = _text(tl.get("startDate"))[:10]
+            end_date = _text(tl.get("endDate"))[:10]
 
-            lines = [
-                f"**{title}** ({start_date} to {end_date})",
-                "",
-                f"| Lane | Item | Start | Duration ({unit}s) | Description |",
-                "| --- | --- | --- | --- | --- |",
-            ]
+            heading = _tag("p")
+            _tag("strong", _text(data.get("title")) or "Roadmap", heading)
+            heading.append(f" ({start_date} to {end_date})")
+
+            table = _tag("table")
+            header = _tag("tr", parent=_tag("thead", parent=table))
+            for label in (
+                "Lane",
+                "Item",
+                "Start",
+                f"Duration ({unit}s)",
+                "Description",
+            ):
+                _tag("th", label, header)
+            body = _tag("tbody", parent=table)
             for lane in data.get("lanes") or []:
-                lane_title = _cell(lane.get("title"))
                 for bar in lane.get("bars") or []:
-                    lines.append(
-                        f"| {lane_title} | {_cell(bar.get('title'))} "
-                        f"| {_cell(bar.get('startDate'))[:10]} "
-                        f"| {_cell(bar.get('duration'))} "
-                        f"| {_cell(bar.get('description'))} |"
-                    )
-            if data.get("markers"):
-                lines += ["", "Markers:"] + [
-                    f"- {_cell(m.get('markerDate'))[:10]}: {_cell(m.get('title'))}"
-                    for m in data["markers"]
-                ]
+                    row = _tag("tr", parent=body)
+                    for cell in (
+                        lane.get("title"),
+                        bar.get("title"),
+                        _text(bar.get("startDate"))[:10],
+                        bar.get("duration"),
+                        bar.get("description"),
+                    ):
+                        _tag("td", _text(cell), row)
 
-            macro.replace_with("\n".join(lines))
+            nodes: list[Tag] = [heading, table]
+            if markers := data.get("markers"):
+                nodes.append(_tag("p", "Markers:"))
+                marker_list = _tag("ul")
+                for marker in markers:
+                    _tag(
+                        "li",
+                        f"{_text(marker.get('markerDate'))[:10]}: "
+                        f"{_text(marker.get('title'))}",
+                        marker_list,
+                    )
+                nodes.append(marker_list)
+
+            _replace_with(macro, *nodes)
 
     @staticmethod
     def _process_code_macros_in_soup(soup: BeautifulSoup) -> dict[str, str]:
