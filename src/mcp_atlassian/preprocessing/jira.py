@@ -7,6 +7,8 @@ from array import array
 from collections.abc import Callable
 from typing import Any
 
+from mcp_atlassian.utils.markdown import link_target_end, table_cells
+
 from .base import BasePreprocessor, _extract_blocks, _restore_blocks
 
 logger = logging.getLogger("mcp-atlassian")
@@ -286,6 +288,14 @@ def _sub_bracketed_text(text: str) -> str:
         end = close(start + 2)
         if end >= len(text) - 1 or text[end + 1] == "(" or newline(start) < end:
             return None
+        # A checkbox at the start of a converted list item is literal Markdown.
+        if (
+            end == start + 2
+            and text[start + 1] in " xX"
+            and text[start - 2 : start] == "- "
+            and text[end + 1].isspace()
+        ):
+            return None
         return start, end + 2, text[start + 1 : end] + text[end + 1]
 
     return _scan_sub(text, "[", convert)
@@ -327,6 +337,7 @@ def _protect_markdown_link_targets(text: str, store: Callable[[str], str]) -> st
         end = target_end(close + 2)
         if end == close + 2 or end == len(text):
             return None
+        end = link_target_end(text, close + 2, end)
         if start > search_from and text[start - 1] == "!":
             start -= 1
         return (
@@ -433,6 +444,7 @@ def _sub_markdown_links(text: str) -> str:
         end = target_end(close + 2)
         if end == close + 2 or end == len(text):
             return None
+        end = link_target_end(text, close + 2, end)
         return start, end + 1, f"[{text[start + 1 : close]}|{text[close + 2 : end]}]"
 
     text = _scan_sub(text, "[", convert_link)
@@ -475,7 +487,7 @@ def _sub_list_items(text: str, marker: re.Pattern[str], bullet: str) -> str:
             copied = line_end
             line_start = line_end + 1
             continue
-        newline = text.find("\n", line_start)
+        newline = text.find("\n", content)
         if newline == -1:
             break
         line_start = newline + 1
@@ -845,7 +857,8 @@ class JiraPreprocessor(BasePreprocessor):
 
         def _jira_code_to_md(match: re.Match[str]) -> str:
             lang = match.group(1) or ""
-            content = match.group(2)
+            # Remove only the two framing line breaks written by markdown_to_jira.
+            content = match.group(2).removeprefix("\n").removesuffix("\n")
             return f"```{lang}\n{content}\n```"
 
         code_end = output.rfind("{code}")
@@ -856,7 +869,7 @@ class JiraPreprocessor(BasePreprocessor):
             output = (
                 _extract_blocks(
                     output[:code_end],
-                    r"\{code(?::([a-z]+))?\}([\s\S]*?)\{code\}",
+                    r"\{code(?::([a-z]+|c\+\+|c#))?\}([\s\S]*?)\{code\}",
                     _jira_code_to_md,
                     code_blocks,
                     "CODEBLOCK",
@@ -872,6 +885,11 @@ class JiraPreprocessor(BasePreprocessor):
             "CODEBLOCK",
         )
         output = _extract_inline_code(output, inline_codes)
+        # Wiki emphasis and insertion markers can occur in a URL verbatim.
+        urls: list[str] = []
+        output = _extract_blocks(
+            output, r"(?<=\|)https?://[^\s|\]]+(?=\])", lambda m: m[0], urls, "WIKIURL"
+        )
 
         # Block quotes
         output = re.sub(r"^bq\.(.*?)$", r"> \1\n", output, flags=re.MULTILINE)
@@ -923,8 +941,10 @@ class JiraPreprocessor(BasePreprocessor):
         # Subscript
         output = re.sub(r"~([^~]*)~", r"<sub>\1</sub>", output)
 
-        # Strikethrough
-        output = re.sub(r"-([^-]*)-", r"-\1-", output)
+        # Never pair hyphens across table cells, list items, words or dates.
+        output = re.sub(
+            r"(?<![\w\\-])-(?![\s-])([^-|\n]+)(?<!\s)-(?![\w-])", r"~~\1~~", output
+        )
 
         # Quote blocks
         output = re.sub(
@@ -961,12 +981,12 @@ class JiraPreprocessor(BasePreprocessor):
             if "||" not in line:
                 lines.append(line)
                 continue
-            # Replace Jira table headers
-            line = line.replace("||", "|")
+            # A pipe is literal only after an odd number of backslashes.
+            line, delimiters = re.subn(r"(?<!\\)((?:\\\\)*)\|\|", r"\1|", line)
             lines.append(line)
 
             # Add a separator line for markdown tables
-            header_cells = line.count("|") - 1
+            header_cells = delimiters - 1
             if header_cells > 0:
                 lines.append("|" + "---|" * header_cells)
 
@@ -974,6 +994,7 @@ class JiraPreprocessor(BasePreprocessor):
         output = "\n".join(lines)
 
         # Restore code/noformat blocks and inline code
+        output = _restore_blocks(output, urls, "WIKIURL")
         output = _restore_blocks(output, code_blocks, "CODEBLOCK")
         output = _restore_blocks(output, inline_codes, "INLINECODE")
 
@@ -1175,13 +1196,14 @@ class JiraPreprocessor(BasePreprocessor):
                 and re.match(r"^\|.*\|$", source[i])
             ):
                 # Header row; the separator is dropped
-                header_cells = [cell.strip() for cell in source[i].split("|")[1:-1]]
+                # Adjacent delimiters in Jira denote a header, not an empty cell.
+                header_cells = [cell or " " for cell in table_cells(source[i])]
                 lines.append("||" + "||".join(header_cells) + "||")
                 i += 2
 
                 # Consume data rows while they look like table rows
                 while i < len(source) and re.match(r"^\|.*\|$", source[i]):
-                    data_cells = [cell.strip() for cell in source[i].split("|")[1:-1]]
+                    data_cells = [cell or " " for cell in table_cells(source[i])]
                     lines.append("|" + "|".join(data_cells) + "|")
                     i += 1
                 continue

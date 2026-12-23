@@ -8,6 +8,7 @@ resolution to rebind.
 """
 
 import socket
+import time
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -15,6 +16,7 @@ import pytest
 import requests
 from requests.adapters import HTTPAdapter
 
+from mcp_atlassian.utils.http import CallBudget, UpstreamCallAborted
 from mcp_atlassian.utils.ssrf_adapter import (
     SsrfPinningAdapter,
     _pinned_create_connection,
@@ -696,6 +698,29 @@ class TestAttachmentOriginRule:
         for fetcher in self._fetchers():
             fetcher._ensure_same_origin("https://cdn.files.example.test/a.bin")
 
+    def test_own_http_origin_is_still_accepted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The configured http origin itself still matches exactly."""
+        from mcp_atlassian.jira import JiraConfig, JiraFetcher
+
+        monkeypatch.delenv("MCP_ALLOWED_URL_DOMAINS", raising=False)
+        jira = JiraFetcher(
+            config=JiraConfig(
+                url="http://jira.internal.test", auth_type="pat", personal_token="d"
+            )
+        )
+        jira._ensure_same_origin("http://jira.internal.test/secure/attachment/1/a.bin")
+
+    def test_allowlisted_host_over_plain_http_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only ``https`` URLs can match ``MCP_ALLOWED_URL_DOMAINS``."""
+        monkeypatch.setenv("MCP_ALLOWED_URL_DOMAINS", "files.example.test")
+        for fetcher in self._fetchers():
+            with pytest.raises(ValueError, match="http://cdn.files.example.test"):
+                fetcher._ensure_same_origin("http://cdn.files.example.test/a.bin")
+
     def test_refusal_message_has_only_the_origin(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -708,3 +733,105 @@ class TestAttachmentOriginRule:
             assert "https://evil.example:8443" in message
             for secret in ("user", "pw", "sig", "s3cr3t", "a.bin", "frag"):
                 assert secret not in message
+
+
+_PUBLIC_IPS = ("93.184.216.34", "93.184.216.35", "93.184.216.36")
+
+
+def _gai_returning_many(*ips: str):
+    def gai(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in ips]
+
+    return gai
+
+
+class _FailingConnectSock:
+    """Socket whose connect fails; records each attempt and its timeout."""
+
+    def __init__(self, attempts: list[dict[str, Any]], on_connect=None):
+        self._attempts = attempts
+        self._on_connect = on_connect
+        self._timeout: Any = None
+
+    def setsockopt(self, *a):
+        pass
+
+    def settimeout(self, value):
+        self._timeout = value
+
+    def bind(self, *a):
+        pass
+
+    def connect(self, sa):
+        self._attempts.append({"addr": sa[0], "timeout": self._timeout})
+        if self._on_connect is not None:
+            self._on_connect()
+        raise OSError("connection refused")
+
+    def close(self):
+        pass
+
+
+def _connect_under(budget, attempts, timeout=10.0, on_connect=None):
+    with (
+        patch(
+            "mcp_atlassian.utils.ssrf_adapter.socket.getaddrinfo",
+            side_effect=_gai_returning_many(*_PUBLIC_IPS),
+        ),
+        patch(
+            "mcp_atlassian.utils.ssrf_adapter.socket.socket",
+            side_effect=lambda *a: _FailingConnectSock(attempts, on_connect),
+        ),
+    ):
+        return budget.run(
+            lambda: _pinned_create_connection(("multi.example.com", 443), timeout)
+        )
+
+
+class TestMultiAddressConnectStopsWithTheCall:
+    """Connecting to a name with several addresses stops when its call stops."""
+
+    def test_remaining_addresses_skipped_after_abort(self, monkeypatch):
+        for k in ("JIRA_URL", "CONFLUENCE_URL", "MCP_ALLOWED_URL_DOMAINS"):
+            monkeypatch.delenv(k, raising=False)
+        budget = CallBudget()
+        attempts: list[dict[str, Any]] = []
+
+        with pytest.raises(UpstreamCallAborted):
+            _connect_under(budget, attempts, on_connect=budget.abort)
+
+        assert [a["addr"] for a in attempts] == [_PUBLIC_IPS[0]]
+
+    def test_no_attempt_once_the_deadline_passed(self, monkeypatch):
+        for k in ("JIRA_URL", "CONFLUENCE_URL", "MCP_ALLOWED_URL_DOMAINS"):
+            monkeypatch.delenv(k, raising=False)
+        budget = CallBudget(deadline=time.monotonic() - 1)
+        attempts: list[dict[str, Any]] = []
+
+        with pytest.raises(TimeoutError):
+            _connect_under(budget, attempts)
+
+        assert attempts == []
+
+    def test_each_attempt_waits_at_most_until_the_deadline(self, monkeypatch):
+        for k in ("JIRA_URL", "CONFLUENCE_URL", "MCP_ALLOWED_URL_DOMAINS"):
+            monkeypatch.delenv(k, raising=False)
+        budget = CallBudget(deadline=time.monotonic() + 2.0)
+        attempts: list[dict[str, Any]] = []
+
+        with pytest.raises(OSError):
+            _connect_under(budget, attempts, timeout=10.0)
+
+        assert len(attempts) == len(_PUBLIC_IPS)
+        assert all(0 < a["timeout"] <= 2.0 for a in attempts)
+
+    def test_connect_timeout_kept_when_the_deadline_is_further(self, monkeypatch):
+        for k in ("JIRA_URL", "CONFLUENCE_URL", "MCP_ALLOWED_URL_DOMAINS"):
+            monkeypatch.delenv(k, raising=False)
+        budget = CallBudget(deadline=time.monotonic() + 60.0)
+        attempts: list[dict[str, Any]] = []
+
+        with pytest.raises(OSError):
+            _connect_under(budget, attempts, timeout=3.0)
+
+        assert [a["timeout"] for a in attempts] == [3.0] * len(_PUBLIC_IPS)

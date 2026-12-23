@@ -1,6 +1,6 @@
 """Unit tests for the PagesMixin class."""
 
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import ANY, MagicMock, PropertyMock, patch
 
 import pytest
 from atlassian.errors import ApiError
@@ -26,6 +26,7 @@ class TestPagesMixin:
             # Copy the necessary attributes from our mocked client
             mixin.confluence = confluence_client.confluence
             mixin.config = confluence_client.config
+            mixin.config.url = "https://confluence.example.com"
             mixin.preprocessor = confluence_client.preprocessor
             return mixin
 
@@ -33,7 +34,6 @@ class TestPagesMixin:
         """Test getting page content by ID."""
         # Arrange
         page_id = "987654321"
-        pages_mixin.config.url = "https://example.atlassian.net/wiki"
 
         # Act
         result = pages_mixin.get_page_content(page_id, convert_to_markdown=True)
@@ -74,7 +74,6 @@ class TestPagesMixin:
         """Test getting page ancestors (parent pages)."""
         # Arrange
         page_id = "987654321"
-        pages_mixin.config.url = "https://example.atlassian.net/wiki"
 
         # Mock the ancestors API response
         ancestors_data = [
@@ -144,7 +143,6 @@ class TestPagesMixin:
 
     def test_get_page_content_html_preserves_raw_storage(self, pages_mixin):
         """Test getting page content preserves raw Confluence storage format."""
-        pages_mixin.config.url = "https://example.atlassian.net/wiki"
         raw_storage_content = (
             '<ac:figure><ri:attachment ri:filename="diagram.png" /></ac:figure>'
         )
@@ -370,7 +368,6 @@ class TestPagesMixin:
         """Test getting all pages from a space."""
         # Arrange
         space_key = "PROJ"
-        pages_mixin.config.url = "https://example.atlassian.net/wiki"
 
         # Act
         results = pages_mixin.get_space_pages(
@@ -474,13 +471,14 @@ class TestPagesMixin:
         self, pages_mixin
     ):
         """Test creating a Live Doc uses the v2 API for Cloud basic auth."""
+        pages_mixin.config.url = "https://example.atlassian.net/wiki"
         space_key = "PROJ"
         title = "Live Doc Test Page"
         body = "<p>Live content</p>"
         parent_id = "987654321"
 
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -614,6 +612,31 @@ class TestPagesMixin:
                 version_comment=version_comment,
                 always_update=True,
             )
+
+    def test_update_page_blogpost_keeps_content_type(self, pages_mixin):
+        """A blog post is updated with type 'blogpost', not 'page' (#668)."""
+        page_id = "311203064"
+        pages_mixin.confluence.get_page_by_id.return_value = {
+            "id": page_id,
+            "type": "blogpost",
+            "title": "Blog",
+        }
+
+        with patch.object(pages_mixin, "get_page_content"):
+            pages_mixin.update_page(page_id, "Blog", "<p>x</p>", is_markdown=False)
+
+        pages_mixin.confluence.get_page_by_id.assert_called_once_with(page_id=page_id)
+        assert pages_mixin.confluence.update_page.call_args.kwargs["type"] == "blogpost"
+
+    def test_update_page_given_content_type_skips_lookup(self, pages_mixin):
+        """A known content type is passed through without fetching the content."""
+        with patch.object(pages_mixin, "get_page_content"):
+            pages_mixin.update_page(
+                "1", "Blog", "<p>x</p>", is_markdown=False, content_type="blogpost"
+            )
+
+        pages_mixin.confluence.get_page_by_id.assert_not_called()
+        assert pages_mixin.confluence.update_page.call_args.kwargs["type"] == "blogpost"
 
     def test_update_page_emoji_removal_failure_is_reported(self, pages_mixin):
         """Test that a failed emoji removal prevents returning stale page data."""
@@ -803,7 +826,6 @@ class TestPagesMixin:
         """Test successfully getting child pages and folders."""
         # Arrange
         parent_id = "123456"
-        pages_mixin.config.url = "https://confluence.example.com"
 
         # Mock the response from get_page_child_by_type for pages
         child_pages_data = {
@@ -864,7 +886,6 @@ class TestPagesMixin:
     def test_get_page_children_default_expands_history(self, pages_mixin):
         """Test default child lookup requests and returns page metadata."""
         parent_id = "123456"
-        pages_mixin.config.url = "https://confluence.example.com"
         pages_mixin.confluence.get_page_child_by_type.return_value = {
             "results": [
                 {
@@ -906,7 +927,6 @@ class TestPagesMixin:
         """Test getting child pages only (without folders)."""
         # Arrange
         parent_id = "123456"
-        pages_mixin.config.url = "https://confluence.example.com"
 
         # Mock the response from get_page_child_by_type
         child_pages_data = {
@@ -939,7 +959,6 @@ class TestPagesMixin:
         """Test getting child pages with content."""
         # Arrange
         parent_id = "123456"
-        pages_mixin.config.url = "https://confluence.example.com"
 
         # Mock the response with body content
         child_pages_data = {
@@ -978,7 +997,7 @@ class TestPagesMixin:
         pages_mixin.preprocessor.process_html_content.assert_called_once_with(
             "<p>This is some content</p>",
             space_key="DEMO",
-            confluence_client=pages_mixin.confluence,
+            confluence_client=ANY,
             content_id="789012",
         )
 
@@ -986,7 +1005,6 @@ class TestPagesMixin:
         """Test getting child pages when there are none."""
         # Arrange
         parent_id = "123456"
-        pages_mixin.config.url = "https://confluence.example.com"
 
         # Mock empty response for both pages and folders
         pages_mixin.confluence.get_page_child_by_type.return_value = {"results": []}
@@ -1001,7 +1019,6 @@ class TestPagesMixin:
         """Test error handling when getting child pages."""
         # Arrange
         parent_id = "123456"
-        pages_mixin.config.url = "https://confluence.example.com"
 
         # Mock an exception on the first call (pages)
         pages_mixin.confluence.get_page_child_by_type.side_effect = Exception(
@@ -1042,7 +1059,7 @@ class TestPagesMixin:
         }
 
         with patch.object(
-            PagesMixin, "_page_children_v2_adapter", new_callable=PropertyMock
+            PagesMixin, "_v2_adapter", new_callable=PropertyMock
         ) as mock_prop:
             mock_prop.return_value = mock_v2_adapter
             results = pages_mixin.get_page_children(page_id=parent_id, limit=10)
@@ -1085,7 +1102,7 @@ class TestPagesMixin:
         }
 
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter",
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter",
             return_value=mock_v2_adapter,
         ) as adapter_cls:
             results = pages_mixin.get_page_children(page_id=parent_id, limit=10)
@@ -1118,7 +1135,7 @@ class TestPagesMixin:
         }
 
         with patch.object(
-            PagesMixin, "_page_children_v2_adapter", new_callable=PropertyMock
+            PagesMixin, "_v2_adapter", new_callable=PropertyMock
         ) as mock_prop:
             mock_prop.return_value = mock_v2_adapter
             results = pages_mixin.get_page_children(
@@ -1145,7 +1162,7 @@ class TestPagesMixin:
         }
 
         with patch.object(
-            PagesMixin, "_page_children_v2_adapter", new_callable=PropertyMock
+            PagesMixin, "_v2_adapter", new_callable=PropertyMock
         ) as mock_prop:
             mock_prop.return_value = mock_v2_adapter
             results = pages_mixin.get_page_children(page_id="123456")
@@ -1179,7 +1196,7 @@ class TestPagesMixin:
         ]
 
         with patch.object(
-            PagesMixin, "_page_children_v2_adapter", new_callable=PropertyMock
+            PagesMixin, "_v2_adapter", new_callable=PropertyMock
         ) as mock_prop:
             mock_prop.return_value = mock_v2_adapter
             results = pages_mixin.get_page_children(page_id="123456", start=1, limit=2)
@@ -1231,7 +1248,7 @@ class TestPagesMixin:
         )
 
         with patch.object(
-            PagesMixin, "_page_children_v2_adapter", new_callable=PropertyMock
+            PagesMixin, "_v2_adapter", new_callable=PropertyMock
         ) as mock_prop:
             mock_prop.return_value = mock_v2_adapter
             results = pages_mixin.get_page_children(
@@ -1247,7 +1264,7 @@ class TestPagesMixin:
         pages_mixin.preprocessor.process_html_content.assert_called_once_with(
             "<p>Cloud content</p>",
             space_key="TEST",
-            confluence_client=pages_mixin.confluence,
+            confluence_client=ANY,
             content_id="789012",
         )
 
@@ -1274,7 +1291,7 @@ class TestPagesMixin:
         }
 
         with patch.object(
-            PagesMixin, "_page_children_v2_adapter", new_callable=PropertyMock
+            PagesMixin, "_v2_adapter", new_callable=PropertyMock
         ) as mock_prop:
             mock_prop.return_value = mock_v2_adapter
             results = pages_mixin.get_page_children(page_id="123456")
@@ -1290,7 +1307,6 @@ class TestPagesMixin:
         """Test that folder fetch errors don't fail the whole operation."""
         # Arrange
         parent_id = "123456"
-        pages_mixin.config.url = "https://confluence.example.com"
 
         # Mock pages success, folders failure
         child_pages_data = {
@@ -1540,8 +1556,8 @@ class TestPagesMixin:
             assert result.title == title
             assert result.version.number == 2
 
-    def test_non_oauth_still_uses_v1_api(self, pages_mixin):
-        """Test that non-OAuth authentication still uses v1 API."""
+    def test_server_still_uses_v1_api(self, pages_mixin):
+        """Server/DC still uses the v1 API."""
         # This test ensures backward compatibility for API token/basic auth
         # Arrange
         space_key = "PROJ"
@@ -1590,7 +1606,6 @@ class TestPagesMixin:
             "body": body,
             "version": {"number": 1},
         }
-        pages_mixin.config.url = "https://example.atlassian.net/wiki"
         result = pages_mixin.get_page_content("123456")
         assert isinstance(result, ConfluencePage)
         assert result.id == "123456"
@@ -1604,7 +1619,6 @@ class TestPagesMixin:
             "body": None,
             "version": {"number": 1},
         }
-        pages_mixin.config.url = "https://example.atlassian.net/wiki"
         result = pages_mixin.get_page_by_title("TEST", "Test")
         assert isinstance(result, ConfluencePage)
 
@@ -1626,7 +1640,6 @@ class TestPagesMixin:
                 "version": {"number": 1},
             },
         ]
-        pages_mixin.config.url = "https://example.atlassian.net/wiki"
         results = pages_mixin.get_space_pages("T")
         assert len(results) == 2
 
@@ -1635,7 +1648,6 @@ class TestPagesMixin:
         # Arrange
         page_id = "987654321"
         version = 2
-        pages_mixin.config.url = "https://example.atlassian.net/wiki"
 
         # Mock the v1 API response for historical page
         historical_page_data = {
@@ -1687,7 +1699,6 @@ class TestPagesMixin:
         # Arrange
         page_id = "987654321"
         version = 3
-        pages_mixin.config.url = "https://example.atlassian.net/wiki"
 
         historical_page_data = {
             "id": page_id,
@@ -1721,7 +1732,6 @@ class TestPagesMixin:
         # Arrange
         page_id = "987654321"
         version = 2
-        pages_mixin.config.url = "https://example.atlassian.net/wiki"
 
         historical_page_data = {
             "id": page_id,
@@ -1764,7 +1774,6 @@ class TestPagesMixin:
         # Arrange
         page_id = "987654321"
         version = 1
-        pages_mixin.config.url = "https://example.atlassian.net/wiki"
 
         # Mock historical page with missing body
         historical_page_data = {
@@ -1839,7 +1848,6 @@ class TestPagesMixin:
         # Arrange
         page_id = "987654321"
         version = 1
-        pages_mixin.config.url = "https://example.atlassian.net/wiki"
 
         historical_page_data = {
             "id": page_id,
@@ -1904,7 +1912,7 @@ class TestPagesOAuthMixin:
 
         # Mock the v2 adapter
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -1954,7 +1962,7 @@ class TestPagesOAuthMixin:
 
         # Mock the v2 adapter
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -2042,7 +2050,7 @@ class TestPagesOAuthMixin:
     def _create_with_read_back(self, mixin, read_back):
         with (
             patch(
-                "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as adapter_class,
             patch("time.sleep"),
             patch.object(mixin, "get_page_content", side_effect=read_back) as read,
@@ -2099,7 +2107,7 @@ class TestPagesOAuthMixin:
 
         # Mock the v2 adapter
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -2130,6 +2138,7 @@ class TestPagesOAuthMixin:
 
                 # Assert that v2 API was used instead of v1
                 mock_v2_adapter.update_page.assert_called_once_with(
+                    parent_id=None,
                     page_id=page_id,
                     title=title,
                     body=body,
@@ -2152,7 +2161,7 @@ class TestPagesOAuthMixin:
 
         # Mock the v2 adapter
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -2213,7 +2222,7 @@ class TestPagesOAuthMixin:
 
         # Mock the v2 adapter
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -2239,7 +2248,7 @@ class TestPagesOAuthMixin:
 
         # Mock the v2 adapter
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -2295,7 +2304,7 @@ class TestPagesOAuthMixin:
         version = 3
 
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -2332,7 +2341,7 @@ class TestPagesOAuthMixin:
         version = 1
 
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -2370,7 +2379,7 @@ class TestPagesOAuthMixin:
         version = 1
 
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -2404,7 +2413,7 @@ class TestPagesOAuthMixin:
         version = 2
 
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -2448,6 +2457,7 @@ class TestPageEmoji:
             mixin = PagesMixin()
             mixin.confluence = confluence_client.confluence
             mixin.config = confluence_client.config
+            mixin.config.url = "https://confluence.example.com"
             mixin.preprocessor = confluence_client.preprocessor
             return mixin
 
@@ -2485,7 +2495,7 @@ class TestPageEmoji:
         assert result is None
 
     def test_get_page_emoji_v1_api(self, pages_mixin):
-        """Test getting page emoji via v1 API (non-OAuth)."""
+        """Test getting page emoji via v1 API (Server/DC)."""
         # Mock the properties API response
         pages_mixin.confluence.get_page_properties.return_value = {
             "results": [
@@ -2553,7 +2563,6 @@ class TestPageEmoji:
     def test_get_page_content_includes_emoji(self, pages_mixin):
         """Test that get_page_content includes emoji in result."""
         page_id = "987654321"
-        pages_mixin.config.url = "https://example.atlassian.net/wiki"
 
         # Mock the emoji properties
         pages_mixin.confluence.get_page_properties.return_value = {
@@ -2766,7 +2775,7 @@ class TestPageEmojiOAuth:
         page_id = "oauth_emoji_123"
 
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -2782,7 +2791,7 @@ class TestPageEmojiOAuth:
         page_id = "oauth_get_123"
 
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -2813,7 +2822,7 @@ class TestPageEmojiOAuth:
         page_id = "oauth_set_emoji_123"
 
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -2829,7 +2838,7 @@ class TestPageEmojiOAuth:
         page_id = "oauth_remove_emoji_123"
 
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as mock_v2_adapter_class:
             mock_v2_adapter = MagicMock()
             mock_v2_adapter_class.return_value = mock_v2_adapter
@@ -2854,14 +2863,15 @@ class TestMovePage:
             mixin = PagesMixin()
             mixin.confluence = confluence_client.confluence
             mixin.config = confluence_client.config
+            mixin.config.url = "https://confluence.example.com"
             mixin.preprocessor = confluence_client.preprocessor
             return mixin
 
     @staticmethod
     def _serve_pages(pages_mixin, pages):
         """Answer get_page_by_id from a {page_id: page_dict} map."""
-        pages_mixin.confluence.get_page_by_id.side_effect = (
-            lambda page_id, **kwargs: pages[str(page_id)]
+        pages_mixin.confluence.get_page_by_id.side_effect = lambda page_id, **kwargs: (
+            pages[str(page_id)]
         )
 
     def test_move_page_to_new_parent_same_space(self, pages_mixin):
@@ -3150,6 +3160,7 @@ class TestGetPageVersionDiff:
             mixin = PagesMixin()
             mixin.confluence = confluence_client.confluence
             mixin.config = confluence_client.config
+            mixin.config.url = "https://confluence.example.com"
             mixin.preprocessor = confluence_client.preprocessor
             return mixin
 
@@ -3253,6 +3264,7 @@ class TestPageWidth:
             mixin = PagesMixin()
             mixin.confluence = confluence_client.confluence
             mixin.config = confluence_client.config
+            mixin.config.url = "https://confluence.example.com"
             mixin.preprocessor = confluence_client.preprocessor
             return mixin
 
@@ -3575,6 +3587,7 @@ class TestPageHierarchy:
             mixin = PagesMixin()
             mixin.confluence = confluence_client.confluence
             mixin.config = confluence_client.config
+            mixin.config.url = "https://confluence.example.com"
             mixin.preprocessor = confluence_client.preprocessor
             return mixin
 
@@ -3992,6 +4005,7 @@ class TestUpdatePageSection:
             mixin = PagesMixin()
             mixin.confluence = confluence_client.confluence
             mixin.config = confluence_client.config
+            mixin.config.url = "https://confluence.example.com"
             mixin.preprocessor = confluence_client.preprocessor
             return mixin
 
@@ -4044,6 +4058,22 @@ class TestUpdatePageSection:
         # Written back as storage format
         assert mock_update.call_args.kwargs["is_markdown"] is False
         assert mock_update.call_args.kwargs["content_representation"] == "storage"
+
+    def test_passes_content_type_of_blogpost(self, pages_mixin):
+        """The content type of the fetched blog post reaches update_page (#668)."""
+        raw_page = self._make_page("1", "Blog", "<h2>A</h2><p>old</p>")
+        raw_page.type = "blogpost"
+        pages_mixin.preprocessor.markdown_to_confluence_storage.return_value = (
+            "<p>new</p>"
+        )
+
+        with (
+            patch.object(pages_mixin, "get_page_content", return_value=raw_page),
+            patch.object(pages_mixin, "update_page") as mock_update,
+        ):
+            pages_mixin.update_page_section("1", "A", "new")
+
+        assert mock_update.call_args.kwargs["content_type"] == "blogpost"
 
     def test_stops_at_same_level_heading(self, pages_mixin):
         """Content replacement stops at the next heading of the same level."""
@@ -4334,7 +4364,7 @@ class TestGetSpacePageTreeCloudOAuth:
         """Pages come from the adapter; depth is walked within the set."""
         pages_mixin.config.auth_type = "oauth"
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as adapter_class:
             adapter = MagicMock()
             adapter_class.return_value = adapter
@@ -4374,7 +4404,7 @@ class TestGetSpacePageTreeCloudOAuth:
         """An empty listing yields the empty tree shape."""
         pages_mixin.config.auth_type = "oauth"
         with patch(
-            "mcp_atlassian.confluence.pages.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as adapter_class:
             adapter = MagicMock()
             adapter_class.return_value = adapter
@@ -4391,3 +4421,109 @@ class TestGetSpacePageTreeCloudOAuth:
             "has_more": False,
             "pages": [],
         }
+
+
+@pytest.mark.security_regression
+def test_page_children_share_one_user_lookup_budget():
+    """Child bodies converted in one call share the lookup budget and cache."""
+    from mcp_atlassian.confluence.config import ConfluenceConfig
+    from mcp_atlassian.preprocessing.base import MAX_USER_LOOKUPS_PER_CALL
+    from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
+
+    def body(n: int) -> str:
+        links = "".join(
+            f'<ac:link><ri:user ri:account-id="acct-{i}" /></ac:link> '
+            for i in [0, *range(n * 40 + 1, n * 40 + 40)]
+        )
+        return f"<p>{links}</p>"
+
+    children = [
+        {
+            "id": str(n),
+            "type": "page",
+            "title": f"Child {n}",
+            "body": {"storage": {"value": body(n)}},
+        }
+        for n in range(10)
+    ]
+    with patch(
+        "mcp_atlassian.confluence.pages.ConfluenceClient.__init__", return_value=None
+    ):
+        mixin = PagesMixin()
+    mixin.config = ConfluenceConfig(
+        url="https://confluence.example.com", auth_type="pat", personal_token="x"
+    )
+    client = MagicMock(
+        spec_set=[
+            "get_page_child_by_type",
+            "get_user_details_by_accountid",
+            "get_user_details_by_userkey",
+            "get_user_details_by_username",
+        ]
+    )
+    client.get_page_child_by_type.side_effect = lambda **kw: (
+        {"results": children} if kw["type"] == "page" else {"results": []}
+    )
+    client.get_user_details_by_accountid.side_effect = lambda ident: {
+        "displayName": f"Name {ident}"
+    }
+    mixin.confluence = client
+    mixin.preprocessor = ConfluencePreprocessor(base_url=mixin.config.url)
+
+    pages = mixin.get_page_children("1", limit=50, expand="body.storage")
+
+    lookups = client.get_user_details_by_accountid
+    assert lookups.call_count == MAX_USER_LOOKUPS_PER_CALL
+    assert [c.args for c in lookups.call_args_list].count(("acct-0",)) == 1
+    assert len(pages) == 10
+    assert all("@Name acct-0" in p.content for p in pages)
+
+
+@pytest.mark.security_regression
+def test_single_page_read_uses_the_call_lookup_cap():
+    """A one-page call has the same per-call cap and looks each user up once."""
+    from mcp_atlassian.confluence.config import ConfluenceConfig
+    from mcp_atlassian.preprocessing.base import MAX_USER_LOOKUPS_PER_CALL
+    from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
+
+    ids = [*range(MAX_USER_LOOKUPS_PER_CALL + 30), 0, 1, 2]
+    body = (
+        "<p>"
+        + "".join(
+            f'<ac:link><ri:user ri:account-id="acct-{i}" /></ac:link> ' for i in ids
+        )
+        + "</p>"
+    )
+    with patch(
+        "mcp_atlassian.confluence.pages.ConfluenceClient.__init__", return_value=None
+    ):
+        mixin = PagesMixin()
+    mixin.config = ConfluenceConfig(
+        url="https://confluence.example.com", auth_type="pat", personal_token="x"
+    )
+    client = MagicMock(
+        spec_set=[
+            "get_page_by_id",
+            "get_user_details_by_accountid",
+            "get_user_details_by_userkey",
+            "get_user_details_by_username",
+        ]
+    )
+    client.get_page_by_id.return_value = {
+        "id": "1",
+        "title": "Page",
+        "space": {"key": "TEST"},
+        "body": {"storage": {"value": body}},
+    }
+    client.get_user_details_by_accountid.side_effect = lambda ident: {
+        "displayName": f"Name {ident}"
+    }
+    mixin.confluence = client
+    mixin.preprocessor = ConfluencePreprocessor(base_url=mixin.config.url)
+
+    page = mixin.get_page_content("1")
+
+    lookups = client.get_user_details_by_accountid
+    assert lookups.call_count == MAX_USER_LOOKUPS_PER_CALL
+    assert len({c.args for c in lookups.call_args_list}) == lookups.call_count
+    assert "@Name acct-0" in page.content

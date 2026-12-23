@@ -84,6 +84,26 @@ This is *bold* and _italic_ text.
         # Numbered lists in Jira are converted to "1." format in markdown
         assert "1. Numbered item 1" in jira_result or "# Numbered item 1" in jira_result
 
+    @pytest.mark.parametrize(
+        ("source", "wiki", "expected"),
+        [
+            ("```\na\n```", "{code}\na\n{code}", "```\na\n```"),
+            ("```c#\na\n```", "{code:c#}\na\n{code}", "```c#\na\n```"),
+            ("```c++\na\n```", "{code:c++}\na\n{code}", "```c++\na\n```"),
+            (
+                "```python\n\nx\n\n```",
+                "{code:python}\n\nx\n\n{code}",
+                "```python\n\nx\n\n```",
+            ),
+        ],
+    )
+    def test_jira_roundtrip_code(
+        self, jira_preprocessor: JiraPreprocessor, source: str, wiki: str, expected: str
+    ) -> None:
+        encoded = jira_preprocessor.markdown_to_jira(source)
+        assert encoded == wiki
+        assert jira_preprocessor.jira_to_markdown(encoded) == expected
+
     def test_jira_markdown_roundtrip_complex(self, jira_preprocessor):
         """Test complex Jira markup with code blocks, tables, and formatting."""
         jira_markup = """h1. Project Documentation
@@ -178,6 +198,16 @@ with multiple lines
         assert "Red text" in jira_result
         assert "Blue text" in jira_result
 
+    @pytest.mark.parametrize("path", ["a_b_c", "a+b+c", "a(b)c", "a(b(c)d)e"])
+    def test_jira_roundtrip_link_destination(
+        self, jira_preprocessor: JiraPreprocessor, path: str
+    ) -> None:
+        url = f"https://x.invalid/{path}"
+        source = f"[a]({url})"
+        wiki = jira_preprocessor.markdown_to_jira(source)
+        assert wiki == f"[a|{url}]"
+        assert jira_preprocessor.jira_to_markdown(wiki) == source
+
     def test_jira_user_mentions_processing(self, jira_preprocessor):
         """Test processing of Jira user mentions."""
         content = """h1. Team Update
@@ -218,6 +248,20 @@ See [PROJ-123|https://example.atlassian.net/browse/PROJ-123|smart-link] for deta
         assert "`inline code`" in cleaned
         assert "def hello():" in cleaned
 
+    @pytest.mark.parametrize(
+        ("source", "wiki", "expected"),
+        [
+            ("- [ ] a", "* [ ] a", "- [ ] a"),
+            ("- [x] **완료**", "* [x] *완료*", "- [x] **완료**"),
+        ],
+    )
+    def test_jira_roundtrip_tasks(
+        self, jira_preprocessor: JiraPreprocessor, source: str, wiki: str, expected: str
+    ) -> None:
+        encoded = jira_preprocessor.markdown_to_jira(source)
+        assert encoded == wiki
+        assert jira_preprocessor.jira_to_markdown(encoded) == expected
+
     def test_jira_nested_lists_preservation(self, jira_preprocessor):
         """Test preservation of nested list structures."""
         jira_markup = """* Level 1 item
@@ -245,6 +289,22 @@ See [PROJ-123|https://example.atlassian.net/browse/PROJ-123|smart-link] for deta
         assert "Numbered Level 1" in jira_result
         assert "Numbered Level 2" in jira_result
         assert "Numbered Level 3" in jira_result
+
+    def test_jira_roundtrip_strikethrough(
+        self, jira_preprocessor: JiraPreprocessor
+    ) -> None:
+        wiki = jira_preprocessor.markdown_to_jira("~~a~~")
+        assert wiki == "-a-"
+        assert jira_preprocessor.jira_to_markdown(wiki) == "~~a~~"
+
+    def test_jira_roundtrip_plain_dashes(
+        self, jira_preprocessor: JiraPreprocessor
+    ) -> None:
+        text = "2026-01-02 a-b-c --flag -1, -2\n----\n- a\n- b"
+        assert jira_preprocessor.jira_to_markdown(text) == text
+        table = "|a|b|\n|---|---|\n|-|-|"
+        wiki = jira_preprocessor.markdown_to_jira(table)
+        assert jira_preprocessor.jira_to_markdown(wiki) == table
 
     def test_jira_special_characters_preservation(self, jira_preprocessor):
         """Test preservation of special characters and Unicode."""
@@ -282,6 +342,31 @@ Dashes: em—dash and en–dash"""
         assert '"curly quotes"' in jira_result
         assert "em—dash" in jira_result
         assert "en–dash" in jira_result
+
+    @pytest.mark.parametrize(
+        ("source", "wiki", "expected"),
+        [
+            ("|a|b|\n|-|-|\n||x|", "||a||b||\n| |x|", "|a|b|\n|---|---|\n| |x|"),
+            ("|a|\n|-|\n|\\||", "||a||\n|\\||", "|a|\n|---|\n|\\||"),
+        ],
+    )
+    def test_jira_roundtrip_table_cells(
+        self, jira_preprocessor: JiraPreprocessor, source: str, wiki: str, expected: str
+    ) -> None:
+        encoded = jira_preprocessor.markdown_to_jira(source)
+        assert encoded == wiki
+        assert jira_preprocessor.jira_to_markdown(encoded) == expected
+
+    @pytest.mark.parametrize(
+        ("header", "row"),
+        [("|a|b|", "|-|-|"), (r"|a\\|b|", "|c|d|"), (r"|a\|b|c|", "|d|e|")],
+    )
+    def test_jira_roundtrip_table_boundaries(
+        self, jira_preprocessor: JiraPreprocessor, header: str, row: str
+    ) -> None:
+        source = f"{header}\n|---|---|\n{row}"
+        wiki = jira_preprocessor.markdown_to_jira(source)
+        assert jira_preprocessor.jira_to_markdown(wiki) == source
 
     def test_jira_large_content_performance(self, jira_preprocessor):
         """Test performance with large content (>1MB)."""
@@ -496,6 +581,25 @@ def process():
         assert client.userkeys == ["8a286d85984c4df30198bc47dba33367"]
         assert client.usernames == ["test.user"]
         assert client.account_ids == ["5b10a2844c20165700ede21g"]
+
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ("```python\na\n\n```", "```py\na\n\n```"),
+            ("```c++\na\n```", "```cpp\na\n```"),
+            ("```cpp\na\n```", "```cpp\na\n```"),
+            ("```c#\n\na\n\n```", "```c#\n\na\n\n```"),
+        ],
+    )
+    def test_confluence_roundtrip_code(
+        self,
+        confluence_preprocessor: ConfluencePreprocessor,
+        source: str,
+        expected: str,
+    ) -> None:
+        storage = confluence_preprocessor.markdown_to_confluence_storage(source)
+        _, markdown = confluence_preprocessor.process_html_content(storage)
+        assert markdown == expected
 
     def test_confluence_markdown_roundtrip(self, confluence_preprocessor):
         """Test Markdown to Confluence storage format and processing."""
@@ -762,6 +866,23 @@ def function_{i}():
         assert "Quote level 3" in processed_markdown
         assert "Nested table cell" in processed_markdown
 
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ("![a](x.png)", "![a](x.png)"),
+            ("![](x.png)", "![](x.png)"),
+        ],
+    )
+    def test_confluence_roundtrip_image_alt(
+        self,
+        confluence_preprocessor: ConfluencePreprocessor,
+        source: str,
+        expected: str,
+    ) -> None:
+        storage = confluence_preprocessor.markdown_to_confluence_storage(source)
+        _, markdown = confluence_preprocessor.process_html_content(storage)
+        assert markdown == expected
+
     def test_confluence_edge_cases(self, confluence_preprocessor):
         """Test edge cases in Confluence content processing."""
         # Empty content
@@ -795,6 +916,15 @@ def function_{i}():
         )
         assert len(processed_markdown) >= 10000
 
+    def test_confluence_roundtrip_emphasis(
+        self,
+        confluence_preprocessor: ConfluencePreprocessor,
+    ) -> None:
+        source = "**a** *b*"
+        storage = confluence_preprocessor.markdown_to_confluence_storage(source)
+        _, markdown = confluence_preprocessor.process_html_content(storage)
+        assert markdown == source
+
     def test_confluence_special_html_entities(self, confluence_preprocessor):
         """Test handling of HTML entities and special characters."""
         html_with_entities = """<p>HTML entities: &lt; &gt; &amp; &quot; &apos;</p>
@@ -821,6 +951,23 @@ class TestTableLayout:
     """Tests for table_layout post-processing in markdown_to_confluence_storage."""
 
     MARKDOWN_WITH_TABLE = "| A | B |\n|---|---|\n| 1 | 2 |"
+
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ("|a|\n|-|\n|\\||", "| a |\n| --- |\n| \\| |"),
+            ("|a|b|\n|-|-|\n|a\\|b|-|", "| a | b |\n| --- | --- |\n| a\\|b | - |"),
+        ],
+    )
+    def test_confluence_roundtrip_table_cells(
+        self,
+        confluence_preprocessor: ConfluencePreprocessor,
+        source: str,
+        expected: str,
+    ) -> None:
+        storage = confluence_preprocessor.markdown_to_confluence_storage(source)
+        _, markdown = confluence_preprocessor.process_html_content(storage)
+        assert markdown == expected
 
     def test_table_layout_full_width(self, confluence_preprocessor):
         """table_layout='full-width' sets data-table-width=1800 and data-layout=full-width."""
@@ -987,6 +1134,25 @@ class TestTaskLists:
     def _convert(self, md: str, apply_task_lists: bool = True) -> str:
         p = ConfluencePreprocessor(base_url="https://test.atlassian.net")
         return p.markdown_to_confluence_storage(md, apply_task_lists=apply_task_lists)
+
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ("- [ ] a", "* [ ] a"),
+            ("- [x] **완료**\n- [ ] b", "* [x] **완료**\n* [ ] b"),
+        ],
+    )
+    def test_confluence_roundtrip_tasks(
+        self,
+        confluence_preprocessor: ConfluencePreprocessor,
+        source: str,
+        expected: str,
+    ) -> None:
+        storage = confluence_preprocessor.markdown_to_confluence_storage(source)
+        html, markdown = confluence_preprocessor.process_html_content(storage)
+        assert markdown == expected
+        assert "<ac:task-list>" in storage
+        assert "<ac:task-list>" in html
 
     def test_unchecked_item_becomes_incomplete_task(self):
         """- [ ] item converts to ac:task with status incomplete."""

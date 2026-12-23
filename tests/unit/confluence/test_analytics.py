@@ -26,28 +26,25 @@ class TestAnalyticsMixin:
         mixin = MagicMock(spec=AnalyticsMixin)
         mixin.config = mock_config
         mixin.confluence = MagicMock()
-        mixin.v2_adapter = None
+        mixin._v2_adapter = MagicMock()
+        mixin._v1_rest_base_url = lambda: mixin.confluence.url
 
         # Bind the real methods
         mixin.get_page_views = lambda *args, **kwargs: AnalyticsMixin.get_page_views(
             mixin, *args, **kwargs
         )
-        mixin.batch_get_page_views = (
-            lambda *args, **kwargs: AnalyticsMixin.batch_get_page_views(
-                mixin, *args, **kwargs
-            )
+        mixin.batch_get_page_views = lambda *args, **kwargs: (
+            AnalyticsMixin.batch_get_page_views(mixin, *args, **kwargs)
         )
-        mixin._get_page_views_direct = (
-            lambda *args, **kwargs: AnalyticsMixin._get_page_views_direct(
-                mixin, *args, **kwargs
-            )
+        mixin._get_page_views_direct = lambda *args, **kwargs: (
+            AnalyticsMixin._get_page_views_direct(mixin, *args, **kwargs)
         )
 
         return mixin
 
     def test_get_page_views_cloud_only(self, analytics_mixin):
         """Test that get_page_views requires Cloud instance."""
-        analytics_mixin.config.is_cloud = False
+        analytics_mixin._v2_adapter = None
 
         with pytest.raises(ValueError) as exc_info:
             analytics_mixin.get_page_views("123456")
@@ -57,7 +54,7 @@ class TestAnalyticsMixin:
     def test_get_page_views_basic(self, analytics_mixin):
         """Test basic page views retrieval."""
         # Mock page title fetch
-        analytics_mixin.confluence.get_page_by_id.return_value = {"title": "Test Page"}
+        analytics_mixin._v2_adapter.get_page.return_value = {"title": "Test Page"}
 
         # Mock views API response
         mock_response = MagicMock()
@@ -74,7 +71,7 @@ class TestAnalyticsMixin:
 
     def test_get_page_views_with_last_seen(self, analytics_mixin):
         """Test page views with last seen timestamp."""
-        analytics_mixin.confluence.get_page_by_id.return_value = {"title": "Test Page"}
+        analytics_mixin._v2_adapter.get_page.return_value = {"title": "Test Page"}
 
         mock_response = MagicMock()
         mock_response.json.return_value = {
@@ -101,11 +98,11 @@ class TestAnalyticsMixin:
         assert result.page_id == "123456"
         assert result.page_title is None
         assert result.total_views == 25
-        analytics_mixin.confluence.get_page_by_id.assert_not_called()
+        analytics_mixin._v2_adapter.get_page.assert_not_called()
 
     def test_get_page_views_http_error_non_auth(self, analytics_mixin):
         """Test that non-auth HTTP errors return zero views."""
-        analytics_mixin.confluence.get_page_by_id.return_value = {"title": "Test Page"}
+        analytics_mixin._v2_adapter.get_page.return_value = {"title": "Test Page"}
 
         # Create HTTPError with 404 status
         mock_response = MagicMock()
@@ -119,7 +116,7 @@ class TestAnalyticsMixin:
 
     def test_get_page_views_http_error_auth_propagated(self, analytics_mixin):
         """Test that auth errors (401/403) are propagated."""
-        analytics_mixin.confluence.get_page_by_id.return_value = {"title": "Test Page"}
+        analytics_mixin._v2_adapter.get_page.return_value = {"title": "Test Page"}
 
         # Create HTTPError with 401 status
         mock_response = MagicMock()
@@ -132,7 +129,7 @@ class TestAnalyticsMixin:
 
     def test_batch_get_page_views(self, analytics_mixin):
         """Test batch page views retrieval."""
-        analytics_mixin.confluence.get_page_by_id.return_value = {"title": "Test Page"}
+        analytics_mixin._v2_adapter.get_page.return_value = {"title": "Test Page"}
 
         mock_response = MagicMock()
         mock_response.json.return_value = {"count": 10}
@@ -162,7 +159,7 @@ class TestAnalyticsMixin:
             response.raise_for_status = MagicMock()
             return response
 
-        analytics_mixin.confluence.get_page_by_id.return_value = {"title": "Test Page"}
+        analytics_mixin._v2_adapter.get_page.return_value = {"title": "Test Page"}
         analytics_mixin.confluence._session.get.side_effect = mock_get_views
 
         result = analytics_mixin.batch_get_page_views(

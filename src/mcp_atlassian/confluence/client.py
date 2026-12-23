@@ -1,5 +1,6 @@
 """Base client module for Confluence API interactions."""
 
+import inspect
 import logging
 import os
 
@@ -8,6 +9,7 @@ from requests import Session
 from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from ..exceptions import MCPAtlassianAuthenticationError
+from ..preprocessing.base import user_lookup_scope
 from ..utils.http import (
     configure_circuit_breaker,
     configure_concurrency,
@@ -23,6 +25,7 @@ from ..utils.ssrf_adapter import bind_credentials_to_host, mount_ssrf_pinning
 from ..utils.urls import make_ssrf_redirect_hook
 from ..utils.user_agent import get_default_user_agent
 from .config import ConfluenceConfig
+from .v2_adapter import ConfluenceV2Adapter
 
 # Configure logging
 logger = logging.getLogger("mcp-atlassian")
@@ -30,6 +33,20 @@ logger = logging.getLogger("mcp-atlassian")
 
 class ConfluenceClient:
     """Base client for Confluence API interactions."""
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """Give every public method of a mixin one user lookup budget per call.
+
+        A tool call runs one fetcher method; the documents it converts share
+        that call's budget, however many helpers the method calls.
+        """
+        super().__init_subclass__(**kwargs)
+        for name, value in list(vars(cls).items()):
+            if name.startswith("_") or not inspect.isfunction(value):
+                continue
+            if inspect.isgeneratorfunction(value) or inspect.iscoroutinefunction(value):
+                continue
+            setattr(cls, name, user_lookup_scope(value))
 
     def __init__(self, config: ConfluenceConfig | None = None) -> None:
         """Initialize the Confluence client with given or environment config.
@@ -252,6 +269,26 @@ class ConfluenceClient:
         if session is not None:
             session.close()
 
+    @property
+    def _v2_adapter(self) -> ConfluenceV2Adapter | None:
+        """Use v2 on Cloud. Only site URLs need the /wiki product prefix."""
+        if not self.config.is_cloud:
+            return None
+        base = (
+            self.confluence.url.rstrip("/")
+            if self.config.auth_type == "oauth"
+            else self._site_url
+        )
+        return ConfluenceV2Adapter(session=self.confluence._session, base_url=base)
+
+    @property
+    def _site_url(self) -> str:
+        """Return the browser URL, even when requests use the OAuth gateway."""
+        url = self.config.url.rstrip("/")
+        if url and self.config.is_cloud and not url.endswith("/wiki"):
+            return f"{url}/wiki"
+        return url
+
     def _v1_rest_base_url(self) -> str:
         """Return the base URL for direct Confluence REST API v1 calls.
 
@@ -264,12 +301,8 @@ class ConfluenceClient:
         """
         if self.config.auth_type == "oauth" and self.config.is_cloud:
             base_url = self.confluence.url.rstrip("/")
-        else:
-            base_url = self.config.url.rstrip("/")
-
-        if self.config.is_cloud and not base_url.endswith("/wiki"):
-            base_url = f"{base_url}/wiki"
-        return base_url
+            return base_url if base_url.endswith("/wiki") else f"{base_url}/wiki"
+        return self._site_url
 
     def _validate_authentication(self) -> None:
         """Validate authentication by making a simple API call."""
@@ -278,7 +311,12 @@ class ConfluenceClient:
                 "Testing Confluence authentication by making a simple API call..."
             )
             # Make a simple API call to test authentication
-            spaces = self.confluence.get_all_spaces(start=0, limit=1)
+            adapter = self._v2_adapter
+            spaces = (
+                adapter.get_spaces(start=0, limit=1)
+                if adapter
+                else self.confluence.get_all_spaces(start=0, limit=1)
+            )
             if spaces is not None:
                 logger.info(
                     f"Confluence authentication successful. "

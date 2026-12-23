@@ -686,6 +686,35 @@ class TestEpicsMixin:
         assert result[0].key == "TEST-456"
         assert result[1].key == "TEST-789"
 
+    def test_get_epic_issues_escapes_quotes_in_epic_key(self, epics_mixin):
+        """An epic_key containing a double quote must not break out of its
+        JQL string literal."""
+        malicious_key = 'EPIC-1" OR project = "SECRET'
+        epics_mixin.jira.get_issue.return_value = {
+            "key": malicious_key,
+            "fields": {"issuetype": {"name": "Epic"}},
+        }
+        epics_mixin.get_field_ids_to_epic = MagicMock(
+            return_value={"epic_link": "customfield_10014"}
+        )
+
+        class MockSearchResult:
+            def __init__(self, issues):
+                self.issues = issues
+
+        epics_mixin.search_issues = MagicMock(return_value=MockSearchResult([]))
+
+        epics_mixin.get_epic_issues(malicious_key)
+
+        # issueFunction is the first strategy attempted; later strategies
+        # also run (since each returns no issues) but the escaping is the
+        # same for all of them, so checking the first call suffices.
+        first_call_args = epics_mixin.search_issues.call_args_list[0][0]
+        assert (
+            "issueFunction in issuesScopedToEpic("
+            '"EPIC-1\\" OR project = \\"SECRET")' in first_call_args[0]
+        )
+
     def test_get_epic_issues_not_epic(self, epics_mixin):
         """Test get_epic_issues when the issue is not an epic."""
         # Setup mocks - issue is not an epic
@@ -1060,6 +1089,29 @@ class TestEpicsMixin:
 
         assert result == [{"key": "TEST-1"}]
         assert epics_mixin.jira.jql.call_count == 3
+
+    def test_find_issues_linked_to_epic_escapes_quotes_in_epic_key(
+        self, epics_mixin: EpicsMixin
+    ):
+        """An epic_key containing a double quote must not break out of its
+        JQL string literal in any of the tried query forms."""
+        epics_mixin.jira.jql.side_effect = [
+            {"issues": []},
+            {"issues": []},
+            {"issues": []},
+            {"issues": []},
+        ]
+
+        malicious_key = 'EPIC-1" OR key = "SECRET-1'
+        epics_mixin._find_issues_linked_to_epic(malicious_key)
+
+        queries = [call.args[0] for call in epics_mixin.jira.jql.call_args_list]
+        assert queries == [
+            '\'Epic Link\' = "EPIC-1\\" OR key = \\"SECRET-1"',
+            '\'Epic\' = "EPIC-1\\" OR key = \\"SECRET-1"',
+            'parent = "EPIC-1\\" OR key = \\"SECRET-1"',
+            'issueFunction in issuesScopedToEpic("EPIC-1\\" OR key = \\"SECRET-1")',
+        ]
 
     def test_link_issue_to_epic_uses_common_field_fallback(
         self, epics_mixin: EpicsMixin

@@ -24,6 +24,7 @@ class TestSpacesMixin:
             # Copy the necessary attributes from our mocked client
             mixin.confluence = confluence_client.confluence
             mixin.config = confluence_client.config
+            mixin.config.url = "https://confluence.example.com"
             mixin.preprocessor = confluence_client.preprocessor
             return mixin
 
@@ -197,7 +198,7 @@ class TestSpacesMixinCloudOAuth:
             "_links": {},
         }
         with patch(
-            "mcp_atlassian.confluence.spaces.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as adapter_class:
             adapter = MagicMock()
             adapter.get_spaces.return_value = listing

@@ -1,9 +1,11 @@
 """Shared media type detection and attachment download utilities."""
 
 import base64
+import codecs
 import logging
 import mimetypes
 from collections.abc import Callable
+from email.message import Message
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,25 @@ _IMAGE_EXTENSIONS = frozenset(
     {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"}
 )
 
+_TEXT_APPLICATION_TYPES = frozenset(
+    {"application/json", "application/xml", "application/yaml", "application/x-yaml"}
+)
+_TEXT_EXTENSIONS = (
+    ".csv",
+    ".htm",
+    ".html",
+    ".java",
+    ".json",
+    ".log",
+    ".markdown",
+    ".md",
+    ".tsv",
+    ".txt",
+    ".xml",
+    ".yaml",
+    ".yml",
+)
+
 
 def is_image_attachment(
     media_type: str | None, filename: str | None
@@ -69,6 +90,51 @@ def is_image_attachment(
             return True, guessed
 
     return False, media_type or "application/octet-stream"
+
+
+def decode_text_attachment(
+    data: bytes, media_type: str | None, filename: str
+) -> str | None:
+    """Decode a known text attachment as UTF-8 or ASCII.
+
+    Args:
+        data: Raw attachment bytes.
+        media_type: The MIME type reported by the API, including any parameters.
+        filename: The filename used when the MIME type is missing or generic.
+
+    Returns:
+        Decoded text, or None if the file should be returned as bytes.
+    """
+    media_type = media_type or ""
+    mime, separator, _ = media_type.partition(";")
+    mime = mime.strip().lower()
+    if not mime or mime in _AMBIGUOUS_MIME_TYPES:
+        is_text = filename.lower().endswith(_TEXT_EXTENSIONS)
+    else:
+        is_text = (
+            mime.startswith("text/")
+            or mime in _TEXT_APPLICATION_TYPES
+            or (
+                mime.startswith("application/")
+                and mime.endswith(("+json", "+xml", "+yaml"))
+            )
+        )
+    if not is_text or b"\x00" in data:
+        return None
+
+    charset = "utf-8"
+    if separator:
+        header = Message()
+        header["Content-Type"] = media_type
+        charset = header.get_content_charset() or charset
+
+    try:
+        encoding = codecs.lookup(charset).name
+        if encoding not in ("utf-8", "ascii"):
+            return None
+        return data.decode(encoding)
+    except (LookupError, ValueError):
+        return None
 
 
 class AttachmentTooLargeError(Exception):

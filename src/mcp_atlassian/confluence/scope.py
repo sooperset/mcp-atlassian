@@ -1,15 +1,16 @@
 """Resolve Confluence identifiers to spaces and enforce CONFLUENCE_SPACES_FILTER.
 
 Content IDs (pages, blog posts, folders, attachments, comments) are resolved
-through the API to the space that holds them. Cloud OAuth deployments use the
-v2 API because the v1 content endpoints are not available there; every other
-deployment uses v1 ``/rest/api/content/{id}?expand=space``. A check that cannot
+through the API to the space that holds them. Cloud uses v2 and Server/DC
+uses v1 ``/rest/api/content/{id}?expand=space``. A check that cannot
 resolve the identifier denies it.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from requests.exceptions import HTTPError
@@ -46,6 +47,19 @@ def _denied(kind: str, value: object) -> ScopeViolationError:
     )
 
 
+@contextmanager
+def _denied_as(kind: str, value: object) -> Iterator[None]:
+    """Report a denial of a resolved parent as a denial of the caller's value.
+
+    The denial text names only what the caller passed, so it reads the same
+    whether the object is missing or resolves outside the allowlist.
+    """
+    try:
+        yield
+    except ScopeViolationError:
+        raise _denied(kind, value) from None
+
+
 def allowed_space_keys(config: object) -> frozenset[str] | None:
     """Return the upper-cased CONFLUENCE_SPACES_FILTER keys of ``config``, or None."""
     raw = getattr(config, "spaces_filter", None)
@@ -62,26 +76,22 @@ class ScopeMixin(ConfluenceClient):
         """Return the upper-cased CONFLUENCE_SPACES_FILTER keys, or None."""
         return allowed_space_keys(self.config)
 
-    def _uses_v2_for_scope(self) -> bool:
-        return self.config.auth_type == "oauth" and bool(self.config.is_cloud)
-
     def _scope_get(self, url: str, params: dict[str, str] | None = None) -> Any:
         response = self.confluence._session.get(url, params=params)
         response.raise_for_status()
         return response.json()
 
-    def _v2_space_key(self, space_id: object) -> str:
-        data = self._scope_get(
-            f"{self.confluence.url.rstrip('/')}/api/v2/spaces/{path_segment(space_id)}"
-        )
+    def _v2_space_key(self, base: str, space_id: object) -> str:
+        data = self._scope_get(f"{base}/api/v2/spaces/{path_segment(space_id)}")
         key = data.get("key") if isinstance(data, dict) else None
         if not isinstance(key, str) or not key:
             msg = f"No key in v2 space response for {space_id!r}"
             raise ValueError(msg)
         return key
 
-    def _v2_content_space_key(self, content_id: object, hops: int = 0) -> str:
-        base = self.confluence.url.rstrip("/")
+    def _v2_content_space_key(
+        self, base: str, content_id: object, hops: int = 0
+    ) -> str:
         segment = path_segment(content_id)
         for endpoint in _V2_CONTENT_ENDPOINTS:
             try:
@@ -95,11 +105,11 @@ class ScopeMixin(ConfluenceClient):
                 continue
             space_id = data.get("spaceId")
             if space_id:
-                return self._v2_space_key(space_id)
+                return self._v2_space_key(base, space_id)
             for field in _V2_PARENT_FIELDS:
                 parent_id = data.get(field)
                 if parent_id and hops < _MAX_PARENT_HOPS:
-                    return self._v2_content_space_key(parent_id, hops + 1)
+                    return self._v2_content_space_key(base, parent_id, hops + 1)
             msg = f"v2 {endpoint} {content_id!r} has no space or parent"
             raise ValueError(msg)
         msg = f"Content {content_id!r} not found through the v2 API"
@@ -131,25 +141,29 @@ class ScopeMixin(ConfluenceClient):
         if content_id is None or not str(content_id).strip():
             raise _denied("content", content_id)
         try:
-            if self._uses_v2_for_scope():
-                space_key = self._v2_content_space_key(content_id)
+            if adapter := self._v2_adapter:
+                space_key = self._v2_content_space_key(adapter.base_url, content_id)
             else:
                 space_key = self._v1_content_space_key(content_id)
         except Exception as e:  # noqa: BLE001 - any failure denies
             logger.warning(f"Could not resolve Confluence content {content_id!r}: {e}")
             raise _denied("content", content_id) from e
-        self.ensure_space_allowed(space_key)
+        with _denied_as("content", content_id):
+            self.ensure_space_allowed(space_key)
 
     def ensure_space_id_allowed(self, space_id: object) -> None:
         """Resolve a numeric space ID (Cloud v2) and check its key."""
         if self.allowed_spaces() is None:
             return
         try:
-            space_key = self._v2_space_key(space_id)
+            adapter = self._v2_adapter
+            base = adapter.base_url if adapter else self.confluence.url.rstrip("/")
+            space_key = self._v2_space_key(base, space_id)
         except Exception as e:  # noqa: BLE001 - any failure denies
             logger.warning(f"Could not resolve Confluence space {space_id!r}: {e}")
             raise _denied("space", space_id) from e
-        self.ensure_space_allowed(space_key)
+        with _denied_as("space", space_id):
+            self.ensure_space_allowed(space_key)
 
     def ensure_template_allowed(self, template_id: object) -> None:
         """Check a template's space; a template with no space must be global.
@@ -181,7 +195,8 @@ class ScopeMixin(ConfluenceClient):
                 f"Could not resolve Confluence template {template_id!r}: {e}"
             )
             raise _denied("template", template_id) from e
-        self.ensure_space_allowed(space_key)
+        with _denied_as("template", template_id):
+            self.ensure_space_allowed(space_key)
 
     def _is_global_template(self, base: str, template_id: str) -> bool:
         """Return True if ``template_id`` is in the global page template list."""
