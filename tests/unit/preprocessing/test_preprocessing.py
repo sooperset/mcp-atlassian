@@ -2224,18 +2224,27 @@ def test_markdown_to_confluence_storage_two_space_nested_lists(
 @pytest.mark.parametrize(
     ("markdown", "expected"),
     [
+        # The four inputs requested in review: indented code blocks, a list
+        # after a paragraph, and a longer fence containing a shorter fence.
         (
-            "Config:\n\n - name: a\n value: b\n",
-            "<p>Config:</p><ul><li><p>name: a value: b</p></li></ul>",
+            "Config:\n\n    - name: a\n      value: b\n",
+            "<p>Config:</p>"
+            '<ac:structured-macro ac:name="code" ac:schema-version="1">'
+            '<ac:parameter ac:name="language">none</ac:parameter>'
+            "<ac:plain-text-body><![CDATA[- name: a\n  value: b]]></ac:plain-text-body>"
+            "</ac:structured-macro>",
         ),
         (
-            "- top\n\ntext\n\n - a\n",
+            "- top\n\ntext\n\n  - a\n",
             "<ul><li><p>top</p></li></ul><p>text</p><ul><li><p>a</p></li></ul>",
         ),
         (
-            "- a\n - b\n\nExample:\n\n 1. not a list\n",
-            "<ul><li><p>a</p></li><li><p>b</p></li></ul><p>Example:</p>"
-            '<ol start="1"><li><p>not a list</p></li></ol>',
+            "- a\n  - b\n\nExample:\n\n    1. not a list\n",
+            "<ul><li><p>a</p><ul><li><p>b</p></li></ul></li></ul><p>Example:</p>"
+            '<ac:structured-macro ac:name="code" ac:schema-version="1">'
+            '<ac:parameter ac:name="language">none</ac:parameter>'
+            "<ac:plain-text-body><![CDATA[1. not a list]]></ac:plain-text-body>"
+            "</ac:structured-macro>",
         ),
         (
             "````\n```\n  - x\n```\n````\n",
