@@ -236,7 +236,7 @@ def test_markdown_to_jira_finishes_in_budget(jira: JiraPreprocessor, text: str) 
         ("**_x_** and *****y*****", "*_x_* and *y*"),
         ("[a](b[c)", "[a|b[c]"),
         ("<a:b<c>", "[a:b<c]"),
-        ("<cite>a<cite>b</cite>", "??a[cite]b??"),
+        ("<cite>a<cite>b</cite>", "??a<cite>b??"),
         ("![a[b](c)", "!c|alt=a[b!"),
         ("[a]b](c)", "[a]b](c)"),
     ],

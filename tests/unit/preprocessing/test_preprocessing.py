@@ -2175,3 +2175,135 @@ def test_deque_blocks_pop_matches_list(index: int) -> None:
         expected_error,
         reference,
     )
+
+
+class TestPlainTextAngleBrackets:
+    """Angle-bracket text that is not HTML must survive both conversions.
+
+    Placeholders such as ``<release>`` or generics such as ``List<String>``
+    in plain text (outside code spans) were parsed as HTML tags on read and
+    dropped, and turned into ``[...]`` links on write.
+    """
+
+    @pytest.fixture
+    def preprocessor(self):
+        return JiraPreprocessor(base_url="https://example.atlassian.net")
+
+    @pytest.mark.parametrize(
+        "jira_input, expected",
+        [
+            pytest.param(
+                "https via <release>-chart.<namespace>.svc, port 8443",
+                "https via <release>-chart.<namespace>.svc, port 8443",
+                id="placeholders",
+            ),
+            pytest.param(
+                "Returns List<String> or Map<K, V>",
+                "Returns List<String> or Map<K, V>",
+                id="generics",
+            ),
+            pytest.param(
+                "Set <name> first. More content after the placeholder.",
+                "Set <name> first. More content after the placeholder.",
+                id="text-after-placeholder",
+            ),
+            pytest.param(
+                "Pair<A, B> from <b@example.com>",
+                "Pair<A, B> from <b@example.com>",
+                id="name-starts-like-html-element",
+            ),
+            pytest.param(
+                "List<?> or List<? extends Number>",
+                "List<?> or List<? extends Number>",
+                id="wildcard-generics",
+            ),
+            pytest.param(
+                "List<Object>, List<Map<K, V>>, List<P> or <title>",
+                "List<Object>, List<Map<K, V>>, List<P> or <title>",
+                id="names-of-html-elements",
+            ),
+        ],
+    )
+    def test_clean_jira_text_keeps_plain_angle_brackets(
+        self, preprocessor, jira_input: str, expected: str
+    ):
+        """Non-HTML angle-bracket tokens in plain text are kept verbatim."""
+        assert preprocessor.clean_jira_text(jira_input) == expected
+
+    def test_clean_jira_text_html_and_placeholder(self, preprocessor):
+        """Real HTML is converted while a placeholder next to it is kept."""
+        result = preprocessor.clean_jira_text("a <b>bold</b> <release>")
+        assert result == "a **bold** <release>"
+
+    def test_clean_jira_text_html_and_nested_generics(self, preprocessor):
+        """Nested and wildcard generics next to real HTML are kept in full."""
+        result = preprocessor.clean_jira_text("<b>bold</b> List<List<?>>")
+        assert result == "**bold** List<List<?>>"
+
+    def test_clean_jira_text_still_drops_script_and_comment(self, preprocessor):
+        """Real HTML that has no Markdown form is dropped, not kept as text."""
+        assert preprocessor.clean_jira_text("a<script>e()</script> b") == "a b"
+        assert preprocessor.clean_jira_text("a<!-- c --> b") == "a b"
+
+    @pytest.mark.parametrize(
+        "tag",
+        [
+            "<embed src=//x>",
+            "<embed a<b src=//x>",
+            "<image src=//x>",
+            "<link href=x>",
+            "<svg/onload=e()>",
+            '<x title=">" onfocus=e()>',
+        ],
+    )
+    def test_clean_jira_text_drops_unclosed_tag_with_attribute(
+        self, preprocessor, tag: str
+    ):
+        """HTML that loads or runs something is dropped without a closing tag."""
+        assert preprocessor.clean_jira_text(f"a{tag} b") == "a b"
+
+    def test_clean_jira_text_keeps_placeholder_next_to_on_word(self, preprocessor):
+        """A word such as ``online=`` outside a tag is not an event handler."""
+        text = "Set online=true for <release>"
+        assert preprocessor.clean_jira_text(text) == text
+
+    def test_clean_jira_text_parses_svg_and_math_children(self, preprocessor):
+        """Child elements of SVG and MathML are markup, not placeholders."""
+        assert preprocessor.clean_jira_text("<math><mi>x</mi></math>") == "x"
+        assert preprocessor.clean_jira_text('<svg><path d="M0"/></svg>a') == "a"
+
+    def test_convert_html_to_markdown_without_html_is_unchanged(self, preprocessor):
+        """Text without any HTML element is returned unchanged."""
+        text = "Use <release>-chart.<namespace>.svc"
+        assert preprocessor._convert_html_to_markdown(text) == text
+
+    @pytest.mark.parametrize(
+        "markdown, expected",
+        [
+            pytest.param(
+                "https via <release>-chart.<namespace>.svc",
+                "https via <release>-chart.<namespace>.svc",
+                id="placeholders",
+            ),
+            pytest.param(
+                "Returns List<String> or vector<std::string>",
+                "Returns List<String> or vector<std::string>",
+                id="generics",
+            ),
+            pytest.param(
+                "See <https://example.com/docs>",
+                "See [https://example.com/docs]",
+                id="url-autolink",
+            ),
+            pytest.param(
+                "Mail <user@example.com>",
+                "Mail [user@example.com]",
+                id="email-autolink",
+            ),
+        ],
+    )
+    def test_markdown_to_jira_only_converts_autolinks(
+        self, preprocessor, markdown: str, expected: str
+    ):
+        """Only markdown autolinks become Jira links on write."""
+        assert preprocessor.markdown_to_jira(markdown) == expected

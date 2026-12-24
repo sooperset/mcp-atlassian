@@ -349,13 +349,15 @@ def _protect_markdown_link_targets(text: str, store: Callable[[str], str]) -> st
     return _scan_sub(text, "[", convert)
 
 
-_URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+_URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*(?=:(?!:))")
 
 
-def _protect_markdown_autolinks(text: str, store: Callable[[str], str]) -> str:
-    r"""Store autolink targets in linear time.
+def _sub_markdown_autolinks(text: str, replace: Callable[[str], str]) -> str:
+    r"""Replace Markdown autolinks with ``replace(target)`` in linear time.
 
-    Same as ``<((?:[A-Za-z][A-Za-z0-9+.-]*:[^>\s]+|[^<>\s@]+@[^<>\s@]+))>``.
+    An autolink is ``<scheme:...>`` or ``<user@host>``, but not a C++ name such
+    as ``<std::string>``. Same as
+    ``<((?:[A-Za-z][A-Za-z0-9+.-]*:(?!:)[^>\s]+|[^<>\s@]+@[^<>\s@]+))>``.
     """
     url_end = _NextIndex(text, r"[>\s]")
     local_end = _NextIndex(text, r"[<>\s@]")
@@ -363,17 +365,17 @@ def _protect_markdown_autolinks(text: str, store: Callable[[str], str]) -> str:
 
     def convert(start: int, _: int) -> tuple[int, int, str] | None:
         scheme = _URL_SCHEME.match(text, start + 1)
-        if scheme and text.startswith(":", scheme.end()):
+        if scheme:
             end = url_end(scheme.end() + 1)
             if scheme.end() + 1 < end < len(text) and text[end] == ">":
-                return start, end + 1, f"<{store(text[start + 1 : end])}>"
+                return start, end + 1, replace(text[start + 1 : end])
         at = local_end(start + 1)
         if at == start + 1 or at == len(text) or text[at] != "@":
             return None
         end = domain_end(at + 1)
         if end == at + 1 or end == len(text) or text[end] != ">":
             return None
-        return start, end + 1, f"<{store(text[start + 1 : end])}>"
+        return start, end + 1, replace(text[start + 1 : end])
 
     return _scan_sub(text, "<", convert)
 
@@ -429,10 +431,12 @@ def _sub_markdown_images(text: str) -> str:
 
 
 def _sub_markdown_links(text: str) -> str:
-    r"""Convert Markdown links and ``<...>`` to Jira links in linear time.
+    r"""Convert Markdown links and autolinks to Jira links in linear time.
 
     Same as ``\[([^\]]+)\]\(([^)]+)\)`` -> ``[\1|\2]`` followed by
-    ``<([^>]+)>`` -> ``[\1]``.
+    ``<target>`` -> ``[target]`` for autolinks only. Other angle-bracket text
+    such as placeholders (``<release>``) or generics (``List<String>``) stays
+    as it is.
     """
     label_end = _NextIndex(text, r"\]")
     target_end = _NextIndex(text, r"\)")
@@ -448,15 +452,7 @@ def _sub_markdown_links(text: str) -> str:
         return start, end + 1, f"[{text[start + 1 : close]}|{text[close + 2 : end]}]"
 
     text = _scan_sub(text, "[", convert_link)
-    angle_end = _NextIndex(text, r">")
-
-    def convert_angle(start: int, _: int) -> tuple[int, int, str] | None:
-        end = angle_end(start + 1)
-        if end == start + 1 or end == len(text):
-            return None
-        return start, end + 1, f"[{text[start + 1 : end]}]"
-
-    return _scan_sub(text, "<", convert_angle)
+    return _sub_markdown_autolinks(text, lambda target: f"[{target}]")
 
 
 _BULLET = re.compile(r"[-+*] ")
@@ -1117,7 +1113,9 @@ class JiraPreprocessor(BasePreprocessor):
             return "<" + store_markdown_url_target(match.group(1)) + ">"
 
         output = _protect_markdown_link_targets(output, store_markdown_url_target)
-        output = _protect_markdown_autolinks(output, store_markdown_url_target)
+        output = _sub_markdown_autolinks(
+            output, lambda target: f"<{store_markdown_url_target(target)}>"
+        )
 
         # Bold and italic - skip lines starting with
         # asterisks+space (Jira list syntax, issue #786)
