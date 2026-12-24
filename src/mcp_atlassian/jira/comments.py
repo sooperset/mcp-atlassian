@@ -173,6 +173,9 @@ class CommentsMixin(JiraClient):
                     "updated": str(parse_date(comment.get("updated"))),
                     "author": comment.get("author", {}).get("displayName", "Unknown"),
                 }
+                raw_parent_id = comment.get("parentId")
+                if raw_parent_id is not None and str(raw_parent_id):
+                    processed_comment["parent_comment_id"] = str(raw_parent_id)
                 processed_comments.append(processed_comment)
 
             return processed_comments
@@ -403,6 +406,7 @@ class CommentsMixin(JiraClient):
         comment: str,
         visibility: dict[str, str] | None = None,
         public: bool | None = None,
+        parent_comment_id: str | None = None,
     ) -> dict[str, Any]:
         """Add a comment to an issue.
 
@@ -427,15 +431,19 @@ class CommentsMixin(JiraClient):
                 public=False is accepted on a request; on a non-request
                 public=True is refused and an omitted public is marked
                 internal too.
+            parent_comment_id: (optional) Numeric ID of the parent comment
+                to reply to in a thread (Jira Cloud only). Cannot be
+                combined with public on a JSM customer request.
 
         Returns:
             The created comment details
 
         Raises:
-            ValueError: If both public and visibility are set on a JSM
-                request, or if issue_key's project is internal-only and
-                either the issue is a request and public is not exactly
-                False, or public is True
+            ValueError: If both public and visibility or parent_comment_id
+                are set on a JSM request, if parent_comment_id is invalid
+                or used on Jira Server/DC, or if issue_key's project is
+                internal-only and either the issue is a request and public
+                is not exactly False, or public is True
             Exception: If there is an error adding the comment
         """
         # One classification step decides whether the issue is a JSM customer
@@ -493,11 +501,31 @@ class CommentsMixin(JiraClient):
                     "does not support Jira visibility "
                     "restrictions."
                 )
+            if parent_comment_id is not None:
+                raise ValueError(
+                    "Cannot use both 'public' and 'parent_comment_id'. "
+                    "'public' uses the ServiceDesk API which "
+                    "does not support threaded comment replies."
+                )
             # Deliberately no fallback: downgrading a failed internal-comment
             # request to an ordinary Jira comment could publish it to the
             # customer portal. An internal comment either posts as internal or
             # it fails.
             return self._add_servicedesk_comment(issue_key, comment, public)
+
+        parent_id_int: int | None = None
+        if parent_comment_id is not None:
+            if not self.config.is_cloud:
+                raise ValueError(
+                    "Threaded comment replies ('parent_comment_id') are only "
+                    "supported on Jira Cloud."
+                )
+            if not parent_comment_id.isdigit():
+                raise ValueError(
+                    f"Invalid parent_comment_id {parent_comment_id!r}: "
+                    "must be a numeric comment ID."
+                )
+            parent_id_int = int(parent_comment_id)
 
         try:
             # Convert Markdown to Jira's markup format
@@ -510,6 +538,8 @@ class CommentsMixin(JiraClient):
             # publish an intended-internal comment.
             if internal_note:
                 data["properties"] = [_INTERNAL_NOTE_PROPERTY]
+            if parent_id_int is not None:
+                data["parentId"] = parent_id_int
 
             # Use v3 API on Cloud for ADF comments
             if isinstance(jira_formatted_comment, dict) and self.config.is_cloud:
@@ -537,12 +567,16 @@ class CommentsMixin(JiraClient):
             body_text = (
                 adf_to_text(body_raw) if isinstance(body_raw, dict) else body_raw
             )
-            return {
+            comment_result: dict[str, Any] = {
                 "id": result.get("id"),
                 "body": self._clean_text(body_text or ""),
                 "created": str(parse_date(result.get("created"))),
                 "author": result.get("author", {}).get("displayName", "Unknown"),
             }
+            raw_parent_id = result.get("parentId")
+            if raw_parent_id is not None and str(raw_parent_id):
+                comment_result["parent_comment_id"] = str(raw_parent_id)
+            return comment_result
         except Exception as e:
             logger.error(f"Error adding comment to issue {issue_key}: {str(e)}")
             raise Exception(f"Error adding comment: {str(e)}") from e

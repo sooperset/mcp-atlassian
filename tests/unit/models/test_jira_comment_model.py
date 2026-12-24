@@ -77,3 +77,28 @@ class TestJiraComment:
         simplified = comment.to_simplified_dict()
         assert simplified["id"] == "99999"
         assert "author" not in simplified
+        assert "parent_comment_id" not in simplified
+
+    def test_from_api_response_with_parent_id(self):
+        """Test parsing integer and string parentId into parent_comment_id."""
+        int_parent = JiraComment.from_api_response(
+            {"id": "10817", "parentId": 10798, "body": "Reply"}
+        )
+        assert int_parent.parent_comment_id == "10798"
+        assert int_parent.to_simplified_dict()["parent_comment_id"] == "10798"
+
+        str_parent = JiraComment.from_api_response(
+            {"id": "10818", "parentId": "10798", "body": "Reply 2"}
+        )
+        assert str_parent.parent_comment_id == "10798"
+
+    def test_from_api_response_with_empty_or_null_parent_id(self):
+        """Test missing, None, or empty parentId produces None and is omitted."""
+        for raw in (
+            {"id": "1"},
+            {"id": "1", "parentId": None},
+            {"id": "1", "parentId": ""},
+        ):
+            comment = JiraComment.from_api_response(raw)
+            assert comment.parent_comment_id is None
+            assert "parent_comment_id" not in comment.to_simplified_dict()

@@ -28,6 +28,7 @@ class JiraComment(ApiModel, TimestampMixin):
     created: str = EMPTY_STRING
     updated: str = EMPTY_STRING
     author: JiraUser | None = None
+    parent_comment_id: str | None = None
 
     @classmethod
     def from_api_response(cls, data: dict[str, Any], **kwargs: Any) -> "JiraComment":
@@ -59,6 +60,13 @@ class JiraComment(ApiModel, TimestampMixin):
         if comment_id is not None:
             comment_id = str(comment_id)
 
+        raw_parent_id = data.get("parentId")
+        parent_comment_id = (
+            str(raw_parent_id)
+            if raw_parent_id is not None and str(raw_parent_id)
+            else None
+        )
+
         # Get the body content - can be string (legacy) or ADF dict (Jira Cloud)
         body_content = EMPTY_STRING
         body = data.get("body")
@@ -76,6 +84,7 @@ class JiraComment(ApiModel, TimestampMixin):
             created=str(data.get("created", EMPTY_STRING)),
             updated=str(data.get("updated", EMPTY_STRING)),
             author=author,
+            parent_comment_id=parent_comment_id,
         )
 
     def to_simplified_dict(self) -> dict[str, Any]:
@@ -93,5 +102,8 @@ class JiraComment(ApiModel, TimestampMixin):
 
         if self.updated:
             result["updated"] = self.updated
+
+        if self.parent_comment_id:
+            result["parent_comment_id"] = self.parent_comment_id
 
         return result

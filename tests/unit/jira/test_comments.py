@@ -1859,3 +1859,136 @@ def test_edit_comment_on_its_own_issue_still_works() -> None:
     fetcher.edit_comment("A-1", "900", "new text")
 
     fetcher.jira.issue_edit_comment.assert_called_once()
+
+
+class TestThreadedComments:
+    """Tests for threaded comment replies (parentId / parent_comment_id)."""
+
+    @staticmethod
+    def _make_mixin(*, is_cloud: bool) -> CommentsMixin:
+        mixin = CommentsMixin.__new__(CommentsMixin)
+        mixin.config = Mock()
+        mixin.config.is_cloud = is_cloud
+        mixin.config.internal_only_projects = frozenset()
+        mixin.jira = Mock()
+        mixin.jira.default_headers = {}
+        mixin._clean_text = Mock(side_effect=lambda x: x)
+        if is_cloud:
+            mixin._markdown_to_jira = Mock(
+                return_value={
+                    "type": "doc",
+                    "version": 1,
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [{"type": "text", "text": "Reply text"}],
+                        }
+                    ],
+                }
+            )
+            mixin._post_api3 = Mock(
+                return_value={
+                    "id": "10817",
+                    "parentId": 10798,
+                    "body": {
+                        "type": "doc",
+                        "version": 1,
+                        "content": [
+                            {
+                                "type": "paragraph",
+                                "content": [{"type": "text", "text": "Reply text"}],
+                            }
+                        ],
+                    },
+                    "created": "2026-01-01T12:00:00.000+0000",
+                    "author": {"displayName": "Agent"},
+                }
+            )
+        else:
+            mixin._markdown_to_jira = Mock(return_value="Reply text")
+        return mixin
+
+    def test_add_comment_with_parent_comment_id_on_cloud(self) -> None:
+        mixin = self._make_mixin(is_cloud=True)
+
+        result = mixin.add_comment("TEST-1", "Reply text", parent_comment_id="10798")
+
+        mixin._post_api3.assert_called_once()
+        path, payload = mixin._post_api3.call_args.args
+        assert path == "issue/TEST-1/comment"
+        assert payload["parentId"] == 10798
+        assert result["id"] == "10817"
+        assert result["parent_comment_id"] == "10798"
+
+    def test_add_comment_without_parent_comment_id_omits_parent_fields(self) -> None:
+        mixin = self._make_mixin(is_cloud=True)
+        mixin._post_api3.return_value = {
+            "id": "10817",
+            "body": "Top-level",
+            "created": "2026-01-01T12:00:00.000+0000",
+            "author": {"displayName": "Agent"},
+        }
+
+        result = mixin.add_comment("TEST-1", "Top-level")
+
+        _, payload = mixin._post_api3.call_args.args
+        assert "parentId" not in payload
+        assert "parent_comment_id" not in result
+
+    def test_add_comment_with_parent_comment_id_rejected_on_server(self) -> None:
+        mixin = self._make_mixin(is_cloud=False)
+
+        with pytest.raises(ValueError, match="Jira Cloud"):
+            mixin.add_comment("TEST-1", "Reply text", parent_comment_id="10798")
+
+        mixin.jira.issue_add_comment.assert_not_called()
+
+    def test_add_comment_with_public_and_parent_comment_id_rejected_on_jsm(
+        self,
+    ) -> None:
+        mixin = self._make_mixin(is_cloud=True)
+        mixin.jira.get.return_value = {"issueKey": "JSM-1"}
+
+        with pytest.raises(ValueError, match="parent_comment_id"):
+            mixin.add_comment(
+                "JSM-1", "Reply text", public=True, parent_comment_id="10798"
+            )
+
+        mixin.jira.post.assert_not_called()
+        mixin._post_api3.assert_not_called()
+
+    def test_add_comment_with_non_numeric_parent_comment_id_rejected(self) -> None:
+        mixin = self._make_mixin(is_cloud=True)
+
+        with pytest.raises(ValueError, match="numeric"):
+            mixin.add_comment("TEST-1", "Reply text", parent_comment_id="abc")
+
+        mixin._post_api3.assert_not_called()
+
+    def test_get_issue_comments_includes_parent_comment_id(self) -> None:
+        mixin = self._make_mixin(is_cloud=True)
+        mixin.jira.issue_get_comments.return_value = {
+            "comments": [
+                {
+                    "id": "10798",
+                    "body": "Root comment",
+                    "created": "2026-01-01T10:00:00.000+0000",
+                    "updated": "2026-01-01T10:00:00.000+0000",
+                    "author": {"displayName": "Alice"},
+                },
+                {
+                    "id": "10817",
+                    "parentId": 10798,
+                    "body": "Reply comment",
+                    "created": "2026-01-01T11:00:00.000+0000",
+                    "updated": "2026-01-01T11:00:00.000+0000",
+                    "author": {"displayName": "Bob"},
+                },
+            ]
+        }
+
+        comments = mixin.get_issue_comments("TEST-1")
+
+        assert len(comments) == 2
+        assert "parent_comment_id" not in comments[0]
+        assert comments[1]["parent_comment_id"] == "10798"
