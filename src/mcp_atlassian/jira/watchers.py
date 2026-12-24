@@ -6,11 +6,12 @@ from typing import Any
 from ..models.jira.common import JiraUser
 from ..utils.urls import path_segment
 from .client import JiraClient
+from .protocols import UsersOperationsProto
 
 logger = logging.getLogger("mcp-jira")
 
 
-class WatchersMixin(JiraClient):
+class WatchersMixin(JiraClient, UsersOperationsProto):
     """Mixin for Jira issue watcher operations."""
 
     def get_issue_watchers(self, issue_key: str) -> dict[str, Any]:
@@ -54,12 +55,20 @@ class WatchersMixin(JiraClient):
 
         Args:
             issue_key: The issue key (e.g. 'PROJ-123').
-            user_identifier: Account ID (Cloud) or username (Server/DC).
+            user_identifier: Account ID, email or display name (Cloud),
+                or username (Server/DC).
 
         Returns:
             Success confirmation dictionary.
+
+        Raises:
+            ValueError: If a Cloud identifier cannot be resolved to an account ID.
         """
-        self.jira.issue_add_watcher(path_segment(issue_key), user_identifier)
+        watcher = user_identifier
+        if self.config.is_cloud:
+            # Cloud only accepts an accountId; it ignores emails and names.
+            watcher = self._get_account_id(user_identifier, issue_key=issue_key)
+        self.jira.issue_add_watcher(path_segment(issue_key), watcher)
         return {
             "success": True,
             "message": (f"User '{user_identifier}' added as watcher to {issue_key}"),
