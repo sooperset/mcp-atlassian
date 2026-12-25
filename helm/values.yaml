@@ -6,7 +6,8 @@ replicaCount: 1
 image:
   repository: ghcr.io/sooperset/mcp-atlassian
   pullPolicy: IfNotPresent
-  tag: "0.20.0"
+  # Defaults to the chart's appVersion when empty.
+  tag: ""
 
 imagePullSecrets: []
 nameOverride: ""
@@ -259,7 +260,8 @@ config:
   # Very verbose logging (includes debug info)
   veryVerbose: false
 
-  # Log to stdout instead of stderr
+  # Log to stdout instead of stderr (HTTP transports only: with stdio,
+  # stdout carries the MCP protocol, so logs stay on stderr)
   loggingStdout: true
 
   # Comma-separated list of enabled tools
