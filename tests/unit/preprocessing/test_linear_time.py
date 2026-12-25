@@ -182,6 +182,13 @@ MARKDOWN_TO_JIRA_INPUTS = {
     "asterisk_run": "*" * 4000,
     "underscore_run": "_" * 4000,
     "mixed_delimiter_run": "*_" * 2000,
+    "asterisk_run_between_words": "a" + "*" * 4000 + "b",
+    "mixed_runs_between_words": ("a" + "*_" * 2000) * 2 + "b",
+    "unpaired_opening_asterisks": "*a " * 20000,
+    "unpaired_closing_asterisks": "a* " * 20000 + "*a",
+    "literal_asterisk_before_bold": "*a **b** " * 8000,
+    "unpaired_bold_openings": "**a " * 20000 + "b**",
+    "mixed_run_before_bold": "*_" * 8000 + "a" * 20000 + " **b*_",
     "open_brackets": "[" * 20000,
     "unterminated_link_targets": "[a](" * 15000,
     "open_angle_brackets": "<" * 30000,
@@ -232,7 +239,7 @@ def test_markdown_to_jira_finishes_in_budget(jira: JiraPreprocessor, text: str) 
         ("use `a_b` and `c`", "use {{a_b}} and {{c}}"),
         ("```python\nx = 1\n```", "{code:python}\nx = 1\n{code}"),
         ("****bold****", "*bold*"),
-        ("*" * 9, "***"),
+        ("*" * 9, "*" * 9),
         ("**_x_** and *****y*****", "*_x_* and *y*"),
         ("[a](b[c)", "[a|b[c]"),
         ("<a:b<c>", "[a:b<c]"),
@@ -270,7 +277,7 @@ def test_jira_to_markdown_keeps_table_separators(jira: JiraPreprocessor) -> None
 
 def test_emphasis_on_long_delimiter_run_stays_small(jira: JiraPreprocessor) -> None:
     """The extra allocation peak for a 128,000-character run stays under 32 MiB."""
-    text = "x" + "*_" * 64000
+    text = "x" + "*_" * 64000 + "x"
     tracemalloc.start()
     try:
         jira.markdown_to_jira(text)

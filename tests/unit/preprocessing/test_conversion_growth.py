@@ -33,6 +33,8 @@ _JIRA_READ_GROWTH_CASES = {
     "wiki_link_openers": ("jira_read", "'[a|' * k", 160000),
     "panel_openers": ("jira_read", "'{panel:' * k", 320000),
     "color_openers": ("jira_read", "'{color:' * k", 320000),
+    "emphasis_openers": ("jira_read", "'*a ' * k", 80000),
+    "emphasis_openers_before_one_closer": ("jira_read", "'*a ' * k + 'a*'", 80000),
 }
 
 
