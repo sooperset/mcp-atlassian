@@ -100,6 +100,32 @@ class TestSLAConfig:
             assert "Invalid JIRA_SLA_WORKING_DAYS" in str(exc_info.value)
 
 
+def _issue_with_transitions(
+    created: datetime,
+    transitions: list[tuple[datetime, str, str]],
+    resolution_date: datetime | None = None,
+) -> dict:
+    """Build a Jira issue payload with one changelog entry per transition."""
+    return {
+        "key": "TEST-123",
+        "fields": {
+            "created": created.isoformat(),
+            "resolutiondate": resolution_date.isoformat() if resolution_date else None,
+            "status": {"name": transitions[-1][2]},
+        },
+        "changelog": {
+            "histories": [
+                {
+                    "id": str(i),
+                    "created": at.isoformat(),
+                    "items": [{"field": "status", "fromString": old, "toString": new}],
+                }
+                for i, (at, old, new) in enumerate(transitions)
+            ]
+        },
+    }
+
+
 class TestSLAMixin:
     """Tests for the SLAMixin class."""
 
@@ -258,6 +284,97 @@ class TestSLAMixin:
 
         assert result.metrics.time_in_status is not None
         assert len(result.metrics.time_in_status.statuses) >= 1
+
+    @pytest.mark.parametrize(
+        ("working_hours_only", "in_progress_minutes", "percentage"),
+        [(False, 43200, 96.8), (True, 10560, 95.7)],
+    )
+    def test_time_in_status_counts_current_status(
+        self,
+        sla_mixin: SLAMixin,
+        working_hours_only: bool,
+        in_progress_minutes: int,
+        percentage: float,
+    ):
+        """Test an open issue's current status is counted up to now."""
+        created = datetime(2023, 1, 2, 9, 0, tzinfo=timezone.utc)
+        started = datetime(2023, 1, 3, 9, 0, tzinfo=timezone.utc)
+        now = datetime(2023, 2, 2, 9, 0, tzinfo=timezone.utc)
+        sla_mixin.jira.get_issue.return_value = _issue_with_transitions(
+            created, [(started, "To Do", "In Progress")]
+        )
+
+        with patch("mcp_atlassian.jira.sla.datetime", wraps=datetime) as mock_datetime:
+            mock_datetime.now.return_value = now
+            result = sla_mixin.get_issue_sla(
+                issue_key="TEST-123",
+                metrics=["time_in_status"],
+                working_hours_only=working_hours_only,
+            )
+
+        current = result.metrics.time_in_status.statuses[0]
+        assert current.status == "In Progress"
+        assert current.value_minutes == in_progress_minutes
+        assert current.percentage == pytest.approx(percentage, abs=0.1)
+        assert current.visit_count == 1
+
+    def test_time_in_status_adds_current_visit_to_earlier_ones(
+        self, sla_mixin: SLAMixin
+    ):
+        """Test a reopened status sums its closed visits and the current one."""
+        days = [datetime(2023, 1, d, 9, 0, tzinfo=timezone.utc) for d in range(2, 7)]
+        sla_mixin.jira.get_issue.return_value = _issue_with_transitions(
+            days[0],
+            [
+                (days[1], "To Do", "In Progress"),
+                (days[2], "In Progress", "Review"),
+                (days[3], "Review", "In Progress"),
+            ],
+        )
+
+        with patch("mcp_atlassian.jira.sla.datetime", wraps=datetime) as mock_datetime:
+            mock_datetime.now.return_value = days[4]
+            result = sla_mixin.get_issue_sla(
+                issue_key="TEST-123",
+                metrics=["time_in_status"],
+                working_hours_only=False,
+            )
+
+        time_in_status = result.metrics.time_in_status
+        assert {
+            s.status: (s.formatted, s.visit_count) for s in time_in_status.statuses
+        } == {
+            "In Progress": ("2d 0h 0m", 2),
+            "To Do": ("1d 0h 0m", 1),
+            "Review": ("1d 0h 0m", 1),
+        }
+        assert time_in_status.total_minutes == 4 * 1440
+
+    @pytest.mark.parametrize(
+        ("working_hours_only", "to_do_minutes"), [(False, 1440), (True, 480)]
+    )
+    def test_time_in_status_resolved_issue_stops_counting(
+        self, sla_mixin: SLAMixin, working_hours_only: bool, to_do_minutes: int
+    ):
+        """Test the final status of a resolved issue does not keep growing."""
+        created = datetime(2023, 1, 2, 9, 0, tzinfo=timezone.utc)
+        resolved = datetime(2023, 1, 3, 9, 0, tzinfo=timezone.utc)
+        sla_mixin.jira.get_issue.return_value = _issue_with_transitions(
+            created, [(resolved, "To Do", "Done")], resolution_date=resolved
+        )
+
+        result = sla_mixin.get_issue_sla(
+            issue_key="TEST-123",
+            metrics=["time_in_status"],
+            working_hours_only=working_hours_only,
+        )
+
+        time_in_status = result.metrics.time_in_status
+        assert [(s.status, s.value_minutes) for s in time_in_status.statuses] == [
+            ("To Do", to_do_minutes),
+            ("Done", 0),
+        ]
+        assert time_in_status.total_minutes == to_do_minutes
 
     def test_batch_get_issue_sla(
         self, sla_mixin: SLAMixin, mock_issue_dates: IssueDatesResponse
