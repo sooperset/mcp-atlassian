@@ -60,9 +60,16 @@ def test_no_filter_makes_no_api_calls() -> None:
 
 def test_v1_content_resolves_space() -> None:
     fetcher = _fetcher()
-    _route(fetcher, {f"{BASE}/rest/api/content/1": {"space": {"key": "allowed"}}})
+    fetcher.config.url = "https://example.test/wiki"
+    _route(
+        fetcher,
+        {f"{fetcher.config.url}/rest/api/content/1": {"space": {"key": "allowed"}}},
+    )
     fetcher.ensure_content_allowed("1")
-    _route(fetcher, {f"{BASE}/rest/api/content/2": {"space": {"key": "SECRET"}}})
+    _route(
+        fetcher,
+        {f"{fetcher.config.url}/rest/api/content/2": {"space": {"key": "SECRET"}}},
+    )
     with pytest.raises(ScopeViolationError, match="CONFLUENCE_SPACES_FILTER"):
         fetcher.ensure_content_allowed("2")
 
