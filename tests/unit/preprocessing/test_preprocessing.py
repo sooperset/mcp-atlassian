@@ -338,6 +338,31 @@ def test_jira_to_markdown_list_markers_are_not_emphasis(
     assert preprocessor_with_jira.jira_to_markdown(wiki) == expected
 
 
+@pytest.mark.parametrize(
+    ("wiki", "expected"),
+    [
+        ("0 * * * *", "0 * * * *"),
+        ("*.py and *.ts", "*.py and *.ts"),
+        ("a _ b _ c", "a _ b _ c"),
+        ("5 * * * * runs *now* or _later_", "5 * * * * runs **now** or *later*"),
+        ("*open\nclose*", "*open\nclose*"),
+        ("src/**/*.py", "src/**/*.py"),
+        ("2 ** 3 ** 4", "2 ** 3 ** 4"),
+        ("Password: ****", "Password: ****"),
+        ("Name: ______ Date: ______", "Name: ______ Date: ______"),
+        ("src/**/*.py is *bold*", "src/**/*.py is **bold**"),
+        ("*.log, build/**", "*.log, build/**"),
+        ("*.py and src/**/foo.ts", "*.py and src/**/foo.ts"),
+        ("*.md in docs/**/ is *bold*", "*.md in docs/**/ is **bold**"),
+    ],
+)
+def test_jira_to_markdown_keeps_literal_delimiters(
+    preprocessor_with_jira, wiki, expected
+):
+    """Repeated delimiters and ones with inner whitespace are literal text."""
+    assert preprocessor_with_jira.jira_to_markdown(wiki) == expected
+
+
 def test_jira_to_markdown_citation(preprocessor_with_jira):
     """Test citation markup conversion and that unmatched ?? does not cause ReDoS."""
     # Matched citation
@@ -871,6 +896,48 @@ def test_markdown_to_jira_bold_without_space_still_converts(preprocessor_with_ji
     # These should still be converted (existing behavior preserved)
     assert preprocessor_with_jira.markdown_to_jira("**bold text**") == "*bold text*"
     assert preprocessor_with_jira.markdown_to_jira("*italic text*") == "_italic text_"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "0 * * * *",
+        "*.py and *.ts",
+        "2 * 3 * 4",
+        "2 ** 3 ** 4",
+        "2**8 = 256",
+        "src/**/*.py",
+        "a _ b _ c",
+        "Name: ______ Date: ______",
+        "Password: ****",
+    ],
+)
+def test_markdown_to_jira_keeps_literal_delimiters(preprocessor_with_jira, text):
+    """Delimiters that cannot open and close emphasis are literal text."""
+    assert preprocessor_with_jira.markdown_to_jira(text) == text
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        ("5 * * * * runs **now**", "5 * * * * runs *now*"),
+        ("*a* and 2 * 3 * 4 and __b__", "_a_ and 2 * 3 * 4 and *b*"),
+        ("- a\n  * b with *em*", "* a\n** b with _em_"),
+        ("*a **b** c*", "_a **b** c_"),
+        ("|cron|\n|---|\n|0 * * * *|", "||cron||\n|0 * * * *|"),
+        ("foo*bar*baz (*x*) **`c`**", "foo_bar_baz (_x_) *{{c}}*"),
+        ("*.py files are **important**", "*.py files are *important*"),
+        ("*.py files are *important*", "*.py files are _important_"),
+        ("*.py files are ***important***", "*.py files are *important*"),
+        ("src/**/*.py is **important**", "src/**/*.py is *important*"),
+        ("*a **b*** and *c*", "_a **b**_ and _c_"),
+    ],
+)
+def test_markdown_to_jira_emphasis_next_to_literal_delimiters(
+    preprocessor_with_jira, markdown, expected
+):
+    """Literal delimiters do not stop real emphasis from converting."""
+    assert preprocessor_with_jira.markdown_to_jira(markdown) == expected
 
 
 def test_markdown_to_jira_preserves_intraword_underscores(preprocessor_with_jira):

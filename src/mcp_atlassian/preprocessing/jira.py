@@ -1,6 +1,5 @@
 """Jira-specific text preprocessing module."""
 
-import bisect
 import logging
 import re
 from array import array
@@ -495,40 +494,76 @@ def _sub_list_items(text: str, marker: re.Pattern[str], bullet: str) -> str:
     return "".join(parts)
 
 
-_EMPHASIS = re.compile(r"([*_]+)(.*?)\1")
-_LONG_DELIMITER_RUN = re.compile(r"[*_]{4}")
 _DELIMITER = re.compile(r"[*_]")
-
-
-def _emphasis_to_jira(match: re.Match[str]) -> str:
-    mark = "_" if len(match.group(1)) == 1 else "*"
-    return mark + match.group(2) + mark
+_OPENING_RUN = re.compile(r"[*_](?=[^\s*_])")
+_NON_CLOSING_RUN = re.compile(r"(?<!\S)[*_]+")
 
 
 def _convert_emphasis(line: str) -> str:
-    r"""``re.sub(r"([*_]+)(.*?)\1", ...)`` on one line, in linear time.
+    r"""Convert Markdown emphasis on one line to Jira markup, in linear time.
 
-    At each delimiter the pattern takes the longest run prefix that occurs
-    again after itself and pairs it with the first such occurrence. The
-    regex engine tried every run length against the rest of the line, which
-    was cubic in the run length. With runs of at most three delimiters that
-    cost stays linear, so the pattern runs as is; longer runs go through a
-    suffix automaton that answers "does this prefix occur again later" for
-    one prefix length after another.
+    As in CommonMark, a delimiter run next to whitespace or a line end on its
+    inner side is literal text: only a run with text right after it can open
+    emphasis, and only a run with text right before it can close it. So
+    ``2 * 3 * 4`` and ``*.py and *.ts`` stay as they are.
+
+    An opening run takes its longest prefix that occurs again in a later
+    closing run and pairs it with the first such occurrence. A suffix
+    automaton answers "does this prefix occur again later" for one prefix
+    length after another, so long runs stay linear. A single delimiter does
+    not pair with half of a ``**``.
+
+    A closing run belongs to the nearest opening run, so an opening run with
+    another one before its closing run is literal text too: ``*.py`` stays as
+    it is in ``*.py is **bold**`` and in ``*.py is *italic*``.
     """
-    if not _LONG_DELIMITER_RUN.search(line):
-        return _EMPHASIS.sub(_emphasis_to_jira, line)
-    occurrences = _DelimiterOccurrences(line)
+    if not _OPENING_RUN.search(line):
+        return line
+    # Same length as the line, so positions in both are the same.
+    closing = _NON_CLOSING_RUN.sub(lambda match: " " * len(match[0]), line)
+    if not _DELIMITER.search(closing):
+        return line
+    occurrences = _DelimiterOccurrences(closing)
+    next_text = _NextIndex(line, r"[^*_]")
+    # The last delimiter of a run, unless that run is a "**".
+    next_single = {
+        "*": _NextIndex(closing, r"(?:(?<!\*)|(?<=\*\*))\*(?!\*)"),
+        "_": _NextIndex(closing, r"(?:(?<!_)|(?<=__))_(?!_)"),
+    }
+    # Runs that can open italic (one delimiter, or three and more), then bold.
+    next_opening = {
+        ("*", True): _NextIndex(line, r"(?<!\*)\*(?:\*{2,})?(?=[^\s*])"),
+        ("_", True): _NextIndex(line, r"(?<!_)_(?:_{2,})?(?=[^\s_])"),
+        ("*", False): _NextIndex(line, r"(?<!\*)\*{2,}(?=[^\s*])"),
+        ("_", False): _NextIndex(line, r"(?<!_)_{2,}(?=[^\s_])"),
+    }
     parts: list[str] = []
     copied = pos = 0
     while match := _DELIMITER.search(line, pos):
         start = match.start()
-        length = occurrences.longest_repeated_prefix(start)
+        run_end = next_text(start)
+        if run_end == len(line) or line[run_end].isspace():
+            pos = run_end
+            continue
+        length = occurrences.longest_repeated_prefix(line, start, run_end)
+        if length < 2 and line[start + 1] == line[start]:
+            # Half of a "**" is not an italic mark: keep the glob in "a/**/*.py".
+            while line[start] == match[0]:
+                start += 1
+            pos = start
+            continue
         if not length:
             pos = start + 1
             continue
-        delimiter = line[start : start + length]
-        close = _find_from(line, delimiter, start + length)
+        opening = next_opening[match[0], length == 1](run_end)
+        if length == 1:
+            close = next_single[match[0]](run_end)
+        else:
+            delimiter = line[start : start + length]
+            close = _find_from(closing, delimiter, run_end, opening + length)
+        if close == len(line) or close > opening:
+            pos = start + 1 if length == 1 else run_end
+            continue
         mark = "_" if length == 1 else "*"
         parts.append(line[copied:start])
         parts.append(mark + line[start + length : close] + mark)
@@ -537,8 +572,11 @@ def _convert_emphasis(line: str) -> str:
     return "".join(parts)
 
 
-def _find_from(text: str, needle: str, pos: int) -> int:
-    """Return the first ``needle`` at or after ``pos`` (KMP, linear time)."""
+def _find_from(text: str, needle: str, pos: int, end: int) -> int:
+    """Return the first ``needle`` in ``text[pos:end]``, else len(text).
+
+    This is KMP, so it takes linear time.
+    """
     failure = [0] * len(needle)
     k = 0
     for i in range(1, len(needle)):
@@ -548,14 +586,14 @@ def _find_from(text: str, needle: str, pos: int) -> int:
             k += 1
         failure[i] = k
     k = 0
-    for i in range(pos, len(text)):
+    for i in range(pos, min(end, len(text))):
         while k and text[i] != needle[k]:
             k = failure[k - 1]
         if text[i] == needle[k]:
             k += 1
             if k == len(needle):
                 return i - k + 1
-    raise ValueError("needle not found")
+    return len(text)
 
 
 class _DelimiterOccurrences:
@@ -629,30 +667,72 @@ class _DelimiterOccurrences:
             parent = link[state]
             if last_end[state] > last_end[parent]:
                 last_end[parent] = last_end[state]
-        self.symbols = symbols
         self.position = position
         self.tables = tables
         self.last_end = last_end
 
-    def longest_repeated_prefix(self, start: int) -> int:
-        """Longest k with ``line[start:start+k]`` again at or after start+k.
+    def longest_repeated_prefix(self, line: str, start: int, run_end: int) -> int:
+        """Longest k with ``line[start:start+k]`` again at or after ``run_end``.
 
-        The prefix comes from the delimiter run at ``start``. A prefix that
-        occurs again after itself has every shorter prefix doing so too, so
-        the walk stops at the first one that does not.
+        The prefix comes from the delimiter run ``line[start:run_end]``.
+        One that occurs there has every shorter prefix doing so too, so the
+        walk stops at the first one that does not.
         """
         state = 0
         best = 0
-        i = bisect.bisect_left(self.position, start)
-        while i < len(self.symbols) and self.symbols[i] != 2:
-            state = self.tables[self.symbols[i]][state]
+        for index in range(start, run_end):
+            state = self.tables[0 if line[index] == "*" else 1][state]
+            if state == -1:
+                break
             size = best + 1
-            last_start = self.position[self.last_end[state]] - size + 1
-            if last_start < start + size:
+            if self.position[self.last_end[state]] - size + 1 < run_end:
                 break
             best = size
-            i += 1
         return best
+
+
+_WIKI_BOLD_OPENER = r"(?<![\\*])\*(?=[^\s*])"
+_WIKI_ITALIC_OPENER = r"(?<![\\_])_(?=[^\s_])"
+_WIKI_EMPHASIS_OPENER = re.compile(f"{_WIKI_BOLD_OPENER}|{_WIKI_ITALIC_OPENER}")
+
+
+def _sub_wiki_emphasis(text: str) -> str:
+    r"""Convert Jira ``*bold*`` and ``_italic_`` to Markdown, in linear time.
+
+    Delimiters preceded by a backslash are wiki escapes (e.g. the intraword
+    ``\_`` that markdown_to_jira writes), not markup, so they neither open nor
+    close a span. Neither does a delimiter with whitespace on its inner side,
+    such as the ones in ``2 * 3 * 4``. Repeated delimiters neither open nor
+    close a span, so ``a/**/b``, ``****`` and ``*.log, build/**`` stay as they
+    are. As when writing, a delimiter with another opener before its closer is
+    literal: ``*.py is *bold*``.
+    """
+    closers = {
+        "*": _NextIndex(text, r"(?<![\s\\*])\*(?!\*)|\n"),
+        "_": _NextIndex(text, r"(?<![\s\\_])_(?!_)|\n"),
+    }
+    openers = {
+        "*": _NextIndex(text, _WIKI_BOLD_OPENER),
+        "_": _NextIndex(text, _WIKI_ITALIC_OPENER),
+    }
+    parts: list[str] = []
+    copied = pos = 0
+    while match := _WIKI_EMPHASIS_OPENER.search(text, pos):
+        start = match.start()
+        close = closers[match[0]](start + 1)
+        if (
+            close == len(text)
+            or text[close] == "\n"
+            or openers[match[0]](start + 1) < close
+        ):
+            pos = start + 1
+            continue
+        mark = "**" if match[0] == "*" else "*"
+        parts.append(text[copied:start])
+        parts.append(mark + text[start + 1 : close] + mark)
+        copied = pos = close + 1
+    parts.append(text[copied:])
+    return "".join(parts)
 
 
 class JiraPreprocessor(BasePreprocessor):
@@ -903,19 +983,8 @@ class JiraPreprocessor(BasePreprocessor):
             flags=re.MULTILINE,
         )
 
-        # Text formatting (bold, italic). Delimiters preceded by a backslash
-        # are wiki escapes (e.g. the intraword `\_` this module's
-        # markdown_to_jira writes), not markup, so they must neither open nor
-        # close a span.
-        output = re.sub(
-            r"(?<!\\)([*_])(.*?)(?<!\\)\1",
-            lambda match: (
-                ("**" if match.group(1) == "*" else "*")
-                + match.group(2)
-                + ("**" if match.group(1) == "*" else "*")
-            ),
-            output,
-        )
+        # Text formatting (bold, italic)
+        output = _sub_wiki_emphasis(output)
 
         # Headers
         output = re.sub(
