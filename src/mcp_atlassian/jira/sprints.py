@@ -208,8 +208,13 @@ class SprintsMixin(JiraClient):
         # validate end date format
         if end_date:
             parsed_end_date = parse_date(end_date)
-            if parsed_end_date is not None and parsed_start_date >= parsed_end_date:
-                raise ValueError("Start date must be before end date.")
+            if parsed_end_date is not None:
+                if parsed_end_date.tzinfo is None:
+                    parsed_end_date = parsed_end_date.replace(
+                        tzinfo=datetime.timezone.utc
+                    )
+                if parsed_start_date >= parsed_end_date:
+                    raise ValueError("Start date must be before end date.")
 
         try:
             sprint = self.jira.create_sprint(
