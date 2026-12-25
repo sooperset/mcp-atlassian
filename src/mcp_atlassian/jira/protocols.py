@@ -43,6 +43,18 @@ class AttachmentsOperationsProto(Protocol):
             A dictionary with upload results
         """
 
+    @abstractmethod
+    def get_attachment_reference(self, attachment_id: str) -> dict[str, Any]:
+        """
+        Resolve an attachment to its Media Services UUID and metadata.
+
+        Args:
+            attachment_id: Numeric Jira attachment id
+
+        Returns:
+            A dictionary with success, media_id, filename, and related fields
+        """
+
 
 class FormsOperationsProto(Protocol):
     """Protocol defining ProForma forms operations interface."""

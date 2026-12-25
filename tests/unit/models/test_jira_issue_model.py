@@ -301,6 +301,32 @@ class TestJiraIssue:
         assert issue.environment == "Cloud ADF"
         assert issue.to_simplified_dict()["environment"] == "Cloud ADF"
 
+    def test_from_api_response_preserves_description_adf(self):
+        """Cloud ADF descriptions keep a round-trip copy beside text."""
+        adf = {
+            "type": "doc",
+            "version": 1,
+            "content": [
+                {
+                    "type": "paragraph",
+                    "content": [{"type": "text", "text": "Native ADF"}],
+                }
+            ],
+        }
+        local_issue_data = {
+            "id": "10003",
+            "key": "PROJ-125",
+            "fields": {"summary": "Cloud issue", "description": adf},
+        }
+        issue = JiraIssue.from_api_response(
+            local_issue_data, requested_fields="description"
+        )
+
+        assert issue.description == "Native ADF"
+        assert issue.description_adf == adf
+        # Default simplified output stays text-only.
+        assert issue.to_simplified_dict()["description"] == "Native ADF"
+
     @pytest.mark.parametrize(
         "requested_fields", [None, "summary,description,rendered", "*all"]
     )
