@@ -1141,6 +1141,28 @@ async def test_update_page_with_content_file(
 
 
 @pytest.mark.anyio
+async def test_create_page_content_file_rejects_oversized_file(
+    client, mock_confluence_fetcher, tmp_path, monkeypatch
+):
+    """A content_file larger than the byte cap must be refused, not loaded whole."""
+    monkeypatch.setattr(confluence_server, "ATTACHMENT_MAX_BYTES", 10)
+    fp = tmp_path / "page.md"
+    fp.write_text("x" * 11, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(Exception, match="larger than the 10 byte limit"):
+        await client.call_tool(
+            "confluence_create_page",
+            {
+                "space_key": "TEST",
+                "title": "Too Big",
+                "content_file": str(fp),
+            },
+        )
+    mock_confluence_fetcher.create_page.assert_not_called()
+
+
+@pytest.mark.anyio
 async def test_create_page_accepts_empty_content(client, mock_confluence_fetcher):
     """An empty inline content string should still count as provided."""
     await client.call_tool(
