@@ -48,3 +48,33 @@ jobs:
       # that, because on Python 3.10 this dump can crash a test whose threads
       # are still running.
       run: uv run pytest -v -o faulthandler_timeout=600 --cov=src/mcp_atlassian --cov-report=term-missing
+
+  wheel:
+    name: Fresh install from wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+
+      # uvx users resolve the wheel's runtime dependencies independently of uv.lock.
+      # Listing one Jira tool exercises discovery without calling a live service.
+      - name: Check a fresh wheel install without the project lockfile
+        env:
+          JIRA_URL: https://jira.example.invalid
+          JIRA_USERNAME: ci@example.invalid
+          JIRA_API_TOKEN: unused
+          ENABLED_TOOLS: jira_get_issue
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP"
+          uv venv --python 3.12 server
+          uv pip install --python server/bin/python dist/*.whl
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output jira.json --stdio -- server/bin/mcp-atlassian
+          jq -e '[.normalized_events[].payload.tools[]?.name] == ["jira_get_issue"]' jira.json
