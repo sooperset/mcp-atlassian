@@ -1004,15 +1004,17 @@ class IssuesMixin(
 
         Args:
             fields: The issue fields dict (mutated in place).
-            kwargs: Caller-provided keyword arguments (matched alias is popped).
+            kwargs: Caller-provided keyword arguments (every alias is popped;
+                the first one with a value is used).
         """
         epic_key_value = None
         matched_alias = None
         for key in list(kwargs.keys()):
             if key.lower() in _EPIC_LINK_ALIASES:
-                epic_key_value = kwargs.pop(key)
-                matched_alias = key
-                break
+                value = kwargs.pop(key)
+                if not epic_key_value:
+                    epic_key_value = value
+                    matched_alias = key
 
         if not epic_key_value:
             return
@@ -1083,7 +1085,11 @@ class IssuesMixin(
             fields["assignee"] = {"name": assignee}
 
     def _process_additional_fields(
-        self, fields: dict[str, Any], kwargs: dict[str, Any]
+        self,
+        fields: dict[str, Any],
+        kwargs: dict[str, Any],
+        *,
+        raise_errors: bool = False,
     ) -> None:
         """
         Processes keyword arguments to add standard or custom fields to the issue fields dictionary.
@@ -1092,12 +1098,31 @@ class IssuesMixin(
         Args:
             fields: The fields dictionary to update
             kwargs: Additional fields provided via **kwargs
+            raise_errors: When True, a field that is unknown or has an unusable
+                value raises instead of being skipped with a warning, and so
+                does a field list that cannot be loaded.
+
+        Raises:
+            ValueError: If raise_errors is True and a field is unknown or has an
+                unusable value
+            Exception: If raise_errors is True and Jira's field list cannot be
+                loaded
         """
         # Ensure field map is loaded/cached
         field_map = (
             self._generate_field_map()
         )  # Ensure map is ready (method from FieldsMixin)
+        if not field_map and raise_errors:
+            # The map is also empty, and kept, when the field list could not be
+            # loaded. Load it again, so that a request that still fails raises.
+            self.get_fields(raise_errors=True)  # type: ignore[attr-defined]
+            field_map = self._generate_field_map()
         if not field_map:
+            if raise_errors:
+                names = ", ".join(f"'{key}'" for key in kwargs)
+                raise ValueError(
+                    f"Could not set field {names}: Jira returned no fields."
+                )
             logger.error(
                 "Could not generate field map. Cannot process additional fields."
             )
@@ -1159,6 +1184,19 @@ class IssuesMixin(
                 formatted_value = self._format_field_value_for_write(
                     api_field_id, value, field_definition
                 )
+                # Formatters drop list items they cannot use. Sending only the
+                # rest would lose those items, or clear the field if none is left.
+                items_dropped = (
+                    isinstance(value, list)
+                    and isinstance(formatted_value, list)
+                    and len(formatted_value) < len(value)
+                )
+                if raise_errors and (formatted_value is None or items_dropped):
+                    raise ValueError(
+                        f"Could not set field '{key}': its value has the wrong "
+                        "format or names an unknown user. Use a name, a list of "
+                        "names for components and versions, or YYYY-MM-DD for dates."
+                    )
                 if formatted_value is not None:  # Only add if formatting didn't fail
                     fields[api_field_id] = formatted_value
                     logger.debug(
@@ -1169,7 +1207,12 @@ class IssuesMixin(
                         f"Skipping field '{key}' due to formatting error or invalid value."
                     )
             else:
-                # 4. Unrecognized key - log a warning and skip
+                # 4. Unrecognized key - raise, or log a warning and skip
+                if raise_errors:
+                    raise ValueError(
+                        f"Could not set field '{key}': no Jira field has this name "
+                        "or ID. Use jira_search_fields to find the right one."
+                    )
                 logger.warning(
                     f"Ignoring unrecognized field '{key}' passed via kwargs."
                 )
@@ -1299,7 +1342,8 @@ class IssuesMixin(
             JiraIssue model representing the updated issue
 
         Raises:
-            Exception: If there is an error updating the issue
+            Exception: If there is an error updating the issue, or a field is
+                unknown or has an unusable value (then no field is updated)
         """
         try:
             # Validate required fields
@@ -1386,8 +1430,9 @@ class IssuesMixin(
                     elif isinstance(value, str) and value:
                         update_fields["parent"] = {"key": value}
                     else:
-                        logger.warning(
-                            f"Invalid parent value for issue {issue_key}: {value}"
+                        raise ValueError(
+                            "Could not update parent: use an issue key such as "
+                            '"PROJ-123" or {"key": "PROJ-123"}.'
                         )
                 elif key == "description":
                     # Handle description with markdown conversion
@@ -1399,7 +1444,11 @@ class IssuesMixin(
                     # Process regular fields using _process_additional_fields
                     # Create a temporary dict with just this field
                     field_kwargs = {key: value}
-                    self._process_additional_fields(update_fields, field_kwargs)
+                    # Like an unresolvable assignee, a field that cannot be set
+                    # must fail the update instead of being left out of it.
+                    self._process_additional_fields(
+                        update_fields, field_kwargs, raise_errors=True
+                    )
 
             # Update the issue fields (use v3 API on Cloud for any ADF field)
             if update_fields:

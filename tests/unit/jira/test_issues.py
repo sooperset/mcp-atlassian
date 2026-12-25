@@ -1544,30 +1544,92 @@ class TestIssuesMixin:
         issues_mixin.jira.update_issue.assert_not_called()
         issues_mixin.jira.get_issue.assert_not_called()
 
-    def test_update_issue_invalid_parent_value_is_skipped(
-        self, issues_mixin: IssuesMixin, caplog
+    @pytest.mark.parametrize("parent_value", [123, [], {"id": "10001"}, {"key": ""}])
+    def test_update_issue_invalid_parent_value_raises(
+        self, issues_mixin: IssuesMixin, parent_value: Any
     ):
-        """A genuinely invalid parent value (not a dict-with-key, string, or
-        None/"") is still warned about and skipped rather than sent to Jira.
-        """
-        issue_data = {
-            "id": "12345",
-            "key": "TEST-123",
-            "fields": {
-                "summary": "Test Issue",
-                "description": "This is a test",
-                "status": {"name": "Open"},
-                "issuetype": {"name": "Task"},
-            },
-        }
-        issues_mixin.jira.get_issue.return_value = issue_data
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        """An invalid parent must not silently turn into a no-op or partial update."""
+        with pytest.raises(ValueError, match="Could not update parent"):
+            issues_mixin.update_issue(
+                issue_key="TEST-123", summary="New summary", parent=parent_value
+            )
 
-        issues_mixin.update_issue(issue_key="TEST-123", parent=123)
-
-        # No fields to update, so the PUT is skipped entirely.
         issues_mixin.jira.update_issue.assert_not_called()
-        assert "Invalid parent value for issue TEST-123" in caplog.text
+
+    def test_update_issue_unknown_field_raises(self, issues_mixin: IssuesMixin):
+        """A misspelled field fails the update instead of being left out of it."""
+        with pytest.raises(ValueError, match="'componentz'.*jira_search_fields"):
+            issues_mixin.update_issue(
+                issue_key="TEST-123", summary="New summary", componentz=["API"]
+            )
+
+        issues_mixin.jira.update_issue.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            pytest.param("priority", 98765, id="priority_number"),
+            pytest.param("components", "98765", id="components_string"),
+            # Dropping the only item would send [] and clear the components.
+            pytest.param("components", [98765], id="components_unusable_item"),
+            pytest.param("fixVersions", ["1.0", 98765], id="versions_partly_unusable"),
+            pytest.param("duedate", 98765, id="duedate_number"),
+        ],
+    )
+    def test_update_issue_unusable_value_raises(
+        self, issues_mixin: IssuesMixin, field: str, value: Any
+    ):
+        """A value that cannot be sent in full fails the update and is not echoed."""
+        with pytest.raises(ValueError, match=f"Could not set field '{field}'") as exc:
+            issues_mixin.update_issue(
+                issue_key="TEST-123", summary="New summary", **{field: value}
+            )
+
+        assert "98765" not in str(exc.value)
+        issues_mixin.jira.update_issue.assert_not_called()
+
+    def test_update_issue_field_list_unavailable_raises(
+        self, issues_mixin: IssuesMixin, make_issue_data
+    ):
+        """No update may be reported while the field list cannot be loaded (#1189)."""
+        issues_mixin.jira.get_issue.return_value = make_issue_data(key="TEST-123")
+        fields = issues_mixin.jira.get_all_fields.return_value
+        issues_mixin._field_ids_cache = None
+        issues_mixin._field_name_to_id_map = None
+        issues_mixin.jira.get_all_fields = MagicMock(
+            side_effect=ConnectionError("Jira timed out")
+        )
+
+        with pytest.raises(ValueError, match="Jira timed out"):
+            issues_mixin.update_issue(issue_key="TEST-123", components=["API"])
+        issues_mixin.jira.update_issue.assert_not_called()
+
+        # The failure is not remembered: the same update works once Jira is back.
+        issues_mixin.jira.get_all_fields = MagicMock(return_value=fields)
+        issues_mixin.update_issue(issue_key="TEST-123", components=["API"])
+        issues_mixin.jira.update_issue.assert_called_once_with(
+            issue_key="TEST-123", update={"fields": {"components": [{"name": "API"}]}}
+        )
+
+    def test_update_issue_empty_field_list_raises(self, issues_mixin: IssuesMixin):
+        """A field list without any field cannot be used to set one either."""
+        issues_mixin._field_ids_cache = None
+        issues_mixin._field_name_to_id_map = None
+        issues_mixin.jira.get_all_fields = MagicMock(return_value=[])
+
+        with pytest.raises(ValueError, match="'components'.*no fields"):
+            issues_mixin.update_issue(issue_key="TEST-123", components=["API"])
+
+        issues_mixin.jira.update_issue.assert_not_called()
+
+    def test_update_issue_reporter_unresolvable_raises(self, issues_mixin: IssuesMixin):
+        """An unresolvable reporter fails the update, like an unresolvable assignee."""
+        issues_mixin._get_account_id = MagicMock(side_effect=ValueError("not found"))
+
+        with pytest.raises(ValueError, match="Could not set field 'reporter'"):
+            issues_mixin.update_issue(issue_key="TEST-123", reporter="ghost")
+
+        issues_mixin.jira.update_issue.assert_not_called()
 
     def test_delete_issue(self, issues_mixin: IssuesMixin):
         """Test deleting an issue."""
@@ -1641,6 +1703,27 @@ class TestIssuesMixin:
 
         # Invalid value should NOT be added to fields
         assert "priority" not in fields
+
+    def test_create_issue_still_skips_unusable_additional_fields(
+        self, issues_mixin: IssuesMixin, make_issue_data
+    ):
+        """Creation keeps ignoring fields that an update would reject."""
+        issues_mixin.jira.create_issue.return_value = {"key": "TEST-456"}
+        issues_mixin.jira.get_issue.return_value = make_issue_data(key="TEST-456")
+
+        issues_mixin.create_issue(
+            project_key="TEST",
+            summary="Test Issue",
+            issue_type="Task",
+            labels=["a"],
+            priority=12345,
+            componentz=["API"],
+        )
+
+        fields = issues_mixin.jira.create_issue.call_args.kwargs["fields"]
+        assert fields["labels"] == ["a"]
+        assert "priority" not in fields
+        assert "componentz" not in fields
 
     def test_create_issue_with_parent_for_task(
         self, issues_mixin: IssuesMixin, make_issue_data
@@ -2849,6 +2932,23 @@ class TestIssuesMixin:
 
         assert fields == {"parent": {"key": "EPIC-1"}}
         assert kwargs == {}
+
+    def test_update_issue_accepts_two_epic_link_aliases(
+        self, issues_mixin: IssuesMixin, make_issue_data
+    ):
+        """A second alias must not be rejected as an unknown field."""
+        issues_mixin.jira.get_issue.return_value = make_issue_data(key="TEST-123")
+        issues_mixin.get_field_ids_to_epic = MagicMock(
+            return_value={"epic_link": "customfield_10014"}
+        )
+
+        issues_mixin.update_issue(
+            issue_key="TEST-123", epicKey="EPIC-1", epic_link="EPIC-1"
+        )
+
+        issues_mixin.jira.update_issue.assert_called_once_with(
+            issue_key="TEST-123", update={"fields": {"customfield_10014": "EPIC-1"}}
+        )
 
     def test_get_target_issue_type_id_matches_normalized_name(
         self, issues_mixin: IssuesMixin
