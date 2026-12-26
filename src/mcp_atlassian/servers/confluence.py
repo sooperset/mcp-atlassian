@@ -2685,9 +2685,13 @@ async def delete_attachment(
     """
     confluence_fetcher = await get_confluence_fetcher(ctx)
 
-    await run_fetcher_call(
+    outcome = await run_fetcher_call(
         confluence_fetcher.delete_attachment, attachment_id=attachment_id
     )
+    if not outcome.get("success"):
+        reason = outcome.get("error") or "Deletion was not confirmed"
+        msg = f"Could not delete attachment {attachment_id}: {reason}"
+        raise ValueError(msg)
 
     return json.dumps(
         {

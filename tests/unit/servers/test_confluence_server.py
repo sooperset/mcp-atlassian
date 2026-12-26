@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import requests
 from fastmcp import Client, FastMCP
 from fastmcp.client import FastMCPTransport
 from fastmcp.exceptions import ToolError
@@ -1590,6 +1591,38 @@ async def test_delete_attachment(client, mock_confluence_fetcher):
     result_data = json.loads(response.content[0].text)
     assert result_data["message"] == "Attachment deleted successfully"
     assert result_data["attachment_id"] == "att123"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("site", "endpoint"),
+    [
+        ("https://docs.example.org", "/rest/api/content/att77"),
+        ("https://x.atlassian.net", "/wiki/api/v2/attachments/att77"),
+    ],
+)
+@pytest.mark.parametrize("status", [401, 403])
+async def test_refused_delete_reaches_client(
+    client: Client,
+    mock_confluence_fetcher: MagicMock,
+    site: str,
+    endpoint: str,
+    status: int,
+) -> None:
+    fetcher = object.__new__(ConfluenceFetcher)
+    fetcher.config = ConfluenceConfig(url=site, auth_type="basic")
+    fetcher.confluence = MagicMock()
+    denied = requests.Response()
+    denied.status_code = status
+    denied.reason = "Forbidden" if status == 403 else "Unauthorized"
+    fetcher.confluence._session.delete.return_value = denied
+    mock_confluence_fetcher.delete_attachment.side_effect = fetcher.delete_attachment
+
+    with pytest.raises(ToolError, match=rf"att77.*{status}"):
+        await client.call_tool(
+            "confluence_delete_attachment", {"attachment_id": "att77"}
+        )
+    fetcher.confluence._session.delete.assert_called_once_with(site + endpoint)
 
 
 @pytest.mark.anyio
