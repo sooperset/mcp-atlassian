@@ -2015,6 +2015,28 @@ class TestIssuesMixin:
             update_history=True,
         )
 
+    @pytest.mark.parametrize("properties", [{"review": {"done": False}}, {}, None])
+    def test_issue_properties_with_narrow_field_selection(
+        self, issues_mixin: IssuesMixin, properties: dict[str, Any] | None
+    ) -> None:
+        """Keep the field filter and application properties separate end to end."""
+        issues_mixin.jira.get_issue.return_value = {
+            "key": "TEST-7",
+            "fields": {"summary": "Check"},
+            "properties": properties,
+        }
+        issue = issues_mixin.get_issue(
+            "TEST-7", fields="summary", properties=["review"]
+        )
+        params = issues_mixin.jira.get_issue.call_args.kwargs
+        assert params["fields"] == "summary"
+        assert params["properties"] == "review"
+        for result in (issue.to_simplified_dict(), issue.to_display_name_dict()):
+            if properties is None:
+                assert "properties" not in result
+            else:
+                assert result["properties"] == properties
+
     def test_get_issue_with_update_history(
         self, issues_mixin: IssuesMixin, make_issue_data
     ):
