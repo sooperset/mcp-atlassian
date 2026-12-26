@@ -30,7 +30,9 @@ checked commit using its own publishing permissions. Pull requests to
   `main`. Each must have completed successfully on the current `main` commit.
   A missing, pending or stale run blocks publishing.
 - `unit` runs the unit suite and smoke runner tests on Linux with Python
-  3.10 through 3.13 and on macOS and Windows with 3.13. Keep the Linux
+  3.10 through 3.13 and on macOS Intel and Windows with 3.13. The first run
+  [could not acquire an arm64 runner](https://github.com/sooperset/mcp-atlassian/actions/runs/51923791712/job/160537019794).
+  A queued job with no steps needs runner capacity. Keep the Linux
   versions aligned with [Run Tests](.github/workflows/tests.yml).
 - `smoke` builds the wheel and source distribution. It checks metadata,
   classifiers, entry points, versions, expected source files and forbidden
@@ -40,6 +42,30 @@ checked commit using its own publishing permissions. Pull requests to
   point reports it and verifies read-only tool discovery over stdio with
   container networking disabled.
 - `audit` runs `uv audit --frozen --no-dev` on the locked runtime dependencies.
+
+### Review the runtime audit
+
+Run `uv audit --frozen --no-dev --output-format json` with the workflow's uv
+version. The universal lock covers every supported Python and optional WPAD.
+The raw command exits with status 1 while findings remain. The gate compares
+the complete report with `REVIEWED_ADVISORIES` in the workflow. Each line
+records the exact package version, displayed advisory ID, known fixes and
+reason. A new or missing row, changed version or fix, adverse status or failed
+audit blocks publishing.
+
+Review both sides of a mismatch. Upgrade the affected package when possible
+and remove obsolete rows in the same change. Before adding an exception,
+trace the runtime path with `uv tree --frozen --no-dev --universal --invert
+--package NAME`, check supported Python versions and document the reason
+and review date. Revisit these assumptions when changing dependencies.
+
+- Pydantic calls email-validator with deliverability checks disabled.
+- PyPAC passes `cache_dir=None` to tldextract. Its disk cache returns before
+  acquiring a filelock. The Python 3.10 dev resolver also requires filelock
+  below 4 through virtualenv, even though dev packages are excluded at audit.
+- The server uses md2conf for conversion. The orjson findings have no known
+  fixes. Check again before using md2conf's publishing API.
+- HTML conversion does not accept CSS selectors from callers.
 
 ## Reproduce a smoke failure
 
