@@ -123,7 +123,9 @@ class TestConfluenceCloudStorageFormat:
         resource_tracker.add_confluence_page(page.id)
         assert page.id is not None
 
-        raw_page = confluence_fetcher.confluence.get_page_by_id(
+        adapter = confluence_fetcher._v2_adapter
+        assert adapter is not None
+        raw_page = adapter.get_page(
             page.id,
             expand="body.storage",
         )
@@ -176,7 +178,9 @@ class TestConfluenceCloudPageSubtype:
         )
         resource_tracker.add_confluence_page(page.id)
 
-        raw_page = confluence_fetcher.confluence.get_page_by_id(
+        adapter = confluence_fetcher._v2_adapter
+        assert adapter is not None
+        raw_page = adapter.get_page(
             page.id,
             expand="body.storage",
         )
@@ -230,7 +234,9 @@ class TestConfluenceCloudTemplates:
             )
             resource_tracker.add_confluence_page(str(page["id"]))
 
-            raw_page = confluence_fetcher.confluence.get_page_by_id(
+            adapter = confluence_fetcher._v2_adapter
+            assert adapter is not None
+            raw_page = adapter.get_page(
                 str(page["id"]),
                 expand="body.storage",
             )
@@ -291,6 +297,46 @@ class TestConfluenceCloudAttachments:
         if "version" in matching[0]:
             assert matching[0]["version"]["number"] >= 2
 
+    def test_upload_keeps_a_comma_in_the_comment(
+        self,
+        confluence_fetcher: ConfluenceFetcher,
+        cloud_instance: CloudInstanceInfo,
+        resource_tracker: CloudResourceTracker,
+    ) -> None:
+        """A comment with a comma is stored as written, on create and re-upload."""
+        uid = uuid.uuid4().hex[:8]
+        page = confluence_fetcher.create_page(
+            space_key=cloud_instance.space_key,
+            title=f"Cloud E2E Attachment Comment {uid}",
+            body="<p>For attachment comment testing.</p>",
+        )
+        resource_tracker.add_confluence_page(page.id)
+        filename = f"comma-{uid}.txt"
+
+        for version, (content, comment) in enumerate(
+            (
+                (b"first", "redrawn diagram (chain registry, broker)"),
+                (b"second", "second pass, with more, commas"),
+            ),
+            start=1,
+        ):
+            result = confluence_fetcher.upload_attachment_from_content(
+                content_id=page.id,
+                filename=filename,
+                content=content,
+                comment=comment,
+            )
+            assert result["success"] is True, result
+            assert "warning" not in result
+
+            adapter = confluence_fetcher._v2_adapter
+            assert adapter is not None
+            stored = adapter.get_page_attachments(page.id, filename=filename)["results"]
+            assert len(stored) == 1
+            assert stored[0]["metadata"]["comment"] == comment
+            # Setting the comment must not add an attachment version.
+            assert stored[0]["version"]["number"] == version
+
 
 class TestConfluenceCloudPageHierarchy:
     """Page hierarchy (parent/child pages)."""
@@ -329,6 +375,8 @@ class TestConfluenceCloudPageHierarchy:
             time.sleep(2)
 
         assert any(page.id == child.id for page in children)
+        ancestors = confluence_fetcher.get_page_ancestors(child.id)
+        assert any(a.id == parent.id and a.title == parent.title for a in ancestors)
 
 
 class TestConfluenceCloudPageLayout:
@@ -352,7 +400,9 @@ class TestConfluenceCloudPageLayout:
 
         assert page.page_width == "full-width"
 
-        raw_page = confluence_fetcher.confluence.get_page_by_id(
+        adapter = confluence_fetcher._v2_adapter
+        assert adapter is not None
+        raw_page = adapter.get_page(
             page.id,
             expand="body.storage,version",
         )
