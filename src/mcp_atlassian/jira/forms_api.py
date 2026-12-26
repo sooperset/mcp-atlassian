@@ -448,6 +448,9 @@ class FormsApiMixin(JiraClient):
 
             return attachments
 
+        except requests.exceptions.JSONDecodeError:
+            # JSONDecodeError is also a ValueError, but the form was found.
+            raise
         except ValueError:
             # 404 - no attachments
             return []

@@ -5,6 +5,7 @@ Tests the new Jira Forms API at https://api.atlassian.com/jira/forms/cloud/{clou
 """
 
 import io
+from typing import Literal
 from unittest.mock import Mock, patch
 
 import pytest
@@ -623,6 +624,20 @@ class TestFormsApiHttpErrorHandling:
                 mixin_with_cloud_id._make_forms_api_request("GET", "/issue/TEST-1/form")
 
             assert "not found" in str(exc_info.value).lower()
+
+    @pytest.mark.parametrize("auth_type", ["basic", "oauth"])
+    def test_invalid_json_is_not_an_empty_attachment_list(
+        self, mixin_with_cloud_id: FormsApiMixin, auth_type: Literal["basic", "oauth"]
+    ) -> None:
+        mixin = mixin_with_cloud_id
+        mixin.config.auth_type = auth_type
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b"<html>"
+        session = mixin.jira.session if auth_type == "oauth" else requests.Session
+        with patch.object(session, "request", return_value=response):
+            with pytest.raises(requests.exceptions.JSONDecodeError):
+                mixin.get_form_attachments("TEAM-1", MOCK_FORM_UUID_1)
 
     def test_make_forms_api_request_handles_empty_response(self, mixin_with_cloud_id):
         """Test that empty responses (like DELETE) are handled correctly."""
