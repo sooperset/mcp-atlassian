@@ -1221,7 +1221,7 @@ class TestUnrestrictedHeaderUrlWarning:
 
         warning.assert_called_once()
         message = warning.call_args.args[0]
-        assert "v0.25" in message
+        assert "later minor release" in message
         assert "MCP_ALLOWED_URL_DOMAINS=" in message
 
     @pytest.mark.parametrize("value", ["atlassian.net", " jira.example.com "])
