@@ -699,6 +699,14 @@ class TestUsersMixin:
             "permissions": "BROWSE",
         }
 
+    def test_permissions_use_oauth_gateway(self, users_mixin: UsersMixin) -> None:
+        users_mixin.jira.url = "https://api.atlassian.com/ex/jira/site"
+        users_mixin.jira._session.get.return_value.status_code = 404
+        users_mixin._lookup_user_by_permissions("alice")
+        assert users_mixin.jira._session.get.call_args.args[0] == (
+            "https://api.atlassian.com/ex/jira/site/rest/api/2/user/permission/search"
+        )
+
     def test_lookup_user_by_permissions_cert_auth(self, users_mixin):
         """Regression: cert-auth must use the Jira session, not bare requests.get.
 
@@ -711,6 +719,7 @@ class TestUsersMixin:
         users_mixin.config.url = "https://jira.example.com"
         users_mixin.config.is_cloud = False
         users_mixin.config.auth_type = "cert"
+        users_mixin.jira.url = "https://jira.example.com/context/"
         users_mixin.config.personal_token = None
         users_mixin.config.username = None
         users_mixin.config.api_token = None
@@ -732,7 +741,9 @@ class TestUsersMixin:
         # The session's get() must have been called — not bare requests.get.
         mock_session.get.assert_called_once()
         url_called, *_ = mock_session.get.call_args[0]
-        assert url_called.endswith("/user/permission/search")
+        assert url_called == (
+            "https://jira.example.com/context/rest/api/2/user/permission/search"
+        )
 
         # No explicit auth= or headers= must be passed; the session owns that.
         call_kwargs = mock_session.get.call_args[1]
