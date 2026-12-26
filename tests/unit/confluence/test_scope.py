@@ -114,6 +114,17 @@ def test_space_id_without_key_denies() -> None:
         fetcher.ensure_space_id_allowed("5")
 
 
+def test_dc_template_scope_skips_cloud_lookup() -> None:
+    fetcher = _fetcher()
+    fetcher.config.url = "https://dc.example.com/wiki"
+    seen = _route(fetcher, {})
+    fetcher.ensure_template_allowed("1")
+    assert seen == []
+    with pytest.raises(ValueError, match="only available for Confluence Cloud"):
+        fetcher.get_page_template("1")
+    assert seen == []
+
+
 def test_global_template_is_allowed_space_template_is_checked() -> None:
     fetcher = _fetcher()
     _route(

@@ -511,8 +511,14 @@ class TestAttachmentsMixin:
 
     # Tests for upload_attachments method
 
-    def test_upload_attachments_success(self, attachments_mixin: AttachmentsMixin):
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net/wiki", "https://dc.example.com"]
+    )
+    def test_upload_attachments_success(
+        self, attachments_mixin: AttachmentsMixin, url: str
+    ) -> None:
         """Test successful upload of multiple attachments."""
+        attachments_mixin.config.url = url
         file_paths = [
             "/path/to/file1.txt",
             "/path/to/file2.pdf",
@@ -1211,22 +1217,24 @@ class TestAttachmentsMixin:
 
     # Tests for fetch_attachment_content method
 
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net", "https://dc.example.com/wiki"]
+    )
     def test_fetch_attachment_content_success(
-        self, attachments_mixin: AttachmentsMixin
-    ):
+        self, attachments_mixin: AttachmentsMixin, url: str
+    ) -> None:
         """Test successful in-memory attachment fetch returns bytes."""
+        attachments_mixin.config.url = url
         mock_response = Mock()
         mock_response.raise_for_status.return_value = None
         mock_response.iter_content.return_value = [b"hello ", b"world"]
         attachments_mixin.confluence._session.get.return_value = mock_response
 
-        result = attachments_mixin.fetch_attachment_content(
-            "https://example.atlassian.net/download/att123"
-        )
+        result = attachments_mixin.fetch_attachment_content(f"{url}/download/att123")
 
         assert result == b"hello world"
         attachments_mixin.confluence._session.get.assert_called_once_with(
-            "https://example.atlassian.net/download/att123", stream=True
+            f"{url}/download/att123", stream=True
         )
         mock_response.close.assert_called_once()
 
