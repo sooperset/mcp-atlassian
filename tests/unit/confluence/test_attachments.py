@@ -1640,6 +1640,24 @@ class TestAttachmentsMixin:
 
     # Tests for get_content_attachments method
 
+    def test_dc_attachment_filters_before_pagination(
+        self, attachments_mixin: AttachmentsMixin
+    ) -> None:
+        attachments_mixin.config.url = "https://confluence.example.com"
+        get = attachments_mixin.confluence.get_attachments_from_content
+        get.return_value = {
+            "size": 1,
+            "results": [{"title": "a.png", "extensions": {"mediaType": "image/png"}}],
+        }
+        result = attachments_mixin.get_content_attachments(
+            "123", start=3, limit=1, filename="a.png", media_type="image/png"
+        )
+
+        get.assert_called_once_with(
+            "123", start=3, limit=1, filename="a.png", media_type="image/png"
+        )
+        assert result["attachments"] == get.return_value["results"]
+
     def test_get_content_attachments_success(self, attachments_mixin: AttachmentsMixin):
         """Test successful retrieval of content attachments."""
         attachments_mixin.config.url = "https://confluence.example.com"
@@ -1676,7 +1694,7 @@ class TestAttachmentsMixin:
         assert len(result["attachments"]) == 2
         assert result["total"] == 2
         attachments_mixin.confluence.get_attachments_from_content.assert_called_once_with(
-            "123456", start=0, limit=50
+            "123456", start=0, limit=50, filename=None, media_type=None
         )
 
     def test_get_content_attachments_with_pagination(
@@ -1701,7 +1719,7 @@ class TestAttachmentsMixin:
         # Assertions
         assert result["success"] is True
         attachments_mixin.confluence.get_attachments_from_content.assert_called_once_with(
-            "123456", start=25, limit=25
+            "123456", start=25, limit=25, filename=None, media_type=None
         )
 
     def test_get_content_attachments_empty_results(

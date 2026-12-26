@@ -770,24 +770,31 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 logger.debug(
                     f"Using v1 API on Server/DC to get attachments for '{content_id}'"
                 )
-                # V1 API doesn't support filtering - fetch all, then filter client-side
                 response = self.confluence.get_attachments_from_content(
-                    path_segment(content_id), start=start, limit=limit
+                    path_segment(content_id),
+                    start=start,
+                    limit=limit,
+                    filename=filename,
+                    media_type=media_type,
                 )
 
             attachments = response.get("results", [])
             total = response.get("size", 0)
 
-            # Apply client-side filtering for V1 API when filters are specified
+            # Keep exact matches if a v1 server ignores a requested filter.
             if not v2_adapter and (filename or media_type):
                 filtered = []
                 for att in attachments:
                     # Filter by filename (exact match)
                     if filename and att.get("title") != filename:
                         continue
-                    # Filter by media_type (exact match)
-                    if media_type and att.get("mediaType") != media_type:
-                        continue
+                    if media_type:
+                        actual = att.get("mediaType")
+                        extensions = att.get("extensions")
+                        if actual is None and isinstance(extensions, dict):
+                            actual = extensions.get("mediaType")
+                        if actual != media_type:
+                            continue
                     filtered.append(att)
 
                 attachments = filtered
