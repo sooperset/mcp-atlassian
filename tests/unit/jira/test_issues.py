@@ -2052,8 +2052,12 @@ class TestIssuesMixin:
                 {
                     "project_key": "TEST",
                     "summary": "Test Issue",
-                    "issue_type": "Task",
+                    "issue_type": "Sub-task",
                     "customfield_10078": "## Summary",
+                    "additional_fields": {
+                        "parent": {"key": "TEST-9"},
+                        "components": [{"id": "52"}],
+                    },
                 }
             ]
         )
@@ -2062,6 +2066,8 @@ class TestIssuesMixin:
         payload = issues_mixin._post_api3.call_args.args[1]
         sent_fields = payload["issueUpdates"][0]["fields"]
         assert sent_fields["customfield_10078"]["type"] == "doc"
+        assert sent_fields["parent"] == {"key": "TEST-9"}
+        assert sent_fields["components"] == [{"id": "52"}]
 
     def test_batch_create_issues_validate_only(self, issues_mixin: IssuesMixin):
         """Test batch_create_issues with validate_only=True."""
@@ -2197,6 +2203,74 @@ class TestIssuesMixin:
         # Verify error was logged
         issues_mixin.jira.create_issues.assert_called_once()
         assert len(issues_mixin.jira.get_issue.mock_calls) == 1
+
+    def test_batch_parent_and_extra_fields(self, issues_mixin: IssuesMixin) -> None:
+        """Localized types retain the parent and sibling fields in the request."""
+        issues_mixin.config.url = "https://dc.example.org"
+        issues_mixin.jira.create_issues.return_value = {"issues": []}
+        row = {"project_key": "LAB", "summary": "Sync", "issue_type": "하위 작업"}
+        wrapped = '{"parent":"LAB-7","labels":["ops"]}'
+        items: list[dict[str, Any]] = [
+            {**row, "parent": "LAB-3"},
+            {**row, "additional_fields": wrapped},
+            {
+                **row,
+                "parent": "LAB-9",
+                "additional_fields": {"parent": {"key": "LAB-9"}},
+            },
+        ]
+        issues_mixin.batch_create_issues(items)
+        sent = issues_mixin.jira.create_issues.call_args.args[0]
+        assert [x["fields"]["parent"]["key"] for x in sent] == [
+            "LAB-3",
+            "LAB-7",
+            "LAB-9",
+        ]
+        assert sent[1]["fields"]["labels"] == ["ops"]
+        assert items[1]["additional_fields"] == wrapped
+
+    @pytest.mark.parametrize(
+        "invalid",
+        [
+            {},
+            {"issue_type": "Sub Task"},
+            {"issue_type": 7, "parent": "LAB-3"},
+            {"summary": "", "parent": "LAB-3"},
+            {"parent": {"id": 5}},
+            {"parent": "LAB-2", "additional_fields": {"parent": "LAB-3"}},
+            {"additional_fields": "[]"},
+            {"additional_fields": "{"},
+        ],
+    )
+    def test_invalid_second_subtask_stops_the_batch(
+        self, issues_mixin: IssuesMixin, invalid: dict[str, Any]
+    ) -> None:
+        """No earlier issue should be created when parent preparation fails."""
+        task = {"project_key": "LAB", "summary": "Plan", "issue_type": "Task"}
+        child = {**task, "issue_type": "Sub-task", **invalid}
+        with pytest.raises(ValueError, match="parent|additional_fields|required"):
+            issues_mixin.batch_create_issues([task, child])
+        issues_mixin.jira.create_issues.assert_not_called()
+        issues_mixin._post_api3.assert_not_called()
+
+    @pytest.mark.parametrize("validate_only", [False, True])
+    def test_batch_rejects_unresolved_sibling_fields(
+        self, issues_mixin: IssuesMixin, *, validate_only: bool
+    ) -> None:
+        """A field lookup outage must not create an incomplete subtask."""
+        task = {"project_key": "LAB", "summary": "Plan", "issue_type": "Task"}
+        child = {
+            **task,
+            "issue_type": "Sub-task",
+            "additional_fields": {"parent": "LAB-3", "labels": ["ops"]},
+        }
+        issues_mixin.jira.get_all_fields.side_effect = RequestsConnectionError(
+            "offline"
+        )
+        with pytest.raises(ValueError, match="labels.*field definitions"):
+            issues_mixin.batch_create_issues([task, child], validate_only=validate_only)
+        issues_mixin.jira.create_issues.assert_not_called()
+        issues_mixin._post_api3.assert_not_called()
 
     def test_batch_create_issues_empty_list(self, issues_mixin: IssuesMixin):
         """Test batch_create_issues with an empty list."""

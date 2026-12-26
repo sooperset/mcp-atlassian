@@ -2214,7 +2214,10 @@ async def batch_create_issues(
                 )
                 + "\n"
                 "- assignee (optional): Assignee username or email\n"
-                "- components (optional): Array of component names\n"
+                "- components (optional): Array of component names or ID objects\n"
+                "- parent (required for subtasks): Issue key or object with a key\n"
+                "- additional_fields (optional): Object or JSON object string. "
+                "Values repeated at the top level must agree.\n"
                 "Example: [\n"
                 '  {"project_key": "PROJ", "summary": "Issue 1", "issue_type": "Task"},\n'
                 '  {"project_key": "PROJ", "summary": "Issue 2", "issue_type": "Bug", "components": ["Frontend"]}\n'
