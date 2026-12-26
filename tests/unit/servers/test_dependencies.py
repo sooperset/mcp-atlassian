@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from requests import Response, Session
 from starlette.datastructures import Headers
 
 from mcp_atlassian.confluence import ConfluenceConfig, ConfluenceFetcher
@@ -199,6 +200,20 @@ def _assert_config_attributes(
         assert config.oauth_config is None
 
 
+def _assert_current_user_url(config: ConfluenceConfig, expected_base: str) -> None:
+    response = Response()
+    response.status_code = 200
+    response._content = b'{"accountId":"example"}'
+    with patch.object(Session, "send", return_value=response) as send:
+        fetcher = ConfluenceFetcher(config=config)
+        try:
+            assert fetcher.get_current_user_info()["accountId"] == "example"
+            request = send.call_args.args[0]
+            assert request.url == f"{expected_base}/rest/api/user/current"
+        finally:
+            fetcher.close()
+
+
 class TestCreateUserConfigForFetcher:
     """Tests for _create_user_config_for_fetcher function."""
 
@@ -237,6 +252,33 @@ class TestCreateUserConfigForFetcher:
             assert result.projects_filter == ["TEST"]
         else:
             assert result.spaces_filter == ["TEST"]
+
+    @pytest.mark.parametrize(
+        ("tenant", "expected_base"),
+        [
+            ("cloud-site", "https://api.atlassian.com/ex/confluence/cloud-site/wiki"),
+            (None, "https://docs.example.org/team"),
+        ],
+    )
+    def test_current_user_oauth_request_url(
+        self, tenant: str | None, expected_base: str
+    ) -> None:
+        """Check the final v1 request URL for gateway and self-hosted sites."""
+        site = "https://docs.example.org/team"
+        oauth = BYOAccessTokenOAuthConfig(
+            access_token="test-only",
+            cloud_id=tenant,
+            base_url=None if tenant else site,
+        )
+        config = ConfluenceConfig(url=site, auth_type="oauth", oauth_config=oauth)
+        _assert_current_user_url(config, expected_base)
+
+    def test_current_user_site_request_url(self) -> None:
+        site = "https://team.atlassian.net"
+        config = ConfluenceConfig(
+            url=site, auth_type="basic", username="demo", api_token="test"
+        )
+        _assert_current_user_url(config, f"{site}/wiki")
 
     def test_oauth_auth_type_minimal_config_success(self):
         """Test OAuth auth type with minimal base config (user-provided tokens mode)."""

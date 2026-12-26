@@ -83,7 +83,14 @@ class UsersMixin(ConfluenceClient):
             MCPAtlassianAuthenticationError: If authentication fails or the response is not valid user data.
         """
         try:
-            user_data = self.confluence.get("rest/api/user/current")
+            path = "rest/api/user/current"
+            if self.config.auth_type == "oauth" and self.config.is_cloud:
+                # The gateway's v1 user endpoint includes the wiki prefix.
+                user_data = self.confluence.get(
+                    f"{self._v1_rest_base_url()}/{path}", absolute=True
+                )
+            else:
+                user_data = self.confluence.get(path)
             if not isinstance(user_data, dict):
                 logger.error(
                     f"Confluence /rest/api/user/current endpoint returned non-dict data type: {type(user_data)}. "
