@@ -84,12 +84,20 @@ class WatchersMixin(JiraClient):
             Success confirmation dictionary.
 
         Raises:
-            ValueError: If neither username nor account_id is provided.
+            ValueError: If the identifier for this deployment is missing.
         """
         if not username and not account_id:
             raise ValueError("Either username or account_id must be provided")
 
-        user_display = account_id or username
+        user_display = account_id if self.config.is_cloud else username
+        if not user_display or not user_display.strip():
+            required = (
+                "account_id for Cloud"
+                if self.config.is_cloud
+                else "username for Server/DC"
+            )
+            msg = f"Removing a watcher requires {required}"
+            raise ValueError(msg)
         self.jira.issue_delete_watcher(
             path_segment(issue_key), user=username, account_id=account_id
         )
