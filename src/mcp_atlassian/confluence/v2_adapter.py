@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import requests
 from requests.exceptions import HTTPError
 
-from ..utils.truncation import mark_truncated
+from ..utils.truncation import is_truncated, mark_truncated
 from ..utils.urls import path_segment
 from .utils import emoji_to_hex_id, extract_emoji_from_property
 
@@ -1235,6 +1235,7 @@ class ConfluenceV2Adapter:
         params: dict[str, Any],
         budget: ReadBudget | None = None,
         max_pages: int = MAX_CURSOR_PAGES,
+        strict: bool = False,
     ) -> list[dict[str, Any]]:
         """Read cursor pages from a v2 collection endpoint.
 
@@ -1262,11 +1263,15 @@ class ConfluenceV2Adapter:
             response = self.session.get(url, params=request_params)
             response.raise_for_status()
             data = response.json()
-            page_results = data.get("results", [])
+            page_results = data.get("results")
             if not isinstance(page_results, list):
+                if strict:
+                    raise ValueError("Invalid collection results")
                 return results
             for item in page_results:
                 if not isinstance(item, dict):
+                    if strict:
+                        raise ValueError("Invalid collection entry")
                     continue
                 if budget is not None and not budget.take_item():
                     return mark_truncated(results, certain=True)
@@ -1284,6 +1289,27 @@ class ConfluenceV2Adapter:
         if budget is not None:
             budget.unverified = True
         return mark_truncated(results, certain=False)
+
+    def get_page_permissions(self, page_id: str) -> list[dict[str, Any]]:
+        """Read all direct permissions. A partial list can misstate access."""
+        entries = self._get_all_cursor_results(
+            f"{self.base_url}/api/v2/pages/{path_segment(page_id)}/permissions",
+            params={"limit": 250},
+            strict=True,
+        )
+        if is_truncated(entries):
+            raise ValueError("Incomplete Confluence page permissions")
+        return entries
+
+    def set_page_permissions(
+        self, page_id: str, permissions: list[dict[str, Any]]
+    ) -> None:
+        """Replace direct permissions, preserving the default self-lockout check."""
+        response = self.session.put(
+            f"{self.base_url}/api/v2/pages/{path_segment(page_id)}/permissions",
+            json={"permissions": permissions},
+        )
+        response.raise_for_status()
 
     def get_page_labels(self, page_id: str) -> dict[str, Any]:
         """Get a page's labels using the v2 API.

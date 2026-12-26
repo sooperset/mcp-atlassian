@@ -35,6 +35,7 @@ def restrictions_mixin_server_dc(confluence_client):
         # Use a MagicMock config so is_cloud can be set freely
         mixin.config = MagicMock()
         mixin.config.is_cloud = False
+        mixin.config.url = "https://example.test/wiki"
         mixin.preprocessor = confluence_client.preprocessor
         return mixin
 
@@ -65,8 +66,11 @@ def restrictions_mixin_cloud_oauth(confluence_client):
 
 
 class TestGetPageRestrictions:
-    def test_get_restrictions_parses_users_and_groups(self, restrictions_mixin):
+    def test_get_restrictions_parses_users_and_groups(
+        self, restrictions_mixin_server_dc: RestrictionsMixin
+    ) -> None:
         """get_page_restrictions extracts user account IDs and group names."""
+        restrictions_mixin = restrictions_mixin_server_dc
         restrictions_mixin.confluence.get.return_value = {
             "read": {
                 "restrictions": {
@@ -94,8 +98,7 @@ class TestGetPageRestrictions:
         result = restrictions_mixin.get_page_restrictions("123")
 
         restrictions_mixin.confluence.get.assert_called_once_with(
-            "https://example.atlassian.net/wiki/rest/api/content/"
-            "123/restriction/byOperation",
+            "https://example.test/wiki/rest/api/content/123/restriction/byOperation",
             absolute=True,
         )
         assert result["read"]["users"] == ["user-111", "user-222"]
@@ -105,7 +108,9 @@ class TestGetPageRestrictions:
 
     def test_get_restrictions_empty_response(self, restrictions_mixin):
         """get_page_restrictions handles an empty / unrestricted page gracefully."""
-        restrictions_mixin.confluence.get.return_value = {}
+        restrictions_mixin.confluence._session.get.return_value.json.return_value = {
+            "results": []
+        }
 
         result = restrictions_mixin.get_page_restrictions("456")
 
@@ -116,70 +121,113 @@ class TestGetPageRestrictions:
 
     def test_get_restrictions_api_error(self, restrictions_mixin):
         """get_page_restrictions raises on API failure."""
-        restrictions_mixin.confluence.get.side_effect = Exception("API error")
+        restrictions_mixin.confluence._session.get.side_effect = Exception("API error")
 
         with pytest.raises(Exception, match="Failed to get restrictions for page 789"):
             restrictions_mixin.get_page_restrictions("789")
 
-    def test_get_restrictions_cloud_oauth_uses_gateway_wiki_path(
-        self, restrictions_mixin_cloud_oauth
-    ):
-        """Cloud OAuth v1 calls include the /wiki prefix on api.atlassian.com."""
-        restrictions_mixin_cloud_oauth.confluence.get.return_value = {}
+    def test_cloud_permissions_follow_cursor_and_resolve_group_once(
+        self, restrictions_mixin_cloud_oauth: RestrictionsMixin
+    ) -> None:
+        mixin = restrictions_mixin_cloud_oauth
+        group = {"principalType": "group", "principalId": "g1"}
+        user = {"principalType": "user", "principalId": "u1"}
+        first, second = MagicMock(), MagicMock()
+        first.json.return_value = {
+            "results": [
+                {"operation": "read", "principal": user},
+                {"operation": "read", "principal": group},
+            ],
+            "_links": {"next": "/relative?cursor=abc%2B123"},
+        }
+        second.json.return_value = {
+            "results": [{"operation": "update", "principal": group}]
+        }
+        get = mixin.confluence._session.get
+        get.side_effect = [first, second]
+        mixin.confluence.get.return_value = {"id": "g1", "name": "engineering"}
 
-        restrictions_mixin_cloud_oauth.get_page_restrictions("123")
-
-        restrictions_mixin_cloud_oauth.confluence.get.assert_called_once_with(
-            "https://api.atlassian.com/ex/confluence/cloud-123/wiki"
-            "/rest/api/content/123/restriction/byOperation",
-            absolute=True,
+        assert mixin.get_page_restrictions("123") == {
+            "read": {"users": ["u1"], "groups": ["engineering"]},
+            "update": {"users": [], "groups": ["engineering"]},
+        }
+        base = "https://api.atlassian.com/ex/confluence/cloud-123"
+        assert [c.args[0] for c in get.call_args_list] == [
+            f"{base}/api/v2/pages/123/permissions"
+        ] * 2
+        assert get.call_args.kwargs["params"]["cursor"] == "abc+123"
+        mixin.confluence.get.assert_called_once_with(
+            f"{base}/wiki/rest/api/group/by-id", params={"id": "g1"}, absolute=True
         )
+
+    def test_malformed_permissions_do_not_report_open_access(
+        self, restrictions_mixin: RestrictionsMixin
+    ) -> None:
+        restrictions_mixin.confluence._session.get.return_value.json.return_value = {}
+        with pytest.raises(Exception, match="Failed to get restrictions"):
+            restrictions_mixin.get_page_restrictions("123")
 
 
 class TestSetPageRestrictions:
-    def test_set_restrictions_calls_put_with_correct_payload(self, restrictions_mixin):
-        """set_page_restrictions sends a correctly structured PUT payload."""
-        response = MagicMock()
-        restrictions_mixin.confluence._session.put.return_value = response
+    def test_cloud_replaces_permissions_by_id(
+        self, restrictions_mixin: RestrictionsMixin
+    ) -> None:
+        lookup = restrictions_mixin.confluence.get
+        lookup.side_effect = [
+            {
+                "results": [{"id": "other", "name": "viewers-2"}],
+                "_links": {"next": "?start=1"},
+            },
+            {"results": [{"id": "g1", "name": "viewers"}]},
+        ]
+        put = restrictions_mixin.confluence._session.put
 
         result = restrictions_mixin.set_page_restrictions(
             "123",
-            read_users=["user-aaa"],
+            read_users=["u1"],
             read_groups=["viewers"],
-            edit_users=["user-bbb"],
-            edit_groups=["editors"],
+            edit_groups=["viewers"],
         )
 
-        call_args = restrictions_mixin.confluence._session.put.call_args
-        assert (
-            call_args.args[0]
-            == "https://example.atlassian.net/wiki/rest/api/content/123/restriction"
+        assert lookup.call_count == 2
+        lookup.assert_called_with(
+            "https://example.atlassian.net/wiki/rest/api/group/picker",
+            params={"query": "viewers", "start": 1, "limit": 200},
+            absolute=True,
         )
-        payload = call_args.kwargs["json"]
+        user = {"principalType": "user", "principalId": "u1"}
+        group = {"principalType": "group", "principalId": "g1"}
+        put.assert_called_once_with(
+            "https://example.atlassian.net/wiki/api/v2/pages/123/permissions",
+            json={
+                "permissions": [
+                    {"operation": "read", "principals": [user, group]},
+                    {"operation": "update", "principals": [group]},
+                ]
+            },
+        )
+        put.return_value.raise_for_status.assert_called_once_with()
+        assert result == {
+            "read": {"users": ["u1"], "groups": ["viewers"]},
+            "update": {"users": [], "groups": ["viewers"]},
+        }
 
-        read_op = next(o for o in payload if o["operation"] == "read")
-        update_op = next(o for o in payload if o["operation"] == "update")
+    def test_unknown_group_does_not_overwrite_permissions(
+        self, restrictions_mixin: RestrictionsMixin
+    ) -> None:
+        restrictions_mixin.confluence.get.return_value = {
+            "results": [{"id": "g1", "name": "viewers-other"}]
+        }
+        with pytest.raises(Exception, match="group"):
+            restrictions_mixin.set_page_restrictions("123", read_groups=["viewers"])
+        restrictions_mixin.confluence._session.put.assert_not_called()
 
-        assert read_op["restrictions"]["user"][0]["accountId"] == "user-aaa"
-        assert read_op["restrictions"]["group"][0]["name"] == "viewers"
-        assert update_op["restrictions"]["user"][0]["accountId"] == "user-bbb"
-        assert update_op["restrictions"]["group"][0]["name"] == "editors"
-
-        assert result["read"]["users"] == ["user-aaa"]
-        assert result["update"]["groups"] == ["editors"]
-        response.raise_for_status.assert_called_once_with()
-
-    def test_set_restrictions_empty_clears_all(self, restrictions_mixin):
-        """set_page_restrictions with no args sends empty restriction lists."""
-        restrictions_mixin.confluence._session.put.return_value = MagicMock()
-
+    def test_set_restrictions_empty_clears_all(
+        self, restrictions_mixin: RestrictionsMixin
+    ) -> None:
         result = restrictions_mixin.set_page_restrictions("123")
-
-        payload = restrictions_mixin.confluence._session.put.call_args.kwargs["json"]
-        for op in payload:
-            assert op["restrictions"]["user"] == []
-            assert op["restrictions"]["group"] == []
-
+        put = restrictions_mixin.confluence._session.put
+        assert put.call_args.kwargs["json"] == {"permissions": []}
         assert result == {
             "read": {"users": [], "groups": []},
             "update": {"users": [], "groups": []},
@@ -195,6 +243,9 @@ class TestSetPageRestrictions:
         restrictions_mixin.set_page_restrictions("123", edit_users=["jdoe"])
 
         payload = restrictions_mixin.confluence._session.put.call_args.kwargs["json"]
+        assert restrictions_mixin.confluence._session.put.call_args.args[0] == (
+            "https://example.test/wiki/rest/api/content/123/restriction"
+        )
         update_op = next(o for o in payload if o["operation"] == "update")
         user_entry = update_op["restrictions"]["user"][0]
         assert "username" in user_entry
@@ -210,18 +261,19 @@ class TestSetPageRestrictions:
         with pytest.raises(Exception, match="Failed to set restrictions for page 999"):
             restrictions_mixin.set_page_restrictions("999", read_users=["u1"])
 
-    def test_set_restrictions_cloud_oauth_uses_gateway_wiki_path(
-        self, restrictions_mixin_cloud_oauth
-    ):
-        """Cloud OAuth restriction updates use the gateway v1 URL with /wiki."""
-        restrictions_mixin_cloud_oauth.confluence._session.put.return_value = (
-            MagicMock()
-        )
-
-        restrictions_mixin_cloud_oauth.set_page_restrictions("123")
-
-        assert (
-            restrictions_mixin_cloud_oauth.confluence._session.put.call_args.args[0]
-            == "https://api.atlassian.com/ex/confluence/cloud-123/wiki"
-            "/rest/api/content/123/restriction"
+    def test_set_restrictions_cloud_oauth(
+        self, restrictions_mixin_cloud_oauth: RestrictionsMixin
+    ) -> None:
+        mixin = restrictions_mixin_cloud_oauth
+        mixin.set_page_restrictions("123", edit_users=["u1"])
+        mixin.confluence._session.put.assert_called_once_with(
+            "https://api.atlassian.com/ex/confluence/cloud-123/api/v2/pages/123/permissions",
+            json={
+                "permissions": [
+                    {
+                        "operation": "update",
+                        "principals": [{"principalType": "user", "principalId": "u1"}],
+                    }
+                ]
+            },
         )
