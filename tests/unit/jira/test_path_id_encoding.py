@@ -226,7 +226,7 @@ _ISSUE_CASES = [
     ),
     pytest.param(
         _cloud_basic,
-        lambda f, i: f.add_watcher(i, "acc-1"),
+        lambda f, i: f.add_watcher(i, "5b10ac8d82e05b22cc7d4ef5"),
         "POST",
         f"{_API}/issue/{{id}}/watchers",
         id="add_watcher",

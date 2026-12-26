@@ -731,8 +731,9 @@ async def add_watcher(
         str,
         Field(
             description=(
-                "User to add as watcher. For Jira Cloud, use the"
-                " account ID. For Jira Server/DC, use the username."
+                "User to add as watcher. For Jira Cloud, use the account ID,"
+                " email or display name (prefix an unusual account ID with"
+                " 'accountid:'). For Jira Server/DC, use the username."
             ),
         ),
     ],
@@ -742,7 +743,8 @@ async def add_watcher(
     Args:
         ctx: The FastMCP context.
         issue_key: Jira issue key.
-        user_identifier: Account ID (Cloud) or username (Server/DC).
+        user_identifier: Account ID, email or display name (Cloud), or
+            username (Server/DC).
 
     Returns:
         JSON string with success confirmation.
