@@ -9,6 +9,10 @@ on:
       - main     # Trigger on PRs targeting main branch
   workflow_dispatch: {} # Allow manual triggering from the Actions tab
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}

@@ -149,6 +149,7 @@ class TestCallbackHandlerStateBinding:
 class TestCallbackServerBinding:
     """The callback server listens on loopback only."""
 
+    @pytest.mark.usefixtures("loopback_server")
     def test_start_callback_server_binds_loopback(self) -> None:
         from mcp_atlassian.utils import oauth_setup
 

@@ -1,53 +1,14 @@
-# Version control
-.git
-.gitignore
-.github
-
-# Virtual environments
-.venv*
-venv*
-env*
-
-# Python bytecode/cache
-__pycache__/
-*.py[cod]
-*$py.class
-.pytest_cache
-.coverage
-.mypy_cache
-.ruff_cache
-
-# Build artifacts
-dist/
-build/
-*.egg-info/
-
-# IDE and editor files
-.vscode/
-.idea/
-*.swp
-*.swo
-.DS_Store
-
-# Environment variables and secrets
-.env*
-*.env
-*.key
-
-# Logs
-*.log
-
-# Docker related
-Dockerfile*
-docker-compose*
-.dockerignore
-
-# Documentation
-docs/
-*.md
+# Only package inputs should invalidate the project install.
+**
+!pyproject.toml
+!uv.lock
 !README.md
+!LICENSE
+!src/
+!src/**
 
-# Temporal and backup files
-*.tmp
-*.bak
-*.backup
+**/__pycache__/
+**/*.py[cod]
+**/.env*
+**/*.env
+**/*.key

@@ -1,5 +1,7 @@
 """More conversion growth checks, measured as in ``test_linear_time``."""
 
+from collections.abc import Callable
+
 import pytest
 
 from tests.unit.preprocessing.test_linear_time import assert_grows_linearly
@@ -23,9 +25,12 @@ _MORE_GROWTH_CASES = {
     ids=list(_MORE_GROWTH_CASES),
 )
 def test_more_conversion_time_grows_linearly(
-    entry: str, expression: str, k: int
+    entry: str,
+    expression: str,
+    k: int,
+    run_conversion: Callable[..., tuple[float, float]],
 ) -> None:
-    assert_grows_linearly(entry, expression, k)
+    assert_grows_linearly(entry, expression, k, run_conversion)
 
 
 _JIRA_READ_GROWTH_CASES = {
@@ -42,6 +47,9 @@ _JIRA_READ_GROWTH_CASES = {
     ids=list(_JIRA_READ_GROWTH_CASES),
 )
 def test_jira_read_conversion_time_grows_linearly(
-    entry: str, expression: str, k: int
+    entry: str,
+    expression: str,
+    k: int,
+    run_conversion: Callable[..., tuple[float, float]],
 ) -> None:
-    assert_grows_linearly(entry, expression, k)
+    assert_grows_linearly(entry, expression, k, run_conversion)

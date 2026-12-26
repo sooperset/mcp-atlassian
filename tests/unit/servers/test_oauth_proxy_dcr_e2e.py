@@ -24,6 +24,8 @@ from tests.utils.oauth_dcr_harness import (
     build_client_ssl_context,
 )
 
+pytestmark = pytest.mark.usefixtures("loopback_server")
+
 
 @dataclass
 class OAuthProxyTestbed:

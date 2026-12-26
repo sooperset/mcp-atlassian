@@ -1030,13 +1030,12 @@ class TestUserTokenMiddlewareSsrfValidation:
     ):
         """Legitimate Atlassian Cloud / self-hosted URLs must not be short-circuited.
 
-        The benign hosts are placed on the SSRF allowlist (MCP_ALLOWED_URL_DOMAINS)
-        so the assertion is deterministic and does not depend on live DNS
-        resolution in CI. The exploit cases above are blocked before any DNS
-        lookup (bad scheme / IP literal / blocked hostname), so they are
-        unaffected by the allowlist.
+        Allowlisted hosts still go through DNS validation.
         """
         monkeypatch.setenv("MCP_ALLOWED_URL_DOMAINS", "example.com,atlassian.net")
+        monkeypatch.setattr(
+            "socket.getaddrinfo", lambda *a, **kw: [(2, 1, 6, "", ("104.192.141.1", 0))]
+        )
         headers = [(b"authorization", b"Bearer test-token")]
         if jira_url is not None:
             headers.append((b"x-atlassian-jira-url", jira_url))

@@ -1,11 +1,13 @@
 """Tests for the shared HTTP utilities (retry, concurrency, rate limit)."""
 
+import math
 import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -37,6 +39,8 @@ from mcp_atlassian.utils.http import (
     format_rate_limit_error,
 )
 from mcp_atlassian.utils.ssrf_adapter import _pinned_create_connection
+
+pytestmark = pytest.mark.usefixtures("loopback_server")
 
 
 @pytest.fixture(autouse=True)
@@ -260,9 +264,7 @@ class _ScriptedServer:
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/rest/api/2/x"
-        self.thread = threading.Thread(
-            target=self.httpd.serve_forever, args=(0.05,), daemon=True
-        )
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
 
     def close(self) -> None:
@@ -518,13 +520,14 @@ def test_configure_concurrency_caps_parallel_sends(monkeypatch: pytest.MonkeyPat
     in_flight = 0
     max_in_flight = 0
     lock = threading.Lock()
+    release = threading.Event()
 
     def slow_send(*args, **kwargs):
         nonlocal in_flight, max_in_flight
         with lock:
             in_flight += 1
             max_in_flight = max(max_in_flight, in_flight)
-        time.sleep(0.05)
+        release.wait(5)
         with lock:
             in_flight -= 1
         return MagicMock()
@@ -540,6 +543,7 @@ def test_configure_concurrency_caps_parallel_sends(monkeypatch: pytest.MonkeyPat
     ]
     for t in threads:
         t.start()
+    release.set()
     for t in threads:
         t.join()
 
@@ -569,13 +573,14 @@ def test_configure_concurrency_shares_semaphore_across_sessions(
     in_flight = 0
     max_in_flight = 0
     lock = threading.Lock()
+    release = threading.Event()
 
     def slow_send(*args, **kwargs):
         nonlocal in_flight, max_in_flight
         with lock:
             in_flight += 1
             max_in_flight = max(max_in_flight, in_flight)
-        time.sleep(0.05)
+        release.wait(5)
         with lock:
             in_flight -= 1
         return MagicMock()
@@ -597,6 +602,7 @@ def test_configure_concurrency_shares_semaphore_across_sessions(
             )
     for t in threads:
         t.start()
+    release.set()
     for t in threads:
         t.join()
 
@@ -612,7 +618,24 @@ def test_configure_rate_limit_disabled_by_default():
         assert not getattr(adapter, _RATE_LIMITED_ATTR, False)
 
 
-def test_configure_rate_limit_throttles_requests(monkeypatch: pytest.MonkeyPatch):
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Advance HTTP waits without changing the clocks used by other threads."""
+    now = [0.0]
+
+    def advance(seconds: float) -> None:
+        # A fractional token can request a wait smaller than one float step.
+        now[0] = math.nextafter(now[0] + seconds, math.inf)
+
+    monkeypatch.setattr(
+        http_module, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=advance)
+    )
+    return now
+
+
+def test_configure_rate_limit_throttles_requests(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
     """At 10 rps (burst 10), 15 sends must take >= 0.5s from the first send."""
     monkeypatch.setenv("ATLASSIAN_REQUESTS_PER_SECOND", "10")
 
@@ -623,29 +646,18 @@ def test_configure_rate_limit_throttles_requests(monkeypatch: pytest.MonkeyPatch
     configure_rate_limit(session, service="Test")
 
     adapter = session.adapters["https://"]
-    # Timer covers all 15 sends: the bucket holds 10 tokens, so the last 5
-    # must wait for refill at 10/s — a >= 0.5s lower bound a slow runner can
-    # only lengthen. (Timing only the post-drain sends was flaky: tokens
-    # refilled during a slow drain loop, shrinking the measured wait.)
-    start = time.monotonic()
+    start = clock[0]
     for _ in range(15):
         adapter.send(MagicMock())
-    elapsed = time.monotonic() - start
+    elapsed = clock[0] - start
 
     assert elapsed >= 0.45, f"expected throttling >= 0.45s, got {elapsed:.3f}s"
 
 
 def test_configure_rate_limit_shares_bucket_across_sessions(
-    monkeypatch: pytest.MonkeyPatch,
-):
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
     monkeypatch.setenv("ATLASSIAN_REQUESTS_PER_SECOND", "5")
-    clock = [0.0]
-
-    def advance_clock(seconds: float) -> None:
-        clock[0] += seconds
-
-    monkeypatch.setattr("mcp_atlassian.utils.http.time.monotonic", lambda: clock[0])
-    monkeypatch.setattr("mcp_atlassian.utils.http.time.sleep", advance_clock)
 
     s1, s2 = Session(), Session()
     for sess in (s1, s2):
@@ -722,7 +734,9 @@ def test_circuit_breaker_resets_on_success(monkeypatch: pytest.MonkeyPatch):
     assert breaker.failures == 2  # last two 429s, no trip
 
 
-def test_circuit_breaker_cooldown_then_reset(monkeypatch: pytest.MonkeyPatch):
+def test_circuit_breaker_cooldown_then_reset(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
     monkeypatch.setenv("ATLASSIAN_CIRCUIT_BREAKER_THRESHOLD", "2")
     monkeypatch.setenv("ATLASSIAN_CIRCUIT_BREAKER_COOLDOWN", "0.1")
 
@@ -736,14 +750,14 @@ def test_circuit_breaker_cooldown_then_reset(monkeypatch: pytest.MonkeyPatch):
     with pytest.raises(CircuitBreakerOpenError):
         adapter.send(MagicMock())
 
-    time.sleep(0.15)
+    clock[0] += 0.15
     resp = adapter.send(MagicMock())
     assert resp.status_code == 200
 
 
 def test_circuit_breaker_allows_only_one_half_open_probe(
-    monkeypatch: pytest.MonkeyPatch,
-):
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
     monkeypatch.setenv("ATLASSIAN_CIRCUIT_BREAKER_THRESHOLD", "1")
     monkeypatch.setenv("ATLASSIAN_CIRCUIT_BREAKER_COOLDOWN", "0.1")
 
@@ -775,7 +789,7 @@ def test_circuit_breaker_allows_only_one_half_open_probe(
     adapter = session.adapters["https://"]
 
     adapter.send(MagicMock())  # trips immediately
-    time.sleep(0.15)
+    clock[0] += 0.15
 
     results: list[str] = []
 
@@ -1068,15 +1082,11 @@ def test_call_waiting_for_a_concurrency_permit_stops_when_aborted(
         holder.join(5)
 
 
-def test_rate_limit_is_per_upstream(monkeypatch: pytest.MonkeyPatch):
+def test_rate_limit_is_per_upstream(
+    monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
     """Spending one site's tokens does not make another site wait."""
     monkeypatch.setenv("ATLASSIAN_REQUESTS_PER_SECOND", "1")
-    clock = [0.0]
-    monkeypatch.setattr("mcp_atlassian.utils.http.time.monotonic", lambda: clock[0])
-    monkeypatch.setattr(
-        "mcp_atlassian.utils.http.time.sleep",
-        lambda seconds: clock.__setitem__(0, clock[0] + seconds),
-    )
     session, _ = _build_host_session({"example.test": 200})
     configure_rate_limit(session, service="Jira")
 
