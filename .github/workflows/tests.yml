@@ -8,6 +8,9 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -25,13 +28,25 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        persist-credentials: false
+        fetch-depth: 2
+
+    - name: Detect documentation and metadata changes
+      id: paths
+      if: github.event_name == 'pull_request'
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
+      run: bash scripts/ci-paths.sh tests
 
     - name: Set up Python ${{ matrix.python-version }}
+      if: steps.paths.outputs.docs_only != 'true'
       uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
       with:
         python-version: ${{ matrix.python-version }}
 
     - name: Install uv
+      if: steps.paths.outputs.docs_only != 'true'
       uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
       with:
         version: "0.6.10"
@@ -41,6 +56,7 @@ jobs:
         prune-cache: false
 
     - name: Run tests with pytest
+      if: steps.paths.outputs.docs_only != 'true'
       # Run every test on every version. Collect coverage on one required job.
       env:
         PYTEST_ADDOPTS: ${{ matrix.python-version == '3.12' && '--cov=src/mcp_atlassian --cov-report=term-missing' || '' }}
