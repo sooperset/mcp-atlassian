@@ -498,6 +498,8 @@ def _sub_list_items(text: str, marker: re.Pattern[str], bullet: str) -> str:
 _EMPHASIS = re.compile(r"([*_]+)(.*?)\1")
 _LONG_DELIMITER_RUN = re.compile(r"[*_]{4}")
 _DELIMITER = re.compile(r"[*_]")
+# A curly brace is unescaped only after an even number of backslashes.
+_BARE_BRACE = re.compile(r"(?<!\\)((?:\\\\)*)([{}])")
 
 
 def _emphasis_to_jira(match: re.Match[str]) -> str:
@@ -1060,7 +1062,10 @@ class JiraPreprocessor(BasePreprocessor):
         def _md_inline_to_jira(
             match: re.Match[str],
         ) -> str:
-            return "{{" + match.group(1) + "}}"
+            # Encode braces as HTML entities so Jira's wiki renderer does not
+            # split the {{...}} monospace span on inner braces.
+            content = match.group(1).replace("{", "&#123;").replace("}", "&#125;")
+            return "{{" + content + "}}"
 
         # Extract code blocks and inline code before
         # any other transformations.
@@ -1144,6 +1149,10 @@ class JiraPreprocessor(BasePreprocessor):
 
         lines = output.split("\n")
         output = "\n".join(convert_bold_italic_line(line) for line in lines)
+        # Escape bare curly braces while code blocks, inline code, and URL
+        # targets are protected, and before <span> emits synthetic {color} tags.
+        if "{" in output or "}" in output:
+            output = _BARE_BRACE.sub(r"\1\\\2", output)
         output = _restore_blocks(output, markdown_url_targets, "MARKDOWNURL")
 
         # Multi-level bulleted and numbered lists

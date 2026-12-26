@@ -965,6 +965,91 @@ def test_markdown_to_jira_preserves_underscores_in_url_targets(
     )
 
 
+def test_markdown_to_jira_escapes_bare_curly_braces(preprocessor_with_jira):
+    """Bare curly braces in plain text are escaped so Jira does not parse macros."""
+    convert = preprocessor_with_jira.markdown_to_jira
+    assert (
+        convert('Filter {a: 1} and JSON {"key": "val"} in text')
+        == r'Filter \{a: 1\} and JSON \{"key": "val"\} in text'
+    )
+    assert (
+        convert("Use {code} or {color:red} here")
+        == r"Use \{code\} or \{color:red\} here"
+    )
+    assert (
+        convert("Empty {} and unpaired { or }") == r"Empty \{\} and unpaired \{ or \}"
+    )
+    assert convert("open { only") == r"open \{ only"
+    assert convert("close } only") == r"close \} only"
+    # Odd number of preceding backslashes means the brace is already escaped.
+    assert convert(r"Already \{a: 1\}") == r"Already \{a: 1\}"
+    assert convert(r"Escaped \\\{a\\\}") == r"Escaped \\\{a\\\}"
+    # Even number of preceding backslashes leaves the brace unescaped.
+    assert convert(r"Literal \\{a\\}") == r"Literal \\\{a\\\}"
+    assert convert("**{a}**") == r"*\{a\}*"
+    # Synthetic {color} wrappers stay intact while braces inside the text are escaped.
+    assert (
+        convert('<span style="color:#ff0000">{x}</span>')
+        == r"{color:#ff0000}\{x\}{color}"
+    )
+    assert (
+        convert('<span style="color:#ff0000">red</span>') == "{color:#ff0000}red{color}"
+    )
+    assert convert("| k |\n|---|\n| {b} |") == "||k||\n|\\{b\\}|"
+
+
+def test_markdown_to_jira_escapes_braces_in_inline_code(preprocessor_with_jira):
+    """Inline code braces use HTML entities so they do not break {{...}} spans."""
+    convert = preprocessor_with_jira.markdown_to_jira
+    assert (
+        convert('Selector `{"id": "default"}`')
+        == 'Selector {{&#123;"id": "default"&#125;}}'
+    )
+    assert (
+        convert("Inline `{client_ping: 'client_ping'}`")
+        == "Inline {{&#123;client_ping: 'client_ping'&#125;}}"
+    )
+    assert (
+        convert("`{`, `}`, and `{{nested}}`")
+        == "{{&#123;}}, {{&#125;}}, and {{&#123;&#123;nested&#125;&#125;}}"
+    )
+    assert convert("`plain_code`") == "{{plain_code}}"
+    assert convert('| k |\n|---|\n| `{"d": 1}` |') == '||k||\n|{{&#123;"d": 1&#125;}}|'
+    assert (
+        convert("[`{a}`](https://example.com)")
+        == "[{{&#123;a&#125;}}|https://example.com]"
+    )
+
+
+def test_markdown_to_jira_preserves_braces_in_code_blocks_urls_and_disabled(
+    preprocessor_with_jira,
+    preprocessor_with_jira_markup_translation_disabled,
+):
+    """Fenced code blocks, URL targets, and disabled-translation inputs stay raw."""
+    convert = preprocessor_with_jira.markdown_to_jira
+    assert convert('```json\n{"a": 1}\n```') == '{code:json}\n{"a": 1}\n{code}'
+    assert (
+        convert("[api](https://example.com/users/{id})")
+        == "[api|https://example.com/users/{id}]"
+    )
+    assert (
+        convert("[{id}](https://example.com/users/{id})")
+        == r"[\{id\}|https://example.com/users/{id}]"
+    )
+    assert (
+        convert("<https://example.com/users/{id}>")
+        == "[https://example.com/users/{id}]"
+    )
+    assert (
+        convert("![alt {x}](https://example.com/{id}.png)")
+        == r"!https://example.com/{id}.png|alt=alt \{x\}!"
+    )
+    raw = 'Use {code} and `{"a": 1}`'
+    assert (
+        preprocessor_with_jira_markup_translation_disabled.markdown_to_jira(raw) == raw
+    )
+
+
 # Issue #893 regression tests - Code Block Content Corruption
 
 
