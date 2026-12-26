@@ -24,6 +24,16 @@ class TestConfluenceV2Adapter:
             session=mock_session, base_url="https://example.atlassian.net/wiki"
         )
 
+    def test_attachment_media_type(
+        self, v2_adapter: ConfluenceV2Adapter, mock_session: MagicMock
+    ) -> None:
+        mock_session.get.return_value.json.return_value = {"results": []}
+        v2_adapter.get_page_attachments("123", media_type="image/png")
+
+        params = mock_session.get.call_args.kwargs["params"]
+        assert params["mediaType"] == "image/png"
+        assert "media-type" not in params
+
     def test_get_page_success(self, v2_adapter, mock_session):
         """Test successful page retrieval."""
         # Mock the v2 API response
