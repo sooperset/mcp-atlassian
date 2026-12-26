@@ -107,7 +107,6 @@ async def test_tool_registration_issue_dates_name():
         "jira_batch_create_issues",
         "jira_add_comment",
         "jira_create_issue_link",
-        "jira_create_remote_issue_link",
         "jira_create_sprint",
         "jira_create_version",
         "jira_batch_create_versions",
@@ -125,6 +124,7 @@ async def test_additive_write_tools_are_non_destructive(tool_name: str) -> None:
     "tool_name",
     [
         "jira_remove_watcher",
+        "jira_create_remote_issue_link",
         "jira_add_issues_to_sprint",
         "jira_add_worklog",
     ],
