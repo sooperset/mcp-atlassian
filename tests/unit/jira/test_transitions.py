@@ -710,6 +710,44 @@ class TestTransitionsMixin:
         assert "assignee" not in result
         assert result["resolution"] == {"name": "Fixed"}
 
+    @pytest.mark.parametrize(
+        "url, expected_key",
+        [
+            pytest.param("https://test.atlassian.net", "accountId", id="cloud"),
+            pytest.param("https://jira.example.com", "name", id="server"),
+        ],
+    )
+    def test_sanitize_transition_fields_assignee_matches_deployment(
+        self, transitions_mixin, url: str, expected_key: str
+    ):
+        """Assignee is wrapped as accountId on Cloud and name on Server/DC."""
+        transitions_mixin.config.url = url
+        transitions_mixin._get_account_id = MagicMock(return_value="jdoe")
+
+        result = transitions_mixin._sanitize_transition_fields({"assignee": "jdoe"})
+
+        assert result == {"assignee": {expected_key: "jdoe"}}
+
+    def test_transition_issue_dc_sends_assignee_name(self, transitions_mixin):
+        """Server/DC transition payload sends the resolved assignee under name."""
+        transitions_mixin.config.url = "https://jira.example.com"
+        transitions_mixin._get_account_id = MagicMock(return_value="jdoe")
+        transitions_mixin.jira.resource_url.return_value = (
+            "https://jira.example.com/rest/api/2/issue"
+        )
+
+        transitions_mixin.transition_issue(
+            "TEST-123", "10", fields={"assignee": "jdoe"}
+        )
+
+        transitions_mixin.jira.post.assert_called_once_with(
+            "https://jira.example.com/rest/api/2/issue/TEST-123/transitions",
+            data={
+                "transition": {"id": "10"},
+                "fields": {"assignee": {"name": "jdoe"}},
+            },
+        )
+
     def test_add_comment_to_transition_data_with_string(
         self, transitions_mixin: TransitionsMixin
     ):
