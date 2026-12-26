@@ -77,11 +77,14 @@ class FieldOption(ApiModel):
         if not data or not isinstance(data, dict):
             return cls(id="", value="")
 
-        children = [
-            cls.from_api_response(c)
-            for c in data.get("cascadingOptions", [])
-            if isinstance(c, dict)
-        ]
+        nested = data.get("cascadingOptions", data.get("children"))
+        children = []
+        if isinstance(nested, list):
+            for child in nested:
+                if isinstance(child, dict):
+                    children.append(cls.from_api_response(child))
+                elif isinstance(child, str):
+                    children.append(cls(id="", value=child))
 
         return cls(
             id=str(data.get("id", data.get("optionId", ""))),

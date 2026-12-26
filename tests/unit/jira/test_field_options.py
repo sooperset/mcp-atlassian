@@ -249,6 +249,35 @@ class TestFieldOptionsMixin:
         assert len(result) == 3
         assert result[0].value == "High"
         assert result[2].value == "Low"
+        mixin.jira.get.assert_called_once()
+
+    def test_flat_options_across_pages(self, mixin: FieldOptionsMixin) -> None:
+        """A child can reference a parent outside the current page."""
+        mixin.jira.get.side_effect = [
+            {"total": 2, "values": [{"id": "6", "value": "LA", "optionId": 5}]},
+            {"total": 2, "values": [{"id": "5", "value": "West"}]},
+        ]
+        options = mixin.get_field_options("customfield_542", context_id="7")
+        assert [row.id for row in options] == ["5"]
+        assert options[0].child_options[0].value == "LA"
+        assert mixin.jira.get.call_count == 2
+
+    def test_nested_server_choices(self, mixin: FieldOptionsMixin) -> None:
+        """Read nested choices from createmeta, respecting a legacy empty list."""
+        mixin.config.is_cloud = False
+        mixin.get_project_issue_types = MagicMock(
+            return_value=[{"id": "5", "name": "Task"}]
+        )
+        west = {"id": "5", "value": "West", "children": [{"id": "6", "value": "LA"}]}
+        east = {"id": "7", "value": "East", "children": ["NY"], "cascadingOptions": []}
+        mixin.jira.issue_createmeta_fieldtypes.return_value = {
+            "values": [{"fieldId": "customfield_542", "allowedValues": [west, east]}]
+        }
+        options = mixin.get_field_options(
+            "customfield_542", project_key="LOC", issue_type="Task"
+        )
+        assert options[0].to_simplified_dict()["child_options"] == west["children"]
+        assert options[1].child_options == []
 
     def test_options_cloud_auto_context(self, mixin):
         """When context_id is None, auto-resolve via get_field_contexts."""
