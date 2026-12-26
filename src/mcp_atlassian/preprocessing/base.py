@@ -90,6 +90,21 @@ class _MarkdownConverter(MarkdownConverter):
             self._tr_counts[id(parent)] = count
         return count
 
+    def process_text(
+        self, el: NavigableString, parent_tags: set[str] | None = None
+    ) -> str:
+        """Collapse horizontal whitespace before markdownify scans for newlines."""
+        if not parent_tags or "pre" not in parent_tags:
+            # Its newline regex retries from every space in an unbroken run.
+            compact = re.sub(r"[ \t]{2,}", " ", el)
+            if compact != el:
+                node = NavigableString(compact)
+                node.parent = el.parent
+                node.previous_sibling = el.previous_sibling
+                node.next_sibling = el.next_sibling
+                el = node
+        return str(super().process_text(el, parent_tags))  # type: ignore[misc]
+
     def convert_li(self, el: Tag, text: str, parent_tags: set[str]) -> str:
         parent = el.parent
         if parent is None or parent.name != "ol":
