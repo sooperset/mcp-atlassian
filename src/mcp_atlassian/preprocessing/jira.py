@@ -1180,7 +1180,12 @@ class JiraPreprocessor(BasePreprocessor):
             )
             if re.match(r"^[*_]+\s", line):
                 return line
-            return _convert_emphasis(line)
+            if "\\" not in line:
+                return _convert_emphasis(line)
+            # Consume backslashes in pairs so only an odd one quotes a marker.
+            escapes: list[str] = []
+            line = _extract_blocks(line, r"\\[\\*_]", lambda m: m[0], escapes, "ESCAPE")
+            return _restore_blocks(_convert_emphasis(line), escapes, "ESCAPE")
 
         lines = output.split("\n")
         output = "\n".join(convert_bold_italic_line(line) for line in lines)
