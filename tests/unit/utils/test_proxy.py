@@ -11,6 +11,7 @@ from pypac.parser import MalformedPacError
 from requests import PreparedRequest, Session
 from requests.adapters import HTTPAdapter
 from requests.exceptions import ProxyError
+from requests.utils import select_proxy
 
 from mcp_atlassian.confluence.client import ConfluenceClient
 from mcp_atlassian.confluence.config import ConfluenceConfig
@@ -21,6 +22,7 @@ from mcp_atlassian.utils.proxy import (
     _load_pac_file,
     _NoProxyAwarePACSession,
     apply_proxy_configuration,
+    get_explicit_proxy_map,
     get_proxy_settings_from_env,
 )
 from mcp_atlassian.utils.ssl import NoProxyAdapter, configure_proxy_bypass
@@ -56,7 +58,7 @@ def test_jira_client_passes_proxies_to_requests(monkeypatch):
     )
     assert mock_session.proxies["http"] == "http://proxy:8080"
     assert mock_session.proxies["https"] == "https://proxy:8443"
-    assert mock_session.proxies["socks"] == "socks5://user:pass@proxy:1080"
+    assert mock_session.proxies["all"] == "socks5://user:pass@proxy:1080"
 
 
 def test_confluence_client_passes_proxies_to_requests(monkeypatch):
@@ -94,7 +96,7 @@ def test_confluence_client_passes_proxies_to_requests(monkeypatch):
     )
     assert mock_session.proxies["http"] == "http://proxy:8080"
     assert mock_session.proxies["https"] == "https://proxy:8443"
-    assert mock_session.proxies["socks"] == "socks5://user:pass@proxy:1080"
+    assert mock_session.proxies["all"] == "socks5://user:pass@proxy:1080"
 
 
 def test_jira_client_no_proxy_env(monkeypatch):
@@ -187,7 +189,7 @@ class TestProxyConfigurationEnhanced(BaseAuthTest):
 
         _client = JiraClient(config=config)
         assert (
-            mock_session.proxies["socks"]
+            mock_session.proxies["all"]
             == "socks5://socksuser:sockspass@socks.company.com:1080"
         )
 
@@ -370,8 +372,103 @@ def test_apply_proxy_configuration_returns_same_session_for_explicit_proxies(
     assert result is session
     assert session.proxies["http"] == "http://proxy:8080"
     assert session.proxies["https"] == "https://proxy:8443"
-    assert session.proxies["socks"] == "socks5://proxy:1080"
+    assert session.proxies["all"] == "socks5://proxy:1080"
     assert os.environ["NO_PROXY"] == "localhost,127.0.0.1"
+
+
+HTTPS_ATLASSIAN_URL = "https://example.atlassian.net/rest/api/2/myself"
+HTTP_ATLASSIAN_URL = "http://example.atlassian.net/rest/api/2/myself"
+SOCKS_PROXY_URL = "socks5://proxy:1080"
+HTTP_PROXY_URL = "http://proxy:8080"
+HTTPS_PROXY_URL = "https://proxy:8443"
+
+
+def _jira_proxy_config(**proxy_kwargs: str) -> JiraConfig:
+    """Build a Jira config with only the given proxy fields set."""
+    return JiraConfig(
+        url="https://test.atlassian.net",
+        auth_type="basic",
+        username="user",
+        api_token="token",
+        **proxy_kwargs,
+    )
+
+
+def test_socks_proxy_only_is_selected_for_http_and_https() -> None:
+    """A SOCKS-only config must be visible to requests for both URL schemes."""
+    proxies = get_explicit_proxy_map(_jira_proxy_config(socks_proxy=SOCKS_PROXY_URL))
+
+    assert proxies == {"all": SOCKS_PROXY_URL}
+    assert "socks" not in proxies
+    assert select_proxy(HTTPS_ATLASSIAN_URL, proxies) == SOCKS_PROXY_URL
+    assert select_proxy(HTTP_ATLASSIAN_URL, proxies) == SOCKS_PROXY_URL
+
+
+def test_https_proxy_overrides_socks_for_https_only() -> None:
+    """An explicit HTTPS proxy wins for https://; http:// still uses SOCKS."""
+    proxies = get_explicit_proxy_map(
+        _jira_proxy_config(
+            socks_proxy=SOCKS_PROXY_URL,
+            https_proxy=HTTPS_PROXY_URL,
+        )
+    )
+
+    assert proxies["https"] == HTTPS_PROXY_URL
+    assert proxies["all"] == SOCKS_PROXY_URL
+    assert select_proxy(HTTPS_ATLASSIAN_URL, proxies) == HTTPS_PROXY_URL
+    assert select_proxy(HTTP_ATLASSIAN_URL, proxies) == SOCKS_PROXY_URL
+
+
+def test_http_and_https_proxies_without_socks_are_unchanged() -> None:
+    """HTTP/HTTPS proxies keep their scheme keys when SOCKS is unset."""
+    proxies = get_explicit_proxy_map(
+        _jira_proxy_config(
+            http_proxy=HTTP_PROXY_URL,
+            https_proxy=HTTPS_PROXY_URL,
+        )
+    )
+
+    assert proxies == {"http": HTTP_PROXY_URL, "https": HTTPS_PROXY_URL}
+    assert "all" not in proxies
+    assert select_proxy(HTTP_ATLASSIAN_URL, proxies) == HTTP_PROXY_URL
+    assert select_proxy(HTTPS_ATLASSIAN_URL, proxies) == HTTPS_PROXY_URL
+
+
+def test_http_proxy_overrides_socks_for_http_only() -> None:
+    """An explicit HTTP proxy wins for http://; https:// still uses SOCKS."""
+    proxies = get_explicit_proxy_map(
+        _jira_proxy_config(
+            socks_proxy=SOCKS_PROXY_URL,
+            http_proxy=HTTP_PROXY_URL,
+        )
+    )
+
+    assert proxies["http"] == HTTP_PROXY_URL
+    assert proxies["all"] == SOCKS_PROXY_URL
+    assert select_proxy(HTTP_ATLASSIAN_URL, proxies) == HTTP_PROXY_URL
+    assert select_proxy(HTTPS_ATLASSIAN_URL, proxies) == SOCKS_PROXY_URL
+
+
+def test_apply_proxy_configuration_logs_socks_proxy_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SOCKS stored under 'all' should still be logged as SOCKS_PROXY."""
+    session = Session()
+    logger = MagicMock()
+    monkeypatch.delenv("NO_PROXY", raising=False)
+
+    apply_proxy_configuration(
+        logger=logger,
+        service_name="Jira",
+        session=session,
+        config=_jira_proxy_config(socks_proxy=SOCKS_PROXY_URL),
+        target_url="https://test.atlassian.net",
+    )
+
+    logged = " ".join(str(call) for call in logger.info.call_args_list)
+    assert "SOCKS_PROXY" in logged
+    assert "ALL_PROXY" not in logged
+    assert session.proxies["all"] == SOCKS_PROXY_URL
 
 
 def test_apply_proxy_configuration_wraps_session_for_wpad():
