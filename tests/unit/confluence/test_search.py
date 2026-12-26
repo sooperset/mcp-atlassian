@@ -1,6 +1,7 @@
 """Unit tests for the SearchMixin class."""
 
 import re
+from typing import Any
 from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
@@ -68,6 +69,25 @@ class TestSearchMixin:
         assert result[0].id == "123456789"
         assert result[0].title == "Test Page"
         assert result[0].content == "Processed content"
+
+    def test_incomplete_emoji_does_not_discard_search_results(
+        self, mock_config: Any, mock_atlassian_confluence: MagicMock
+    ) -> None:
+        """Process each excerpt through the HTML parser and serialize the pages."""
+        search_mixin = SearchMixin(config=mock_config)
+        mock_atlassian_confluence.cql.return_value = {
+            "results": [
+                {
+                    "content": {"id": str(index), "type": "page", "title": "Notes"},
+                    "excerpt": text,
+                }
+                for index, text in enumerate(["주간📋\ud83d", "\udccc내용", "📅"], 1)
+            ]
+        }
+        pages = search_mixin.search("type=page")
+        assert [p.content.strip() for p in pages] == ["주간📋", "내용", "📅"]
+        for page in pages:
+            assert page.model_dump_json().encode("utf-8")
 
     def test_search_expands_content_metadata(self, search_mixin):
         """Search results should carry created/updated/author and version metadata.
