@@ -194,6 +194,19 @@ class TestFieldOptionsMixin:
 
     # -- get_field_contexts -------------------------------------------------
 
+    def test_global_context_after_first_page(self, mixin: FieldOptionsMixin) -> None:
+        mixin.jira.get.side_effect = [
+            {"values": [{"id": "1"}], "total": 2, "isLast": False},
+            {"values": [{"id": "2", "isGlobalContext": True}], "isLast": True},
+            {"values": [{"id": "3", "value": "Global"}]},
+        ]
+
+        options = mixin.get_field_options("customfield_1")
+        calls = mixin.jira.get.call_args_list
+        assert calls[1].kwargs["params"]["startAt"] == 1
+        assert calls[2].args[0].endswith("/context/2/option")
+        assert [option.value for option in options] == ["Global"]
+
     def test_contexts_cloud(self, mixin):
         mixin.config.is_cloud = True
         mixin.jira.get = MagicMock(
