@@ -25,12 +25,14 @@ from mcp_atlassian.preprocessing.base import (
 from mcp_atlassian.preprocessing.jira import JiraPreprocessor
 from tests.utils.timing import budget
 
-BUDGET_SECONDS = 1.5
+#: The slowest input takes about 1 s on a fast machine and 2 s on a hosted
+#: macOS Intel runner.
+BUDGET_SECONDS = 4.0
 
 #: A coverage tracer slows pure-Python scans several times over, and CI runs
 #: the suite under one. The inputs here took far longer than this before the
 #: fix, so the wider budget still catches a return to the old behavior.
-TRACED_BUDGET_FACTOR = 20
+TRACED_BUDGET_FACTOR = 10
 
 
 _CODE_MACRO = (
@@ -739,9 +741,9 @@ GROWTH_RATIO_LIMIT = 8.0
 #: A large run shorter than this passes; such times are mostly noise.
 GROWTH_NOISE_SECONDS = 0.2
 #: A large run longer than this fails, however it grew. The slowest linear
-#: case (headings after pipes) takes about 2 s for its larger input on a CI
-#: runner.
-GROWTH_MAX_SECONDS = 6.0
+#: case (headings after pipes) takes about 2 s for its larger input on a Linux
+#: CI runner. The hosted macOS Intel runner needs up to 7 s for inline HTML.
+GROWTH_MAX_SECONDS = 12.0
 
 
 def assert_grows_linearly(
