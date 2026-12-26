@@ -1548,7 +1548,7 @@ class TestDownloadAttachmentServerTool:
             )
 
             result = await server_download_attachment(
-                ctx=MagicMock(), attachment_id="att_img"
+                ctx=MagicMock(), attachment_id="att1001"
             )
 
         assert isinstance(result, EmbeddedResource)
@@ -1584,7 +1584,7 @@ class TestDownloadAttachmentServerTool:
             )
 
             result = await server_download_attachment(
-                ctx=MagicMock(), attachment_id="att_zip"
+                ctx=MagicMock(), attachment_id="att1002"
             )
 
         assert isinstance(result, TextContent)
