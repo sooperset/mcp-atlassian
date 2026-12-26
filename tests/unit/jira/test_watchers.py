@@ -1,6 +1,11 @@
 """Tests for Jira watcher operations."""
 
+import json
+from unittest.mock import MagicMock
+
 import pytest
+from atlassian import Jira
+from requests import Response
 
 from mcp_atlassian.jira.watchers import WatchersMixin
 
@@ -125,12 +130,103 @@ class TestAddWatcher:
         mixin.jira = jira_client.jira
         return mixin
 
+    @pytest.mark.parametrize("lookup", ["Jean Park", "JEAN@example.org", "name=Jean"])
+    def test_cloud_add_posts_matching_account(
+        self, watchers_mixin: WatchersMixin, lookup: str
+    ) -> None:
+        watchers_mixin.jira.user_find_by_user_string.return_value = [
+            {"displayName": "Jean Parker", "accountId": "other"},
+            {
+                "displayName": "Jean" if lookup == "name=Jean" else "Jean Park",
+                "emailAddress": "jean@example.org",
+                "accountId": "target",
+            },
+        ]
+        result = watchers_mixin.add_watcher("OPS-7", lookup)
+        watchers_mixin.jira.user_find_by_user_string.assert_called_once_with(
+            query=lookup.removeprefix("name="), start=0, limit=50
+        )
+        assert result["user"] == lookup
+        watchers_mixin.jira.issue_add_watcher.assert_called_once_with("OPS-7", "target")
+
+    @pytest.mark.parametrize(
+        "names",
+        [[], ["Jean Park"], ["Jean", "Jean"], ["Jean"] + ["Jean Park"] * 49],
+    )
+    def test_cloud_requires_one_exact_match(
+        self, watchers_mixin: WatchersMixin, names: list[str]
+    ) -> None:
+        watchers_mixin.jira.user_find_by_user_string.return_value = [
+            {"displayName": name, "accountId": str(i)} for i, name in enumerate(names)
+        ]
+        with pytest.raises(ValueError, match="account ID"):
+            watchers_mixin.add_watcher("OPS-7", "name=Jean")
+        watchers_mixin.jira.issue_add_watcher.assert_not_called()
+
+    def test_cloud_incomplete_exact_match_is_ambiguous(
+        self, watchers_mixin: WatchersMixin
+    ) -> None:
+        watchers_mixin.jira.user_find_by_user_string.return_value = [
+            {"displayName": "Jean", "accountId": "one"},
+            {"displayName": "Jean"},
+        ]
+        with pytest.raises(ValueError, match="account ID"):
+            watchers_mixin.add_watcher("OPS-7", "name=Jean")
+        watchers_mixin.jira.issue_add_watcher.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "identifier", [" ", "name= ", "x@example.org", "Jean Park"]
+    )
+    def test_cloud_unresolved_id_is_never_posted(
+        self, watchers_mixin: WatchersMixin, identifier: str
+    ) -> None:
+        watchers_mixin.jira.user_find_by_user_string.return_value = []
+        with pytest.raises(ValueError, match="account ID"):
+            watchers_mixin.add_watcher("OPS-7", identifier)
+        watchers_mixin.jira.issue_add_watcher.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "account",
+        [
+            "1a" * 12,
+            "712020:f653aab5-cc61-4c57-8fa8-f7d73b94499d",
+            "qm:12345:customer-7",
+            "name:123",
+            "accountid:123",
+            "5b10a2844c20165700ede21g",
+            "user-id-789",
+            "Jean",
+        ],
+    )
+    def test_cloud_id_needs_no_search(
+        self, watchers_mixin: WatchersMixin, account: str
+    ) -> None:
+        session = MagicMock()
+        watchers_mixin.jira = Jira(
+            "https://example.atlassian.net", cloud=True, session=session
+        )
+        response = Response()
+        response.status_code = 204
+        response._content = b""
+        session.request.return_value = response
+        watchers_mixin.add_watcher("OPS-7", account)
+        session.request.assert_called_once()
+        sent = session.request.call_args.kwargs
+        assert sent["method"] == "POST"
+        assert sent["url"].endswith("/rest/api/2/issue/OPS-7/watchers")
+        assert json.loads(sent["data"]) == account
+
     def test_add_watcher_success(self, watchers_mixin):
         """Test adding a watcher to an issue."""
+        watchers_mixin.config.url = "https://dc.example.org"
         watchers_mixin.jira.issue_add_watcher.return_value = None
 
         result = watchers_mixin.add_watcher("TEST-123", "abc123")
 
+        watchers_mixin.jira.user_find_by_user_string.assert_not_called()
+        watchers_mixin.jira.issue_add_watcher.assert_called_once_with(
+            "TEST-123", "abc123"
+        )
         assert result["success"] is True
         assert result["issue_key"] == "TEST-123"
         assert result["user"] == "abc123"
