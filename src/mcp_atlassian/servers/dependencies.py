@@ -860,14 +860,30 @@ def _create_user_config_for_fetcher(
             )
         global_oauth_cfg = base_config.oauth_config
 
-        # Determine if this is DC OAuth (base_url set, no cloud_id)
+        # A request Cloud ID selects the gateway even on a DC deployment.
         is_dc_oauth = getattr(global_oauth_cfg, "is_data_center", False) is True
-
-        # Use provided cloud_id or fall back to global config cloud_id
-        effective_cloud_id = cloud_id if cloud_id else global_oauth_cfg.cloud_id
-        effective_base_url = (
-            getattr(global_oauth_cfg, "base_url", None) if is_dc_oauth else None
-        )
+        effective_cloud_id = cloud_id or global_oauth_cfg.cloud_id
+        effective_base_url = None
+        if is_dc_oauth:
+            if cloud_id:
+                # Jira uses url for direct REST calls. Confluence uses it for
+                # browser links, and a Cloud ID alone gives us no site URL.
+                common_args.update(
+                    url=(
+                        f"https://api.atlassian.com/ex/jira/{cloud_id}"
+                        if isinstance(base_config, JiraConfig)
+                        else ""
+                    ),
+                    custom_headers=None,
+                    passthrough_headers=[],
+                    ssl_verify=True,
+                    client_cert=None,
+                    client_key=None,
+                    client_key_password=None,
+                )
+            else:
+                effective_cloud_id = None
+                effective_base_url = global_oauth_cfg.base_url
 
         if not effective_cloud_id and not effective_base_url:
             raise ValueError(
@@ -891,7 +907,7 @@ def _create_user_config_for_fetcher(
             access_token=user_access_token,
             refresh_token=None,
             expires_at=None,
-            cloud_id=effective_cloud_id if not is_dc_oauth else None,
+            cloud_id=effective_cloud_id,
             base_url=effective_base_url,
         )
         common_args.update(
