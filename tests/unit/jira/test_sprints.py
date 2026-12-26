@@ -1,5 +1,6 @@
 """Tests for the Jira SprintMixin"""
 
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -136,6 +137,39 @@ def test_create_sprint(sprints_mixin, mock_sprints):
         goal="Your goal",
     )
     assert result == JiraSprint.from_api_response(mock_sprints["values"][1])
+
+
+@pytest.mark.parametrize(
+    ("start_date", "end_date"),
+    [
+        ("2099-05-01", "2099-05-15"),
+        ("2099-05-01T09:00:00", "2099-05-15T09:00:00"),
+        ("2099-05-01T00:00:00.000Z", "2099-05-15"),
+    ],
+)
+def test_create_sprint_end_date_without_timezone(
+    sprints_mixin: SprintsMixin,
+    mock_sprints: dict[str, Any],
+    start_date: str,
+    end_date: str,
+) -> None:
+    """An end date without a timezone is compared as UTC, like the start date."""
+    sprints_mixin.jira.create_sprint.return_value = mock_sprints["values"][1]
+
+    sprints_mixin.create_sprint(
+        sprint_name="Sprint 1",
+        board_id="10001",
+        start_date=start_date,
+        end_date=end_date,
+    )
+
+    sprints_mixin.jira.create_sprint.assert_called_once_with(
+        name="Sprint 1",
+        board_id="10001",
+        start_date=start_date,
+        end_date=end_date,
+        goal=None,
+    )
 
 
 def test_create_sprint_http_exception(sprints_mixin, mock_sprints):
