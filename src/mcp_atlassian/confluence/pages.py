@@ -1343,6 +1343,7 @@ class PagesMixin(ConfluenceClient):
             return page_models
 
         except Exception as e:
+            self._raise_for_auth_error(e)
             logger.error(f"Error fetching child pages for page {page_id}: {str(e)}")
             logger.debug("Full exception details:", exc_info=True)
             raise
@@ -1556,6 +1557,8 @@ class PagesMixin(ConfluenceClient):
 
                 # Check if we got a response object
                 if isinstance(response, requests.Response):
+                    if response.status_code in (401, 403):
+                        response.raise_for_status()
                     # Check if status code indicates success (2xx)
                     success = 200 <= response.status_code < 300
                     logger.debug(
@@ -1570,6 +1573,7 @@ class PagesMixin(ConfluenceClient):
                 return True
 
         except Exception as e:
+            self._raise_for_auth_error(e)
             logger.error(f"Error deleting page {page_id}: {str(e)}")
             raise Exception(f"Failed to delete page {page_id}: {str(e)}") from e
 

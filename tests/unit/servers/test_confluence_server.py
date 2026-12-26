@@ -2130,6 +2130,58 @@ _COMMENT_TOOLS = {
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "tool",
+    [*_COMMENT_TOOLS, "confluence_get_inline_comments", "confluence_delete_page"],
+)
+@pytest.mark.parametrize("site", ["https://docs.atlassian.net", "https://docs.test"])
+@pytest.mark.parametrize("status", [401, 403])
+async def test_auth_failure_reaches_tool_client(
+    client: Client,
+    mock_confluence_fetcher: MagicMock,
+    tool: str,
+    site: str,
+    status: int,
+) -> None:
+    args = {"page_id": "123456"}
+    if tool in _COMMENT_TOOLS:
+        _, target = _COMMENT_TOOLS[tool]
+        args = {**target, "body": "<p>Hello</p>", "content_format": "storage"}
+
+    backend = object.__new__(confluence_server.ConfluenceFetcher)
+    backend.config = ConfluenceConfig(url=site, auth_type="basic")
+    backend.confluence = MagicMock()
+    refused = requests.Response()
+    refused.status_code = status
+    refused.reason = "Unauthorized" if status == 401 else "Forbidden"
+    refused._content = b"{}"
+    session = backend.confluence._session
+    session.get.return_value = session.post.return_value = refused
+    session.delete.return_value = refused
+    backend.confluence.remove_page.return_value = refused
+    backend.confluence.get_page_by_id.side_effect = requests.HTTPError(response=refused)
+    method = tool.removeprefix("confluence_")
+    getattr(mock_confluence_fetcher, method).side_effect = getattr(backend, method)
+
+    with pytest.raises(ToolError, match=rf"Authentication failed.*{status}"):
+        await client.call_tool(tool, args)
+
+
+@pytest.mark.anyio
+async def test_non_auth_comment_failure_keeps_json(
+    client: Client, mock_confluence_fetcher: MagicMock
+) -> None:
+    mock_confluence_fetcher.add_comment.side_effect = ValueError("Invalid markup")
+    response = await client.call_tool(
+        "confluence_add_comment", {"page_id": "123456", "body": "Hello"}
+    )
+    assert response.content[0].type == "text"
+    data = json.loads(response.content[0].text)
+    assert data["success"] is False
+    assert data["error"] == "Invalid markup"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("tool_name", sorted(_COMMENT_TOOLS))
 @pytest.mark.parametrize("content_format", [None, "markdown", "storage"])
 async def test_comment_tools_pass_content_format(
