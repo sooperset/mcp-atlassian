@@ -13,7 +13,9 @@ prompts:
 Usage:
     python oauth_authorize.py --client-id YOUR_CLIENT_ID --client-secret YOUR_CLIENT_SECRET
                              --redirect-uri http://localhost:8080/callback
-                             --scope "read:jira-work write:jira-work read:confluence-space.summary offline_access"
+                             --scope "$ATLASSIAN_OAUTH_SCOPE"
+
+Enable the API scopes in your app first. See docs/authentication.mdx for examples.
 
 IMPORTANT: The 'offline_access' scope is required for refresh tokens to work properly.
 Without this scope, tokens will expire quickly and authentication will fail.

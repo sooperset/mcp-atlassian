@@ -326,6 +326,10 @@ built-in OAuth proxy a refreshed login keeps its sessions.
 
 <Steps>
   <Step title="Run OAuth Setup (if using OAuth)">
+    Enable the [scopes for your tools](/docs/authentication#confluence-cloud-granular-scopes)
+    in the developer console first. Use the same list in the wizard and the
+    server configuration. Authorize again after changing the list.
+
     ```bash
     # Using uvx
     uvx mcp-atlassian --oauth-setup -v
@@ -356,7 +360,8 @@ built-in OAuth proxy a refreshed login keeps its sessions.
     ATLASSIAN_OAUTH_CLIENT_ID=your_oauth_app_client_id
     ATLASSIAN_OAUTH_CLIENT_SECRET=your_oauth_app_client_secret
     ATLASSIAN_OAUTH_REDIRECT_URI=http://localhost:8080/callback
-    ATLASSIAN_OAUTH_SCOPE=read:jira-work write:jira-work read:confluence-content.all write:confluence-content offline_access
+    # Example for Jira reads and Confluence Cloud search, page and space reads
+    ATLASSIAN_OAUTH_SCOPE="read:jira-work read:jira-user read:confluence-user search:confluence read:page:confluence read:space:confluence offline_access"
     ATLASSIAN_OAUTH_CLOUD_ID=your_cloud_id_from_setup_wizard
     # Optional: enable MCP OAuth proxy + DCR/discovery endpoints
     ATLASSIAN_OAUTH_PROXY_ENABLE=true
