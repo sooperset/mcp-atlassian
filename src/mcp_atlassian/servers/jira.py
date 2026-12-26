@@ -469,6 +469,108 @@ def _parse_base64_attachments(
     return decoded
 
 
+_COMMENT_MEDIA_DESCRIPTION = (
+    "(Optional, Jira Cloud only) JSON array of images to embed "
+    "inline in the comment body. Each entry is either "
+    '{"file_path":"screenshots/before.png"} — a path inside the '
+    "server's file directory (MCP_ATLASSIAN_FILES_DIR) — or "
+    '{"filename":"before.png","content_base64":"<b64>"} for '
+    "content the server cannot read from disk. Position each "
+    "image in 'body' with Markdown image syntax targeting its "
+    "index or filename (index only if the name has spaces), e.g. '![before](media:0)' or "
+    "'![before](before.png)', to render text -> screenshot -> "
+    "text -> screenshot; unreferenced images are appended at the "
+    "end. Images are uploaded to the issue as attachments; if any "
+    "step fails they are all deleted again."
+)
+
+
+def _parse_comment_media(media: str | None) -> list[dict[str, Any]]:
+    """Parse the images to embed inline in a comment body.
+
+    Each entry names exactly one source: ``file_path``, a path inside the
+    server workspace, or ``content_base64`` together with a ``filename``.
+    Base64 is decoded here so the client layer only ever sees raw bytes; path
+    reads stay in the client layer, where they are confined to the workspace.
+
+    Args:
+        media: JSON array string of media objects, or None
+
+    Returns:
+        A list of media entries for ``add_comment_with_media``, empty if
+        nothing was supplied
+
+    Raises:
+        ValueError: If the JSON or an entry is invalid, or if inline content
+            is undecodable, empty, or over ``ATTACHMENT_MAX_BYTES``
+    """
+    stripped = (media or "").strip()
+    if not stripped:
+        return []
+
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError as e:
+        msg = f"media is not valid JSON: {e}"
+        raise ValueError(msg) from e
+
+    if not isinstance(parsed, list):
+        raise ValueError("media must be a JSON array of media objects.")
+
+    entries: list[dict[str, Any]] = []
+    for index, item in enumerate(parsed):
+        if not isinstance(item, dict):
+            raise ValueError(
+                f"media[{index}] must be an object with 'file_path' or "
+                "'content_base64'."
+            )
+
+        file_path = item.get("file_path")
+        content_base64 = item.get("content_base64")
+        filename = item.get("filename")
+
+        if file_path and content_base64:
+            raise ValueError(
+                f"media[{index}]: provide 'file_path' OR 'content_base64', not both."
+            )
+
+        if file_path:
+            if not isinstance(file_path, str):
+                raise ValueError(f"media[{index}]: 'file_path' must be a string.")
+            entry: dict[str, Any] = {"file_path": file_path}
+            if filename:
+                entry["filename"] = filename
+            entries.append(entry)
+            continue
+
+        if not isinstance(content_base64, str):
+            raise ValueError(
+                f"media[{index}] requires 'file_path' or 'content_base64'."
+            )
+        if not filename or not isinstance(filename, str):
+            raise ValueError(
+                f"media[{index}] requires a 'filename' alongside 'content_base64'."
+            )
+
+        try:
+            content = base64.b64decode(content_base64, validate=True)
+        except (binascii.Error, ValueError) as e:
+            msg = f"media[{index}] ({filename}) has invalid base64 content: {e}"
+            raise ValueError(msg) from e
+
+        if not content:
+            raise ValueError(f"media[{index}] ({filename}) is empty.")
+        if len(content) > ATTACHMENT_MAX_BYTES:
+            raise ValueError(
+                f"media[{index}] ({filename}) exceeds the "
+                f"{ATTACHMENT_MAX_BYTES // (1024 * 1024)} MiB inline limit."
+            )
+
+        entries.append({"filename": filename, "content": content})
+
+    return entries
+
+
 WORKLOGS_TRUNCATED_MESSAGE = (
     "Worklogs truncated at the worklog read limit; the issue has more worklogs."
 )
@@ -2942,6 +3044,14 @@ async def add_comment(
             )
         ),
     ] = None,
+    media: Annotated[
+        str | None,
+        Field(
+            description=(
+                _COMMENT_MEDIA_DESCRIPTION + " Cannot be combined with 'public'."
+            )
+        ),
+    ] = None,
     public: Annotated[
         bool | None,
         Field(
@@ -2977,6 +3087,8 @@ async def add_comment(
         issue_key: Jira issue key.
         body: Comment text, in the markup format the parameter schema states.
         visibility: (Optional) Comment visibility as JSON string.
+        media: (Optional) JSON array of images to embed inline in the body.
+            Jira Cloud only.
         public: (Optional) For JSM requests. True = customer-visible,
             False = internal/agent-only. Uses ServiceDesk API; on an
             issue that is not a JSM customer request the ordinary
@@ -2985,12 +3097,14 @@ async def add_comment(
             where True is refused).
 
     Returns:
-        JSON string representing the added comment object.
+        JSON string representing the added comment object. With 'media', the
+        object is under 'comment', next to the 'embedded' attachments.
 
     Raises:
-        ValueError: If in read-only mode, Jira client unavailable, or
-            the issue's project is listed in JIRA_INTERNAL_ONLY_PROJECTS
-            and public is not exactly False.
+        ValueError: If in read-only mode, Jira client unavailable, media is
+            combined with public or used on Server/DC, or the issue's project
+            is listed in JIRA_INTERNAL_ONLY_PROJECTS and public is not
+            exactly False.
     """
     jira = await get_jira_fetcher(ctx)
     visibility_dict = _parse_visibility(visibility)
@@ -3011,6 +3125,25 @@ async def add_comment(
     public_value = public
     if public is False and visibility_dict:
         public_value = None
+    media_entries = _parse_comment_media(media)
+    if media_entries:
+        if public_value is not None:
+            # The ServiceDesk comment API takes a raw string, so it cannot
+            # carry ADF media nodes. Fail rather than silently dropping either
+            # the images or the requested audience.
+            raise ValueError(
+                "'media' cannot be combined with 'public': inline media "
+                "comments post as ADF through the regular comment API, which "
+                "the JSM ServiceDesk comment endpoint does not accept."
+            )
+        result = await run_fetcher_call(
+            jira.add_comment_with_media,
+            issue_key,
+            body,
+            media_entries,
+            visibility_dict,
+        )
+        return json.dumps(result, indent=2, ensure_ascii=False)
     result = await run_fetcher_call(
         jira.add_comment, issue_key, body, visibility_dict, public=public_value
     )
@@ -3051,6 +3184,15 @@ async def edit_comment(
             description='(Optional) Comment visibility as JSON string (e.g. \'{"type":"group","value":"jira-users"}\')'
         ),
     ] = None,
+    media: Annotated[
+        str | None,
+        Field(
+            description=(
+                _COMMENT_MEDIA_DESCRIPTION
+                + " Images already in the comment are kept, after the new body."
+            )
+        ),
+    ] = None,
 ) -> str:
     """Edit an existing comment on a Jira issue.
 
@@ -3060,21 +3202,35 @@ async def edit_comment(
         comment_id: The ID of the comment to edit.
         body: Updated comment text, in the markup format the parameter schema states.
         visibility: (Optional) Comment visibility as JSON string.
+        media: (Optional) JSON array of images to embed inline in the body.
+            Jira Cloud only.
 
     Returns:
-        JSON string representing the updated comment object.
+        JSON string representing the updated comment object. With 'media',
+        the object is under 'comment', next to the 'embedded' attachments.
 
     Raises:
-        ValueError: If in read-only mode, Jira client unavailable, or
-            the issue's project is listed in JIRA_INTERNAL_ONLY_PROJECTS
-            and the target comment is currently public (customer-visible)
+        ValueError: If in read-only mode, Jira client unavailable, media is
+            used on Server/DC, or the issue's project is listed in
+            JIRA_INTERNAL_ONLY_PROJECTS and the target comment is currently public (customer-visible)
             — editing public comments there is blocked server-side.
     """
     jira = await get_jira_fetcher(ctx)
     visibility_dict = _parse_visibility(visibility)
-    result = await run_fetcher_call(
-        jira.edit_comment, issue_key, comment_id, body, visibility_dict
-    )
+    media_entries = _parse_comment_media(media)
+    if media_entries:
+        result = await run_fetcher_call(
+            jira.add_comment_with_media,
+            issue_key,
+            body,
+            media_entries,
+            visibility_dict,
+            comment_id=comment_id,
+        )
+    else:
+        result = await run_fetcher_call(
+            jira.edit_comment, issue_key, comment_id, body, visibility_dict
+        )
     return json.dumps(result, indent=2, ensure_ascii=False)
 
 

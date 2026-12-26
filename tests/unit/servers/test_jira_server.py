@@ -26,6 +26,7 @@ from src.mcp_atlassian.models.jira import (
     JiraRequestTypesResult,
 )
 from src.mcp_atlassian.servers.context import MainAppContext
+from src.mcp_atlassian.servers.jira import _parse_comment_media
 from src.mcp_atlassian.servers.main import AtlassianMCP
 from src.mcp_atlassian.utils.media import ATTACHMENT_MAX_BYTES
 from src.mcp_atlassian.utils.oauth import OAuthConfig
@@ -5906,3 +5907,226 @@ async def test_version_project_key(
     )
     assert isinstance(result.content[0], TextContent)
     assert json.loads(result.content[0].text)["id"] == "51"
+
+
+# ============================================================================
+# Inline-media comments
+# ============================================================================
+
+
+class TestParseCommentMedia:
+    """Tests for parsing the 'media' argument of jira_add_comment."""
+
+    def test_empty_input_yields_nothing(self):
+        assert _parse_comment_media(None) == []
+        assert _parse_comment_media("   ") == []
+
+    def test_base64_entry_is_decoded_to_bytes(self):
+        """Decoding happens at the server edge; the client sees only bytes."""
+        entries = _parse_comment_media(
+            '[{"filename": "shot.png", "content_base64": "SGVsbG8="}]'
+        )
+
+        assert entries == [{"filename": "shot.png", "content": b"Hello"}]
+
+    def test_file_path_entry_is_passed_through(self):
+        """Paths are resolved in the client layer, where they are confined."""
+        entries = _parse_comment_media('[{"file_path": "screens/shot.png"}]')
+
+        assert entries == [{"file_path": "screens/shot.png"}]
+
+    def test_file_path_keeps_an_explicit_filename(self):
+        entries = _parse_comment_media(
+            '[{"file_path": "screens/a.png", "filename": "before.png"}]'
+        )
+
+        assert entries == [{"file_path": "screens/a.png", "filename": "before.png"}]
+
+    def test_invalid_json_is_rejected(self):
+        with pytest.raises(ValueError, match="not valid JSON"):
+            _parse_comment_media("[{")
+
+    def test_non_array_json_is_rejected(self):
+        with pytest.raises(ValueError, match="must be a JSON array"):
+            _parse_comment_media('{"file_path": "a.png"}')
+
+    def test_both_sources_are_rejected(self):
+        with pytest.raises(ValueError, match="not both"):
+            _parse_comment_media(
+                '[{"file_path": "a.png", "content_base64": "SGVsbG8=",'
+                ' "filename": "a.png"}]'
+            )
+
+    def test_missing_source_is_rejected(self):
+        with pytest.raises(ValueError, match="requires 'file_path' or"):
+            _parse_comment_media('[{"filename": "a.png"}]')
+
+    def test_base64_without_a_filename_is_rejected(self):
+        with pytest.raises(ValueError, match="requires a 'filename'"):
+            _parse_comment_media('[{"content_base64": "SGVsbG8="}]')
+
+    def test_invalid_base64_is_rejected(self):
+        with pytest.raises(ValueError, match="invalid base64"):
+            _parse_comment_media('[{"filename": "a.png", "content_base64": "!!!"}]')
+
+    def test_empty_base64_is_rejected(self):
+        with pytest.raises(ValueError, match="is empty"):
+            _parse_comment_media('[{"filename": "a.png", "content_base64": ""}]')
+
+    def test_oversized_base64_is_rejected(self):
+        oversized = base64.b64encode(b"x" * (ATTACHMENT_MAX_BYTES + 1)).decode()
+        payload = json.dumps([{"filename": "big.png", "content_base64": oversized}])
+
+        with pytest.raises(ValueError, match="exceeds the"):
+            _parse_comment_media(payload)
+
+
+@pytest.mark.anyio
+async def test_add_comment_with_media_calls_the_media_path(
+    jira_client, mock_jira_fetcher
+):
+    """A comment carrying 'media' posts through the inline-media flow."""
+    mock_jira_fetcher.add_comment_with_media = MagicMock(
+        return_value={
+            "comment": {"id": "10001", "body": "Look"},
+            "embedded": [
+                {
+                    "filename": "shot.png",
+                    "attachment_id": "20001",
+                    "media_id": "uuid-1",
+                }
+            ],
+        }
+    )
+
+    response = await jira_client.call_tool(
+        "jira_add_comment",
+        {
+            "issue_key": "TEST-123",
+            "body": "Before ![shot](media:0) after",
+            "media": '[{"filename": "shot.png", "content_base64": "SGVsbG8="}]',
+        },
+    )
+
+    content = json.loads(response.content[0].text)
+    assert content["embedded"][0]["media_id"] == "uuid-1"
+    mock_jira_fetcher.add_comment_with_media.assert_called_once_with(
+        "TEST-123",
+        "Before ![shot](media:0) after",
+        [{"filename": "shot.png", "content": b"Hello"}],
+        None,
+    )
+    mock_jira_fetcher.add_comment.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_add_comment_without_media_uses_the_plain_path(
+    jira_client, mock_jira_fetcher
+):
+    """Omitting 'media' leaves the ordinary comment behaviour untouched."""
+    mock_jira_fetcher.add_comment_with_media = MagicMock()
+
+    await jira_client.call_tool(
+        "jira_add_comment", {"issue_key": "TEST-123", "body": "Plain"}
+    )
+
+    mock_jira_fetcher.add_comment.assert_called_once()
+    mock_jira_fetcher.add_comment_with_media.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_add_comment_media_forwards_visibility(jira_client, mock_jira_fetcher):
+    """A visibility restriction reaches the media path too."""
+    mock_jira_fetcher.add_comment_with_media = MagicMock(
+        return_value={"comment": {}, "embedded": []}
+    )
+
+    await jira_client.call_tool(
+        "jira_add_comment",
+        {
+            "issue_key": "TEST-123",
+            "body": "Look",
+            "media": '[{"filename": "a.png", "content_base64": "SGVsbG8="}]',
+            "visibility": '{"type": "group", "value": "jira-users"}',
+        },
+    )
+
+    assert mock_jira_fetcher.add_comment_with_media.call_args.args[3] == {
+        "type": "group",
+        "value": "jira-users",
+    }
+
+
+@pytest.mark.anyio
+async def test_add_comment_media_rejects_the_public_flag(
+    jira_client, mock_jira_fetcher
+):
+    """The ServiceDesk comment API takes a raw string and cannot carry ADF
+    media, so the combination is refused rather than silently downgraded."""
+    mock_jira_fetcher.add_comment_with_media = MagicMock()
+
+    with pytest.raises(ToolError, match="cannot be combined with 'public'"):
+        await jira_client.call_tool(
+            "jira_add_comment",
+            {
+                "issue_key": "TEST-123",
+                "body": "Look",
+                "media": '[{"filename": "a.png", "content_base64": "SGVsbG8="}]',
+                "public": True,
+            },
+        )
+
+    mock_jira_fetcher.add_comment_with_media.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_add_comment_media_drops_an_auto_filled_public_false(
+    jira_client, mock_jira_fetcher
+):
+    """public=false next to a visibility restriction is a client auto-fill, as
+    on the plain path, so it does not conflict with media."""
+    mock_jira_fetcher.add_comment_with_media = MagicMock(
+        return_value={"comment": {}, "embedded": []}
+    )
+
+    await jira_client.call_tool(
+        "jira_add_comment",
+        {
+            "issue_key": "TEST-123",
+            "body": "Look",
+            "media": '[{"filename": "a.png", "content_base64": "SGVsbG8="}]',
+            "visibility": '{"type": "group", "value": "jira-users"}',
+            "public": False,
+        },
+    )
+
+    mock_jira_fetcher.add_comment_with_media.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_edit_comment_with_media_calls_the_media_path(
+    jira_client, mock_jira_fetcher
+):
+    """An edit carrying 'media' replaces the body through the inline-media flow."""
+    mock_jira_fetcher.add_comment_with_media = MagicMock(
+        return_value={"comment": {"id": "10001"}, "embedded": []}
+    )
+
+    await jira_client.call_tool(
+        "jira_edit_comment",
+        {
+            "issue_key": "TEST-123",
+            "comment_id": "10001",
+            "body": "Now ![shot](media:0)",
+            "media": '[{"filename": "shot.png", "content_base64": "SGVsbG8="}]',
+        },
+    )
+
+    mock_jira_fetcher.add_comment_with_media.assert_called_once_with(
+        "TEST-123",
+        "Now ![shot](media:0)",
+        [{"filename": "shot.png", "content": b"Hello"}],
+        None,
+        comment_id="10001",
+    )
+    mock_jira_fetcher.edit_comment.assert_not_called()
