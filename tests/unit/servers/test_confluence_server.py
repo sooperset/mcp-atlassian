@@ -226,11 +226,9 @@ def mock_base_confluence_config():
     )
 
 
-@pytest.fixture
-def test_confluence_mcp(mock_confluence_fetcher, mock_base_confluence_config):
-    """Create a test FastMCP instance with standard configuration."""
-
-    # Import and register tool functions (as they are in confluence.py)
+@pytest.fixture(scope="module")
+def confluence_sub_mcp() -> FastMCP:
+    """Register tools once, keeping the parent lifespan and client per test."""
     from src.mcp_atlassian.servers.confluence import (
         add_comment,
         add_inline_comment,
@@ -265,22 +263,6 @@ def test_confluence_mcp(mock_confluence_fetcher, mock_base_confluence_config):
         upload_attachments,
     )
 
-    @asynccontextmanager
-    async def test_lifespan(app: FastMCP) -> AsyncGenerator[MainAppContext, None]:
-        try:
-            yield MainAppContext(
-                full_confluence_config=mock_base_confluence_config, read_only=False
-            )
-        finally:
-            pass
-
-    test_mcp = AtlassianMCP(
-        "TestConfluence",
-        instructions="Test Confluence MCP Server",
-        lifespan=test_lifespan,
-    )
-
-    # Create and configure the sub-MCP for Confluence tools
     confluence_sub_mcp = FastMCP(name="TestConfluenceSubMCP")
     confluence_sub_mcp.add_tool(search)
     confluence_sub_mcp.add_tool(get_page)
@@ -313,7 +295,31 @@ def test_confluence_mcp(mock_confluence_fetcher, mock_base_confluence_config):
     confluence_sub_mcp.add_tool(list_page_templates)
     confluence_sub_mcp.add_tool(get_page_template)
     confluence_sub_mcp.add_tool(create_page_from_template)
+    return confluence_sub_mcp
 
+
+@pytest.fixture
+def test_confluence_mcp(
+    mock_confluence_fetcher: MagicMock,
+    mock_base_confluence_config: ConfluenceConfig,
+    confluence_sub_mcp: FastMCP,
+) -> AtlassianMCP:
+    """Create a test FastMCP instance with standard configuration."""
+
+    @asynccontextmanager
+    async def test_lifespan(app: FastMCP) -> AsyncGenerator[MainAppContext, None]:
+        try:
+            yield MainAppContext(
+                full_confluence_config=mock_base_confluence_config, read_only=False
+            )
+        finally:
+            pass
+
+    test_mcp = AtlassianMCP(
+        "TestConfluence",
+        instructions="Test Confluence MCP Server",
+        lifespan=test_lifespan,
+    )
     test_mcp.mount(confluence_sub_mcp, namespace="confluence")
 
     return test_mcp

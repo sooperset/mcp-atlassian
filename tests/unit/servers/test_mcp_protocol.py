@@ -892,16 +892,24 @@ class TestMCPProtocolIntegration:
             # Mock tool implementations
             import anyio
 
+            pages_done = anyio.Event()
+            pages_left = 2
+
             async def mock_jira_get_issue(ctx: Context, issue_key: str):
                 execution_order.append(f"jira_get_issue_{issue_key}_start")
-                await anyio.sleep(0.1)  # Simulate API call
+                with anyio.fail_after(5):
+                    await pages_done.wait()
                 execution_order.append(f"jira_get_issue_{issue_key}_end")
                 return json.dumps({"key": issue_key, "summary": f"Issue {issue_key}"})
 
             async def mock_confluence_get_page(ctx: Context, page_id: str):
+                nonlocal pages_left
                 execution_order.append(f"confluence_get_page_{page_id}_start")
-                await anyio.sleep(0.05)  # Simulate API call (faster)
+                await anyio.lowlevel.checkpoint()
                 execution_order.append(f"confluence_get_page_{page_id}_end")
+                pages_left -= 1
+                if not pages_left:
+                    pages_done.set()
                 return json.dumps({"id": page_id, "title": f"Page {page_id}"})
 
             # Mock request context

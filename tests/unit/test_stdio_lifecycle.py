@@ -25,6 +25,7 @@ def test_stdio_homebrew_probe_exits_after_stdin_close() -> None:
     env = os.environ.copy()
     env.update(
         {
+            "FASTMCP_CHECK_FOR_UPDATES": "off",
             "JIRA_URL": "https://example.atlassian.net",
             "JIRA_USERNAME": "user@example.com",
             "JIRA_API_TOKEN": "x",

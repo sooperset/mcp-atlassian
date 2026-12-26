@@ -307,17 +307,23 @@ class TestValidateUrlForSsrf:
 
     def test_allowlist_subdomain_private_ip(self) -> None:
         """Allowlisted subdomain resolving to private IP is accepted."""
-        with patch.dict(
-            os.environ,
-            {"MCP_ALLOWED_URL_DOMAINS": "corp.example.com"},
+        with (
+            patch.dict(
+                os.environ,
+                {"MCP_ALLOWED_URL_DOMAINS": "corp.example.com"},
+            ),
+            patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("10.0.0.1", 0))]),
         ):
             assert validate_url_for_ssrf("https://jira.corp.example.com") is None
 
     def test_allowlist_exact_private_ip(self) -> None:
         """Allowlisted exact domain resolving to private IP is accepted."""
-        with patch.dict(
-            os.environ,
-            {"MCP_ALLOWED_URL_DOMAINS": "internal.company.com"},
+        with (
+            patch.dict(
+                os.environ,
+                {"MCP_ALLOWED_URL_DOMAINS": "internal.company.com"},
+            ),
+            patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("10.0.0.1", 0))]),
         ):
             assert validate_url_for_ssrf("https://internal.company.com") is None
 

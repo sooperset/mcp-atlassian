@@ -5,9 +5,9 @@ must finish inside a short wall-clock budget; golden-output cases pin the
 conversions that the rewritten patterns must keep unchanged.
 """
 
+import multiprocessing
 import re
 import signal
-import sys
 import threading
 import tracemalloc
 from collections.abc import Callable, Iterator
@@ -565,27 +565,22 @@ def test_contains_html_tag_matches_regex_search(text: str) -> None:
     assert _contains_html_tag(text) == bool(re.search(r"<[^>]+>", text))
 
 
-_DOT_RUN_SCRIPT = """
-import sys
-from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
-confluence = ConfluencePreprocessor(base_url="https://example.atlassian.net")
-confluence.markdown_to_confluence_storage(sys.argv[1] + "." * 64000)
-"""
+def _convert_dot_run(prefix: str) -> None:
+    from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
+
+    confluence = ConfluencePreprocessor(base_url="https://example.atlassian.net")
+    confluence.markdown_to_confluence_storage(prefix + "." * 64000)
 
 
 @pytest.mark.parametrize("prefix", ["http://a", "https://a", "ftp://a", "www.a"])
-def test_short_url_with_dot_run_converts_in_budget(prefix: str) -> None:
+def test_short_url_with_dot_run_converts_in_budget(
+    prefix: str, run_conversion: Callable[..., None]
+) -> None:
     # A short URL followed by a run of dots made magiclink backtrack in
     # exponential (before pymdown-extensions 11.0.1) or quadratic (12.x) time
     # inside one regex call, which no signal interrupts and the converter's
     # fallback would run again, so the call runs in a child process.
-    import subprocess
-
-    subprocess.run(
-        [sys.executable, "-c", _DOT_RUN_SCRIPT, prefix],
-        check=True,
-        timeout=30,
-    )
+    run_conversion(_convert_dot_run, prefix, timeout=30)
 
 
 def test_magic_link_pattern_matches_like_stock() -> None:
@@ -685,43 +680,43 @@ _GROWTH_CASES = {
     ),
 }
 
-_GROWTH_SCRIPT = """
-import functools, logging, sys, time
-logging.disable(logging.CRITICAL)
-from mcp_atlassian.models.jira.adf import adf_to_text, markdown_to_adf
-from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
-from mcp_atlassian.preprocessing.jira import JiraPreprocessor
 
-confluence = ConfluencePreprocessor(base_url="https://example.invalid/wiki")
-jira = JiraPreprocessor(base_url="https://jira.example.invalid")
-call = {
-    "conf_write": confluence.markdown_to_confluence_storage,
-    "jira_read": jira.clean_jira_text,
-    "jira_write": jira.markdown_to_jira,
-    "adf_write": lambda text: markdown_to_adf(text, "https://jira.example.invalid"),
-    "adf_read": adf_to_text,
-}[sys.argv[1]]
-make = eval("lambda k: " + sys.argv[2])
-cap = float(sys.argv[4])
+def _measure_growth(entry: str, expression: str, k: int) -> tuple[float, float]:
+    import functools
+    import logging
+    import time
 
-def timed(value):
-    start = time.perf_counter()
-    call(value)
-    return time.perf_counter() - start
+    from mcp_atlassian.models.jira.adf import adf_to_text, markdown_to_adf
+    from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
 
-# Small and large runs alternate, so a burst of load on the machine
-# reaches both sizes rather than only one of them.
-k = int(sys.argv[3])
-small_value, large_value = make(k), make(4 * k)
-small, large = [], []
-for _ in range(5):
-    small.append(timed(small_value))
-    if small[-1] * 4 > cap:
-        large.append(float("inf"))
-        break
-    large.append(timed(large_value))
-print(min(small), min(large))
-"""
+    logging.disable(logging.CRITICAL)
+    confluence = ConfluencePreprocessor(base_url="https://example.invalid/wiki")
+    jira = JiraPreprocessor(base_url="https://jira.example.invalid")
+    call = {
+        "conf_write": confluence.markdown_to_confluence_storage,
+        "jira_read": jira.clean_jira_text,
+        "jira_write": jira.markdown_to_jira,
+        "adf_write": lambda text: markdown_to_adf(text, "https://jira.example.invalid"),
+        "adf_read": adf_to_text,
+    }[entry]
+    make = eval("lambda k: " + expression, {"functools": functools})
+
+    def timed(value: Any) -> float:
+        start = time.perf_counter()
+        call(value)
+        return time.perf_counter() - start
+
+    # Alternate sizes so a burst of load reaches both.
+    small_value, large_value = make(k), make(4 * k)
+    small, large = [], []
+    for _ in range(5):
+        small.append(timed(small_value))
+        if small[-1] * 4 > GROWTH_MAX_SECONDS:
+            large.append(float("inf"))
+            break
+        large.append(timed(large_value))
+    return min(small), min(large)
+
 
 #: Each input is converted at ``k`` and ``4 * k``, five times each in
 #: alternation, keeping the best run at each size. Linear work takes about
@@ -738,34 +733,24 @@ GROWTH_NOISE_SECONDS = 0.2
 GROWTH_MAX_SECONDS = 6.0
 
 
-def assert_grows_linearly(entry: str, expression: str, k: int) -> None:
+def assert_grows_linearly(
+    entry: str,
+    expression: str,
+    k: int,
+    run_conversion: Callable[..., tuple[float, float]],
+) -> None:
     """Fail when converting ``expression`` at ``4 * k`` grows past linear.
 
     Runs in a child process: no signal interrupts a long regex call, the
     Confluence converter's fallback would run a slow conversion again, and
     a coverage tracer would slow the pure-Python scans unevenly.
     """
-    import subprocess
-
     try:
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                _GROWTH_SCRIPT,
-                entry,
-                expression,
-                str(k),
-                str(GROWTH_MAX_SECONDS),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=120,
+        small, large = run_conversion(
+            _measure_growth, entry, expression, k, timeout=120
         )
-    except subprocess.TimeoutExpired:
+    except multiprocessing.TimeoutError:
         pytest.fail(f"conversion at k={k} ran longer than 120 s")
-    small, large = map(float, result.stdout.split())
     assert large < GROWTH_MAX_SECONDS, (small, large)
     assert large < GROWTH_NOISE_SECONDS or large < GROWTH_RATIO_LIMIT * small, (
         small,
@@ -778,8 +763,13 @@ def assert_grows_linearly(entry: str, expression: str, k: int) -> None:
     list(_GROWTH_CASES.values()),
     ids=list(_GROWTH_CASES),
 )
-def test_conversion_time_grows_linearly(entry: str, expression: str, k: int) -> None:
-    assert_grows_linearly(entry, expression, k)
+def test_conversion_time_grows_linearly(
+    entry: str,
+    expression: str,
+    k: int,
+    run_conversion: Callable[..., tuple[float, float]],
+) -> None:
+    assert_grows_linearly(entry, expression, k, run_conversion)
 
 
 # --- Link text scan (Confluence Markdown) ---------------------------------
