@@ -925,7 +925,11 @@ class JiraPreprocessor(BasePreprocessor):
         # Wiki emphasis and insertion markers can occur in a URL verbatim.
         urls: list[str] = []
         output = _extract_blocks(
-            output, r"(?<=\|)https?://[^\s|\]]+(?=\])", lambda m: m[0], urls, "WIKIURL"
+            output,
+            r"(?<=\|)https?://(?:[^\s|\[\]]|\[[^\s|\[\]]*\])+(?=\])",
+            lambda m: m[0],
+            urls,
+            "WIKIURL",
         )
 
         # Block quotes
