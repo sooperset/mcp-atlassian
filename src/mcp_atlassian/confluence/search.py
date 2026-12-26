@@ -5,6 +5,9 @@ import re
 from typing import Any
 from urllib.parse import quote
 
+from atlassian.errors import ApiValueError
+from requests import HTTPError
+
 from ..models.confluence import (
     ConfluencePage,
     ConfluenceSearchResult,
@@ -20,6 +23,12 @@ from .client import ConfluenceClient
 from .utils import quote_cql_identifier_if_needed
 
 logger = logging.getLogger("mcp-atlassian")
+
+
+def _html_document(value: object) -> bool:
+    return isinstance(value, str) and value.lstrip()[:16].lower().startswith(
+        ("<html", "<!doctype html")
+    )
 
 
 class SearchMixin(ConfluenceClient):
@@ -77,6 +86,49 @@ class SearchMixin(ConfluenceClient):
             raise ValueError(error)
         return response
 
+    def _query_content(self, cql: str, limit: int) -> dict[str, Any]:
+        """Recover from a Cloud search endpoint returning an HTML error page."""
+        try:
+            # /rest/api/search needs the "content." prefix on both expansions;
+            # a bare "history,version" is silently ignored.
+            data = self.confluence.cql(
+                cql=cql, limit=limit, expand="content.history,content.version"
+            )
+        except (ApiValueError, HTTPError) as exc:
+            # The SDK wraps HTTP 400 in ApiValueError.
+            failure = exc.reason if isinstance(exc, ApiValueError) else exc
+            response = failure.response if isinstance(failure, HTTPError) else None
+            if (
+                not self.config.is_cloud
+                or response is None
+                or response.status_code != 400
+            ):
+                raise
+            mime = response.headers.get("Content-Type", "").partition(";")[0]
+            if mime.strip().lower() != "text/html" and not _html_document(
+                response.text
+            ):
+                raise
+        else:
+            if not self.config.is_cloud or not _html_document(data):
+                return self._validate_search_response(data, "search")
+
+        # Reuse the already scoped query. Content search returns flat records.
+        fallback = self._validate_search_response(
+            self.confluence.get(
+                f"{self._v1_rest_base_url()}/rest/api/content/search",
+                absolute=True,
+                params={"cql": cql, "expand": "history,version", "limit": limit},
+            ),
+            "content search",
+        )
+        items = []
+        for row in fallback["results"]:
+            if not isinstance(row, dict):
+                raise ValueError("Invalid content search result")
+            items.append({"content": row, "excerpt": row.get("excerpt", "")})
+        return {**fallback, "results": items}
+
     @handle_atlassian_api_errors("Confluence API")
     def search(
         self, cql: str, limit: int = 10, spaces_filter: str | None = None
@@ -108,18 +160,7 @@ class SearchMixin(ConfluenceClient):
             if filter_str:
                 cql = self._and_spaces_filter(cql, filter_str)
 
-        # Execute the CQL search query. Expand content.history and
-        # content.version so each result carries created/updated/author and
-        # version metadata; on the /rest/api/search endpoint these nested
-        # properties require the "content." prefix (a bare "history,version"
-        # is silently ignored).
-        results = self.confluence.cql(
-            cql=cql, limit=limit, expand="content.history,content.version"
-        )
-
-        # Surface malformed responses (missing "results") as errors while
-        # allowing a genuine "results": [] to return an empty list.
-        self._validate_search_response(results, "search")
+        results = self._query_content(cql, limit)
 
         # Convert the response to a search result model
         search_result = ConfluenceSearchResult.from_api_response(
