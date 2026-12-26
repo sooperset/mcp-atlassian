@@ -4,7 +4,7 @@ import base64
 import binascii
 import json
 import logging
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastmcp import Context
 from mcp.types import BlobResourceContents, EmbeddedResource, ImageContent, TextContent
@@ -467,6 +467,41 @@ def _parse_base64_attachments(
         decoded.append({"filename": filename, "content": content})
 
     return decoded
+
+
+def _parse_id_list(value: str | None, param_name: str) -> list[str]:
+    """Parse a JSON array string or comma-separated string of ids.
+
+    Args:
+        value: JSON array string, comma-separated string, or None
+        param_name: The parameter name, used in error messages
+
+    Returns:
+        A list of distinct id strings in the order given, empty if nothing was
+        supplied
+
+    Raises:
+        ValueError: If a JSON payload is not an array of scalars
+    """
+    stripped = (value or "").strip()
+    if not stripped:
+        return []
+
+    if stripped.startswith("["):
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError as e:
+            msg = f"{param_name} is not valid JSON: {e}"
+            raise ValueError(msg) from e
+        if not isinstance(parsed, list):
+            raise ValueError(f"{param_name} must be a JSON array of ids.")
+        if any(isinstance(item, dict | list) for item in parsed):
+            raise ValueError(f"{param_name} must be a JSON array of ids.")
+        items = [str(item).strip() for item in parsed]
+    else:
+        items = [item.strip() for item in stripped.split(",")]
+
+    return list(dict.fromkeys(item for item in items if item))
 
 
 WORKLOGS_TRUNCATED_MESSAGE = (
@@ -2453,6 +2488,18 @@ async def update_issue(
             default=None,
         ),
     ] = None,
+    delete_attachments: Annotated[
+        str | None,
+        Field(
+            description=(
+                "(Optional) JSON array or comma-separated list of attachment "
+                "IDs to delete from the issue. IDs come from the issue's "
+                "attachment metadata (e.g. jira_get_issue). Example: "
+                "'10001,10002'."
+            ),
+            default=None,
+        ),
+    ] = None,
     transition: Annotated[
         str | None,
         Field(
@@ -2518,7 +2565,7 @@ async def update_issue(
         ),
     ] = "*all",
 ) -> str:
-    """Update an issue and optionally transition, comment, and log work.
+    """Update an issue and optionally delete attachments, transition, comment, and log work.
 
     Args:
         ctx: The FastMCP context.
@@ -2534,6 +2581,8 @@ async def update_issue(
         attachments: Optional JSON array string or comma-separated list of file paths.
         attachments_base64: Optional JSON array string of {'filename',
             'content_base64'} objects uploaded without server filesystem access.
+        delete_attachments: Optional JSON array or comma-separated list of
+            attachment IDs to remove from the issue.
         transition: Optional transition name or ID.
         comment: Optional issue comment, in the markup format the parameter schema states.
         comment_visibility: Optional JSON string restricting comment visibility.
@@ -2584,6 +2633,7 @@ async def update_issue(
             )
 
     inline_attachments = _parse_base64_attachments(attachments_base64)
+    attachment_ids_to_delete = _parse_id_list(delete_attachments, "delete_attachments")
 
     # Combine fields and additional_fields
     all_updates = {**update_fields, **extra_fields}
@@ -2646,6 +2696,46 @@ async def update_issue(
                 exc_info=True,
             )
             operations_failed.append(f"fields_updated: {e}")
+
+    # The REST deletion endpoint is instance-wide: an id that belongs to some
+    # other issue would be deleted just the same, and reported as if it had
+    # been an attachment of issue_key. Scope it to this issue first, failing
+    # closed if the issue's attachments cannot be listed.
+    issue_attachment_ids: set[str] | None = None
+    if attachment_ids_to_delete:
+        try:
+            issue_attachments = await run_fetcher_call(
+                jira.get_issue_attachments, issue_key
+            )
+            issue_attachment_ids = {
+                str(attachment.id) for attachment in issue_attachments
+            }
+        except Exception as e:  # noqa: BLE001 - preserve later operations
+            logger.error(
+                f"Could not list attachments of {issue_key}: {str(e)}",
+                exc_info=True,
+            )
+
+    for attachment_id in attachment_ids_to_delete:
+        if issue_attachment_ids is None:
+            operations_failed.append(
+                f"delete_attachment {attachment_id}: could not verify that it "
+                f"belongs to {issue_key}"
+            )
+            continue
+        if attachment_id not in issue_attachment_ids:
+            operations_failed.append(
+                f"delete_attachment {attachment_id}: not an attachment of {issue_key}"
+            )
+            continue
+        deletion = await run_fetcher_call(jira.delete_attachment, attachment_id)
+        if deletion.get("success"):
+            operations_performed.append(f"attachment_deleted:{attachment_id}")
+        else:
+            operations_failed.append(
+                f"delete_attachment {attachment_id}: "
+                f"{deletion.get('error', 'deletion failed')}"
+            )
 
     if transition:
         try:
@@ -3033,44 +3123,78 @@ async def edit_comment(
     ],
     comment_id: Annotated[
         str,
-        Field(description="The ID of the comment to edit", pattern=NUMERIC_ID_PATTERN),
-    ],
-    body: Annotated[
-        str,
         Field(
-            description=_body_format(
-                "Updated comment text in Markdown format",
-                "Updated comment text",
-                brief=True,
-            )
+            description="The ID of the comment to edit or delete",
+            pattern=NUMERIC_ID_PATTERN,
         ),
     ],
+    body: Annotated[
+        str | None,
+        Field(
+            description=(
+                _body_format(
+                    "Updated comment text in Markdown format",
+                    "Updated comment text",
+                    brief=True,
+                )
+                + ". Required when action is 'edit'."
+            )
+        ),
+    ] = None,
     visibility: Annotated[
         str | None,
         Field(
             description='(Optional) Comment visibility as JSON string (e.g. \'{"type":"group","value":"jira-users"}\')'
         ),
     ] = None,
+    action: Annotated[
+        Literal["edit", "delete"],
+        Field(
+            description=(
+                "(Optional) 'edit' (default) replaces the comment body; "
+                "'delete' removes the comment and takes no body or visibility."
+            )
+        ),
+    ] = "edit",
 ) -> str:
-    """Edit an existing comment on a Jira issue.
+    """Edit or delete an existing comment on a Jira issue.
 
     Args:
         ctx: The FastMCP context.
         issue_key: Jira issue key.
-        comment_id: The ID of the comment to edit.
+        comment_id: The ID of the comment to edit or delete.
         body: Updated comment text, in the markup format the parameter schema states.
+            Required for 'edit'.
         visibility: (Optional) Comment visibility as JSON string.
+        action: 'edit' (default) or 'delete'.
 
     Returns:
-        JSON string representing the updated comment object.
+        JSON string representing the updated comment object, or a deletion
+        result.
 
     Raises:
-        ValueError: If in read-only mode, Jira client unavailable, or
-            the issue's project is listed in JIRA_INTERNAL_ONLY_PROJECTS
-            and the target comment is currently public (customer-visible)
-            — editing public comments there is blocked server-side.
+        ValueError: If in read-only mode, Jira client unavailable, the
+            arguments don't fit the action, or the issue's project is listed
+            in JIRA_INTERNAL_ONLY_PROJECTS and the target comment is currently
+            public (customer-visible) — editing or deleting public comments
+            there is blocked server-side.
     """
     jira = await get_jira_fetcher(ctx)
+
+    if action == "delete":
+        # Reject rather than silently drop content the caller meant to write.
+        if body or visibility:
+            raise ValueError("action='delete' takes no 'body' or 'visibility'.")
+        await run_fetcher_call(jira.delete_comment, issue_key, comment_id)
+        deletion: dict[str, Any] = {
+            "success": True,
+            "issue_key": issue_key,
+            "deleted_comment_id": comment_id,
+        }
+        return json.dumps(deletion, indent=2, ensure_ascii=False)
+
+    if body is None:
+        raise ValueError("'body' is required when action is 'edit'.")
     visibility_dict = _parse_visibility(visibility)
     result = await run_fetcher_call(
         jira.edit_comment, issue_key, comment_id, body, visibility_dict
