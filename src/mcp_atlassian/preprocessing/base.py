@@ -769,6 +769,10 @@ class UserLookups:
     def _lookup(
         self, kind: str, identifier: str, fetch: Callable[[str], dict[str, Any]]
     ) -> dict[str, Any]:
+        # Cloud accepts only accountId. For legacy storage without one,
+        # keep the normal missing-profile display instead of guessing a user.
+        if kind != "accountid" and getattr(self._client, "cloud", False) is True:
+            return {}
         key = (kind, identifier)
         if key in self._results:
             return self._results[key]
