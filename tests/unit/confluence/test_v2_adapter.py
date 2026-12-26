@@ -796,6 +796,27 @@ class TestConfluenceV2AdapterPageByVersion:
         response.json.return_value = payload
         return response
 
+    @pytest.mark.parametrize("use_header", [False, True])
+    def test_version_list_follows_the_next_cursor(
+        self, v2_adapter: ConfluenceV2Adapter, mock_session: MagicMock, use_header: bool
+    ) -> None:
+        url = "https://example.atlassian.net/wiki/api/v2/pages/23/versions"
+        link = "?cursor=older%2Bpage"
+        first = self._response({"results": [{"number": 2}]})
+        if use_header:
+            first.links = {"next": {"url": link}}
+        else:
+            first.json.return_value["_links"] = {"next": link}
+        mock_session.get.side_effect = [
+            first,
+            self._response({"results": [{"number": 1}]}),
+        ]
+        assert v2_adapter.get_page_versions_list("23") == [{"number": 2}, {"number": 1}]
+        assert mock_session.get.call_args_list == [
+            call(url, params={"limit": 250}),
+            call(url, params={"limit": 250, "cursor": "older+page"}),
+        ]
+
     def test_fetches_page_at_version(self, v2_adapter, mock_session):
         """One page fetch with the version parameter, body included."""
         mock_session.get.side_effect = [

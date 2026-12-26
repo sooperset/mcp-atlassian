@@ -1754,7 +1754,7 @@ class ConfluenceV2Adapter:
             return False
 
     def get_page_versions_list(self, page_id: str) -> list[dict[str, Any]]:
-        """Get list of all versions for a page using v2 API.
+        """Read page versions in API order, following v2 pagination cursors.
 
         Args:
             page_id: The ID of page
@@ -1766,14 +1766,8 @@ class ConfluenceV2Adapter:
             ValueError: If page retrieval fails
         """
         try:
-            # Use to versions API endpoint to list all versions
             url = f"{self.base_url}/api/v2/pages/{path_segment(page_id)}/versions"
-
-            response = self.session.get(url)
-            response.raise_for_status()
-
-            data = response.json()
-            versions = data.get("results", [])
+            versions = self._get_all_cursor_results(url, params={"limit": 250})
             logger.debug(f"Retrieved {len(versions)} versions for page '{page_id}'")
 
             return versions
