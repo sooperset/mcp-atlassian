@@ -157,7 +157,7 @@ Add a user as a watcher to a Jira issue.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123') |
-| `user_identifier` | `string` | Yes | User to add as watcher. For Jira Cloud, use the account ID. For Jira Server/DC, use the username. |
+| `user_identifier` | `string` | Yes | For Jira Cloud, supply an account ID, an email or an exact display name. Prefix single-word names with 'name=' (e.g., 'name=Jean'). For Server/DC, supply a username. |
 
 ---
 
