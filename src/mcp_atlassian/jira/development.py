@@ -5,6 +5,7 @@ from typing import Any
 
 from requests import RequestException
 
+from ..utils.urls import path_segment
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -54,7 +55,7 @@ class DevelopmentMixin(JiraClient):
         """
         try:
             # First, get the issue to obtain its numeric ID
-            issue = self.jira.get_issue(issue_key, fields="id")
+            issue = self.jira.get_issue(path_segment(issue_key), fields="id")
             if not isinstance(issue, dict):
                 msg = f"Unexpected return value type from jira.get_issue: {type(issue)}"
                 logger.error(msg)

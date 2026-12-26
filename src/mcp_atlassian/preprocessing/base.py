@@ -114,6 +114,17 @@ class _MarkdownConverter(MarkdownConverter):
         text = re.sub(r"^(.*)", _indent_for_li, text, flags=re.MULTILINE)
         return f"{bullet}{text[bullet_width:]}\n"
 
+    # markdownify's stub omits its tag-specific conversion methods.
+    def convert_td(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+        """Escape literal pipes before markdownify adds cell delimiters."""
+        value = text.replace("|", r"\|")
+        return str(super().convert_td(el, value, parent_tags))  # type: ignore[misc]
+
+    def convert_th(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+        """Keep a pipe in a header from introducing an extra column."""
+        value = text.replace("|", r"\|")
+        return str(super().convert_th(el, value, parent_tags))  # type: ignore[misc]
+
     def convert_tr(self, el: Tag, text: str, parent_tags: set[str]) -> str:
         parent = el.parent
         cells = el.find_all(["td", "th"])
@@ -885,6 +896,8 @@ class BasePreprocessor:
             # Convert to string before the code-macro rewrite so the HTML
             # output keeps the original storage-format macros intact
             processed_html = str(soup)
+            if "<ac:task-list" in processed_html:
+                self._process_task_lists_in_soup(soup)
 
             # Convert code-block macros before markdownify strips them
             # (markdown path only). Keep their contents out of markdownify so
@@ -906,6 +919,24 @@ class BasePreprocessor:
         except Exception as e:
             logger.error(f"Error in process_html_content: {str(e)}")
             raise
+
+    @staticmethod
+    def _process_task_lists_in_soup(soup: BeautifulSoup) -> None:
+        """Expose the checkbox and body to markdownify, without task IDs."""
+        for tasks in soup.find_all("ac:task-list"):
+            for task in tasks.find_all("ac:task", recursive=False):
+                status = task.find("ac:task-status", recursive=False)
+                body = task.find("ac:task-body", recursive=False)
+                if status is None or body is None:
+                    continue
+                state = status.get_text(strip=True)
+                if state not in {"complete", "incomplete"}:
+                    continue
+                tasks.name = "ul"
+                task.name = "li"
+                task.clear()
+                task.append("[x] " if state == "complete" else "[ ] ")
+                task.append(body)
 
     @staticmethod
     def _process_code_macros_in_soup(soup: BeautifulSoup) -> dict[str, str]:
@@ -1369,6 +1400,9 @@ class BasePreprocessor:
                     continue
 
             # Build a standard <img> tag
+            explicit_alt = ac_image.get("ac:alt")
+            if isinstance(explicit_alt, str):
+                alt = explicit_alt
             img_tag = soup.new_tag("img", src=src, alt=alt)
 
             # Preserve dimension attributes

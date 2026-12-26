@@ -689,6 +689,23 @@ class TestIssuesMixin:
         # Verify assign_issue was also called post-creation
         issues_mixin.jira.assign_issue.assert_called_once_with(issue_key, user_id)
 
+    def test_create_issue_assignee_unresolvable_raises(self, issues_mixin: IssuesMixin):
+        """An unresolvable assignee must not create an unassigned issue silently."""
+        issues_mixin._get_account_id = MagicMock(
+            side_effect=ValueError("Could not find account ID for user: ghost")
+        )
+
+        with pytest.raises(ValueError, match="Could not resolve assignee"):
+            issues_mixin.create_issue(
+                project_key="TEST",
+                summary="Test Issue",
+                issue_type="Bug",
+                assignee="ghost@example.com",
+            )
+
+        issues_mixin.jira.create_issue.assert_not_called()
+        issues_mixin.jira.assign_issue.assert_not_called()
+
     def test_create_epic(self, issues_mixin: IssuesMixin):
         """Test creating an epic."""
         # Mock responses

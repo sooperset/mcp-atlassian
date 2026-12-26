@@ -547,3 +547,86 @@ async def test_guard_checks_share_the_site_worker_limit(
 
     assert entered == 2
     assert max_active == 1
+
+
+def _allowed_update_fetcher() -> JiraFetcher:
+    fetcher = JiraFetcher(
+        config=JiraConfig(
+            url="https://example.atlassian.net",
+            auth_type="basic",
+            username="u",
+            api_token="t",
+            projects_filter="ALLOWED",
+        )
+    )
+    issue = {
+        "id": "1",
+        "key": "ALLOWED-1",
+        "fields": {"project": {"key": "ALLOWED"}, "summary": "s"},
+    }
+    backend = MagicMock(spec_set=["issue", "get", "get_issue", "update_issue"])
+    backend.issue.return_value = issue
+    backend.get_issue.return_value = issue
+    fetcher.jira = backend
+    return fetcher
+
+
+def _sent_update_fields(fetcher: JiraFetcher) -> list[dict[str, Any]]:
+    return [
+        call.kwargs["update"]["fields"]
+        for call in fetcher.jira.update_issue.call_args_list
+    ]
+
+
+@pytest.mark.anyio
+async def test_update_issue_fields_cannot_set_project() -> None:
+    fetcher = _allowed_update_fetcher()
+    with patch(
+        "mcp_atlassian.servers.jira.get_jira_fetcher",
+        AsyncMock(return_value=fetcher),
+    ):
+        async with Client(transport=FastMCPTransport(jira_mcp)) as client:
+            try:
+                await client.call_tool(
+                    "update_issue",
+                    {
+                        "issue_key": "ALLOWED-1",
+                        "fields": json.dumps(
+                            {"fields": {"project": {"key": FORBIDDEN}}}
+                        ),
+                    },
+                )
+            except ToolError:
+                pass
+    assert all("project" not in sent for sent in _sent_update_fields(fetcher))
+
+
+@pytest.mark.anyio
+async def test_update_issue_additional_fields_drop_project() -> None:
+    fetcher = _allowed_update_fetcher()
+    with (
+        patch(
+            "mcp_atlassian.servers.jira.get_jira_fetcher",
+            AsyncMock(return_value=fetcher),
+        ),
+        patch.object(
+            JiraFetcher,
+            "_generate_field_map",
+            return_value={"project": "project", "summary": "summary"},
+        ),
+    ):
+        async with Client(transport=FastMCPTransport(jira_mcp)) as client:
+            try:
+                await client.call_tool(
+                    "update_issue",
+                    {
+                        "issue_key": "ALLOWED-1",
+                        "additional_fields": json.dumps(
+                            {"project": {"key": FORBIDDEN}, "summary": "t"}
+                        ),
+                    },
+                )
+            except ToolError:
+                pass
+    sent = _sent_update_fields(fetcher)
+    assert sent == [{"summary": "t"}]

@@ -214,6 +214,9 @@ spec:
           value: {{ ternary "true" "false" .Values.oauthProxy.enabled | quote }}
         - name: ATLASSIAN_OAUTH_REQUIRE_CONSENT
           value: {{ ternary "true" "false" .Values.oauthProxy.requireConsent | quote }}
+        - name: ATLASSIAN_OAUTH_ENABLE_CIMD
+          {{- /* toString keeps an unset value (e.g. `helm upgrade --reuse-values` from an older chart) on the default instead of failing to render */}}
+          value: {{ ternary "false" "true" (eq (toString .Values.oauthProxy.enableCimd) "false") | quote }}
         {{- if .Values.oauthProxy.allowedClientRedirectUris }}
         - name: ATLASSIAN_OAUTH_ALLOWED_CLIENT_REDIRECT_URIS
           value: {{ .Values.oauthProxy.allowedClientRedirectUris | quote }}

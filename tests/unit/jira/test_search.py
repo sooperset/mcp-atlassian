@@ -882,6 +882,13 @@ class TestSearchMixin:
         search_mixin.search_issues("project = TEST AND status = Open")
         assert get_jql_from_call() == "project = TEST AND status = Open"
 
+        search_mixin.jira.post.reset_mock()
+        search_mixin.jira.jql.reset_mock()
+
+        # EMPTY is a JQL keyword, not a project key, so it stays bare
+        search_mixin.search_issues("project != EMPTY ORDER BY created DESC")
+        assert get_jql_from_call() == "project != EMPTY ORDER BY created DESC"
+
     @pytest.mark.parametrize("is_cloud", [True, False])
     def test_search_issues_none_jql_with_projects_filter(
         self, search_mixin: SearchMixin, mock_issues_response, is_cloud

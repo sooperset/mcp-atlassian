@@ -16,6 +16,7 @@ whatever adapter is mounted.
 import functools
 import hashlib
 import hmac
+import http.client
 import logging
 import secrets
 import socket
@@ -1163,9 +1164,28 @@ def _limit_body(response: Any, limit: int) -> None:
                 refuse(refusal)
             return count(read1(amt, decode_content))
 
+    drain_conn = response.drain_conn
+
+    def limited_drain_conn() -> None:
+        """Drop the rest of the body through the limited ``read``.
+
+        urllib3 2.8 and newer drop it with raw reads that skip ``read``, so
+        a retried response could be read to its end without the limit.
+        """
+        if getattr(response, _UNLIMITED_ATTR, False):
+            drain_conn()
+            return
+        try:
+            decoded = bool(getattr(response, "_has_decoded_content", False))
+            while limited_read(_READ_CHUNK, decoded):
+                pass
+        except (Urllib3HTTPError, OSError, http.client.HTTPException):
+            pass
+
     response.read = limited_read
     response.read_chunked = limited_read_chunked
     response.read1 = limited_read1
+    response.drain_conn = limited_drain_conn
 
 
 def _track_pool_connections(pool: Any) -> Any:

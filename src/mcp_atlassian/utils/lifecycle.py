@@ -9,8 +9,11 @@ from typing import Any
 
 logger = logging.getLogger("mcp-atlassian.utils.lifecycle")
 
-# Global shutdown event for signal-safe handling
-_shutdown_event = threading.Event()
+# Set by the signal handler. A plain flag and not a threading.Event:
+# Event.set() takes a non-reentrant lock, and a signal that arrives while the
+# handler holds it runs the handler again on the same thread, which then waits
+# for that lock forever.
+_shutdown_requested = False
 
 
 def setup_signal_handlers() -> None:
@@ -34,19 +37,19 @@ def setup_signal_handlers() -> None:
         SIGPIPE therefore does not request shutdown: a broken pipe on one
         response must not take the server down.
 
-    Setting the event only records the request. The run path must also wait on
-    it (``wait_for_shutdown_request``) and stop the server, or a handler
+    The handler only records the request. The run path must also wait on it
+    (``wait_for_shutdown_request``) and stop the server, or a handler
     registered here swallows the signal and the process never exits.
     """
 
     def signal_handler(signum: int, frame: Any) -> None:
-        """Handle shutdown signals gracefully.
+        """Record the shutdown request.
 
-        Uses event-based shutdown to avoid signal safety issues.
-        Signal handlers should be minimal and avoid complex operations.
+        A second signal can run this handler again before the first call
+        returns, so it takes no lock and calls nothing.
         """
-        # Only safe operations in signal handlers - set the shutdown event
-        _shutdown_event.set()
+        global _shutdown_requested
+        _shutdown_requested = True
 
     def sigpipe_handler(signum: int, frame: Any) -> None:
         """Swallow SIGPIPE so a closed pipe cannot kill the process."""
@@ -67,12 +70,13 @@ def setup_signal_handlers() -> None:
 
 def is_shutdown_requested() -> bool:
     """Whether a SIGTERM or SIGINT has been received."""
-    return _shutdown_event.is_set()
+    return _shutdown_requested
 
 
 def reset_shutdown_request() -> None:
     """Clear the recorded shutdown request (tests and restarts)."""
-    _shutdown_event.clear()
+    global _shutdown_requested
+    _shutdown_requested = False
 
 
 async def wait_for_shutdown_request(
@@ -88,7 +92,7 @@ async def wait_for_shutdown_request(
 
     def _poll() -> None:
         while not stop_event.wait(poll_interval):
-            if _shutdown_event.is_set():
+            if _shutdown_requested:
                 return
 
     await loop.run_in_executor(None, _poll)
