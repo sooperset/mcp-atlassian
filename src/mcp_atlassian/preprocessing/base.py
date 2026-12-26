@@ -68,10 +68,55 @@ class _MarkdownConverter(MarkdownConverter):
         super().__init__(**options)
         self._li_positions: dict[int, dict[int, int]] = {}
         self._tr_counts: dict[int, int] = {}
+        self._padding: dict[int, int] = {}
 
     def convert_soup(self, soup: BeautifulSoup) -> str:
         _flatten_deep_elements(soup)
+        self._padding.clear()
+        if soup.find(["td", "th"], rowspan=True):
+            for section in soup.find_all(["table", "thead", "tbody", "tfoot"]):
+                self._index_rowspans(section)
         return str(super().convert_soup(soup))
+
+    @staticmethod
+    def _column_width(cell: Tag) -> int:
+        colspan = cell.attrs.get("colspan")
+        if isinstance(colspan, str) and colspan.isdigit():
+            return max(1, min(1000, int(colspan)))
+        return 1
+
+    def _index_rowspans(self, section: Tag) -> None:
+        """Count blank cells before each cell and at the end of each row."""
+        rows = section.find_all("tr", recursive=False)
+        # Exclusive end row per occupied column. Bound generated padding
+        # to markdownify's maximum span, without expanding the HTML tree.
+        until: dict[int, int] = {}
+        for index, row in enumerate(rows):
+            until = {col: end for col, end in until.items() if end > index}
+            column = 0
+            for cell in row.find_all(["td", "th"], recursive=False):
+                start = column
+                while column in until:
+                    column += 1
+                if column > start:
+                    self._padding[id(cell)] = column - start
+                try:
+                    height = int(str(cell.get("rowspan", "1")))
+                except ValueError:
+                    height = 1
+                width = self._column_width(cell)
+                if height == 0:
+                    height = len(rows) - index
+                if height > 1:
+                    for col in range(column, min(column + width, 1000)):
+                        until[col] = index + height
+                column += width
+            end = max(until, default=-1) + 1
+            if end > column:
+                self._padding[id(row)] = end - column
+
+    def _blanks(self, element: Tag) -> str:
+        return "  |" * self._padding.get(id(element), 0)
 
     def _li_position(self, parent: Tag, item: Tag) -> int:
         positions = self._li_positions.get(id(parent))
@@ -133,12 +178,14 @@ class _MarkdownConverter(MarkdownConverter):
     def convert_td(self, el: Tag, text: str, parent_tags: set[str]) -> str:
         """Escape literal pipes before markdownify adds cell delimiters."""
         value = text.replace("|", r"\|")
-        return str(super().convert_td(el, value, parent_tags))  # type: ignore[misc]
+        rendered = super().convert_td(el, value, parent_tags)  # type: ignore[misc]
+        return self._blanks(el) + str(rendered)
 
     def convert_th(self, el: Tag, text: str, parent_tags: set[str]) -> str:
         """Keep a pipe in a header from introducing an extra column."""
         value = text.replace("|", r"\|")
-        return str(super().convert_th(el, value, parent_tags))  # type: ignore[misc]
+        rendered = super().convert_th(el, value, parent_tags)  # type: ignore[misc]
+        return self._blanks(el) + str(rendered)
 
     def convert_tr(self, el: Tag, text: str, parent_tags: set[str]) -> str:
         parent = el.parent
@@ -159,13 +206,7 @@ class _MarkdownConverter(MarkdownConverter):
         )
         overline = ""
         underline = ""
-        full_colspan = 0
-        for cell in cells:
-            colspan = cell.attrs.get("colspan")
-            if isinstance(colspan, str) and colspan.isdigit():
-                full_colspan += max(1, min(1000, int(colspan)))
-            else:
-                full_colspan += 1
+        full_colspan = sum(self._column_width(cell) for cell in cells)
         if (
             is_headrow or (is_head_row_missing and self.options["table_infer_header"])
         ) and is_first_row:
@@ -183,7 +224,7 @@ class _MarkdownConverter(MarkdownConverter):
         ):
             overline += "| " + " | ".join([""] * full_colspan) + " |" + "\n"
             overline += "| " + " | ".join(["---"] * full_colspan) + " |" + "\n"
-        return overline + "|" + text + "\n" + underline
+        return overline + "|" + text + self._blanks(el) + "\n" + underline
 
 
 def md(html: str, **options: Any) -> str:
