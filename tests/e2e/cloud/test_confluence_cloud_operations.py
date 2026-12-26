@@ -10,6 +10,7 @@ import pytest
 import requests
 
 from mcp_atlassian.confluence import ConfluenceFetcher
+from mcp_atlassian.exceptions import MCPAtlassianAuthenticationError
 
 from .conftest import CloudInstanceInfo, CloudResourceTracker
 
@@ -110,7 +111,7 @@ class TestConfluenceCloudStorageFormat:
         storage_content = (
             "<h1>Cloud E2E Storage Format Test</h1>"
             "<p>This page uses <strong>storage format</strong>.</p>"
-            "<ul><li>Item 1</li><li>Item 2</li></ul>"
+            '<ac:figure><ri:attachment ri:filename="diagram.png" /></ac:figure>'
         )
         page = confluence_fetcher.create_page(
             space_key=cloud_instance.space_key,
@@ -121,6 +122,22 @@ class TestConfluenceCloudStorageFormat:
         )
         resource_tracker.add_confluence_page(page.id)
         assert page.id is not None
+
+        adapter = confluence_fetcher._v2_adapter
+        assert adapter is not None
+        raw_page = adapter.get_page(
+            page.id,
+            expand="body.storage",
+        )
+        raw_storage = raw_page["body"]["storage"]["value"]
+        fetched = confluence_fetcher.get_page_content(
+            page.id,
+            convert_to_markdown=False,
+        )
+
+        assert "<ri:attachment" in raw_storage
+        assert fetched.content == raw_storage
+        assert fetched.content_format == "storage"
 
 
 class TestConfluenceCloudPageSubtype:
@@ -161,7 +178,9 @@ class TestConfluenceCloudPageSubtype:
         )
         resource_tracker.add_confluence_page(page.id)
 
-        raw_page = confluence_fetcher.confluence.get_page_by_id(
+        adapter = confluence_fetcher._v2_adapter
+        assert adapter is not None
+        raw_page = adapter.get_page(
             page.id,
             expand="body.storage",
         )
@@ -215,7 +234,9 @@ class TestConfluenceCloudTemplates:
             )
             resource_tracker.add_confluence_page(str(page["id"]))
 
-            raw_page = confluence_fetcher.confluence.get_page_by_id(
+            adapter = confluence_fetcher._v2_adapter
+            assert adapter is not None
+            raw_page = adapter.get_page(
                 str(page["id"]),
                 expand="body.storage",
             )
@@ -276,6 +297,46 @@ class TestConfluenceCloudAttachments:
         if "version" in matching[0]:
             assert matching[0]["version"]["number"] >= 2
 
+    def test_upload_keeps_a_comma_in_the_comment(
+        self,
+        confluence_fetcher: ConfluenceFetcher,
+        cloud_instance: CloudInstanceInfo,
+        resource_tracker: CloudResourceTracker,
+    ) -> None:
+        """A comment with a comma is stored as written, on create and re-upload."""
+        uid = uuid.uuid4().hex[:8]
+        page = confluence_fetcher.create_page(
+            space_key=cloud_instance.space_key,
+            title=f"Cloud E2E Attachment Comment {uid}",
+            body="<p>For attachment comment testing.</p>",
+        )
+        resource_tracker.add_confluence_page(page.id)
+        filename = f"comma-{uid}.txt"
+
+        for version, (content, comment) in enumerate(
+            (
+                (b"first", "redrawn diagram (chain registry, broker)"),
+                (b"second", "second pass, with more, commas"),
+            ),
+            start=1,
+        ):
+            result = confluence_fetcher.upload_attachment_from_content(
+                content_id=page.id,
+                filename=filename,
+                content=content,
+                comment=comment,
+            )
+            assert result["success"] is True, result
+            assert "warning" not in result
+
+            adapter = confluence_fetcher._v2_adapter
+            assert adapter is not None
+            stored = adapter.get_page_attachments(page.id, filename=filename)["results"]
+            assert len(stored) == 1
+            assert stored[0]["metadata"]["comment"] == comment
+            # Setting the comment must not add an attachment version.
+            assert stored[0]["version"]["number"] == version
+
 
 class TestConfluenceCloudPageHierarchy:
     """Page hierarchy (parent/child pages)."""
@@ -314,6 +375,8 @@ class TestConfluenceCloudPageHierarchy:
             time.sleep(2)
 
         assert any(page.id == child.id for page in children)
+        ancestors = confluence_fetcher.get_page_ancestors(child.id)
+        assert any(a.id == parent.id and a.title == parent.title for a in ancestors)
 
 
 class TestConfluenceCloudPageLayout:
@@ -337,13 +400,53 @@ class TestConfluenceCloudPageLayout:
 
         assert page.page_width == "full-width"
 
-        raw_page = confluence_fetcher.confluence.get_page_by_id(
+        adapter = confluence_fetcher._v2_adapter
+        assert adapter is not None
+        raw_page = adapter.get_page(
             page.id,
             expand="body.storage,version",
         )
         storage_body = raw_page["body"]["storage"]["value"]
         assert 'data-layout="full-width"' in storage_body
         assert 'data-table-width="1800"' in storage_body
+
+
+class TestConfluenceCloudPagePropertyRemoval:
+    """Page property removal handling."""
+
+    def test_remove_page_emoji_and_width(
+        self,
+        confluence_fetcher: ConfluenceFetcher,
+        cloud_instance: CloudInstanceInfo,
+        resource_tracker: CloudResourceTracker,
+    ) -> None:
+        uid = uuid.uuid4().hex[:8]
+        page = confluence_fetcher.create_page(
+            space_key=cloud_instance.space_key,
+            title=f"Cloud E2E Property Removal Test {uid}",
+            body="<p>Property removal test.</p>",
+            is_markdown=False,
+            content_representation="storage",
+            emoji="📄",
+            page_width="full-width",
+        )
+        resource_tracker.add_confluence_page(page.id)
+
+        assert page.emoji
+        assert page.page_width == "full-width"
+
+        updated = confluence_fetcher.update_page(
+            page.id,
+            page.title,
+            "<p>Property removal test, updated.</p>",
+            is_markdown=False,
+            content_representation="storage",
+            emoji="",
+            page_width="",
+        )
+
+        assert updated.emoji is None
+        assert updated.page_width is None
 
 
 class TestConfluenceCloudCopyAndRestrictions:
@@ -408,6 +511,16 @@ class TestConfluenceCloudCopyAndRestrictions:
                 read_users=[account_id],
                 edit_users=[account_id],
             )
+        except MCPAtlassianAuthenticationError as exc:
+            cause_response = getattr(exc.__cause__, "response", None)
+            if getattr(cause_response, "status_code", None) != 403:
+                raise
+            # Altering content restrictions is plan-gated on Confluence Cloud
+            # (403 PermissionException on Free sites) — not a client regression.
+            # A 401 (expired/invalid credential) must still fail loudly.
+            pytest.skip(f"Page restrictions not available on this site: {exc}")
+
+        try:
             assert result["read"]["users"] == [account_id]
             assert result["update"]["users"] == [account_id]
 

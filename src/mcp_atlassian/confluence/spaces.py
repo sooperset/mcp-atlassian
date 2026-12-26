@@ -24,6 +24,10 @@ class SpacesMixin(ConfluenceClient):
         Returns:
             Dictionary containing space information with results and metadata
         """
+        v2_adapter = self._v2_adapter
+        if v2_adapter:
+            return cast(dict[str, object], v2_adapter.get_spaces(start, limit))
+
         spaces = self.confluence.get_all_spaces(start=start, limit=limit)
         # Cast the return value to the expected type
         return cast(dict[str, object], spaces)

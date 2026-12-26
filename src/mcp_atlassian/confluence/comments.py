@@ -8,50 +8,104 @@ from typing import Any
 import requests
 
 from ..models.confluence import ConfluenceComment
+from ..utils.truncation import mark_truncated, merge_truncation
+from ..utils.urls import path_segment
 from .client import ConfluenceClient
-from .v2_adapter import ConfluenceV2Adapter
+from .scope import allowed_space_keys
+from .v2_adapter import (
+    MAX_COMMENT_REQUESTS_PER_READ,
+    MAX_COMMENTS_PER_READ,
+)
 
 logger = logging.getLogger("mcp-atlassian")
+
+
+def _comment_body_html(comment: dict[str, Any]) -> str:
+    """Return a comment's view body, or its storage body when no view was read."""
+    body = comment.get("body") or {}
+    for representation in ("view", "storage"):
+        value = (body.get(representation) or {}).get("value")
+        if value:
+            return str(value)
+    return ""
 
 
 class CommentsMixin(ConfluenceClient):
     """Mixin for Confluence comment operations."""
 
-    @property
-    def _v2_adapter(self) -> ConfluenceV2Adapter | None:
-        """Get v2 API adapter for supported Confluence Cloud authentication.
+    def _v1_comment_body_expand(self) -> str:
+        """Return the v1 body representation to read for comments.
 
-        Returns:
-            ConfluenceV2Adapter for Cloud OAuth/PAT, None otherwise
+        The view representation is rendered by Confluence, so include and
+        listing macros in it carry content from other spaces. While a
+        CONFLUENCE_SPACES_FILTER is set, the storage representation is read
+        instead, as page reads do.
         """
-        if self.config.is_cloud and self.config.auth_type in ("oauth", "pat"):
-            return ConfluenceV2Adapter(
-                session=self.confluence._session, base_url=self.confluence.url
+        if allowed_space_keys(self.config):
+            return "body.storage.value"
+        return "body.view.value"
+
+    def _get_all_v1_page_comments(
+        self,
+        page_id: str,
+        *,
+        expand: str,
+        max_items: int = MAX_COMMENTS_PER_READ,
+        max_pages: int = MAX_COMMENT_REQUESTS_PER_READ,
+    ) -> list[dict[str, Any]]:
+        """Fetch comment pages from the Confluence v1 API, up to the read limits."""
+        response = self.confluence.get_page_comments(
+            content_id=path_segment(page_id),
+            expand=expand,
+            depth="all",
+        )
+        results = list(response.get("results", []))
+        start = int(response.get("start", 0))
+        pages = 1
+
+        while response.get("_links", {}).get("next") and len(results) < max_items:
+            if pages >= max_pages:
+                logger.warning(
+                    "Stopping comment pagination for page %s at the read limit",
+                    page_id,
+                )
+                break
+            page_size = int(response.get("size", len(response.get("results", []))))
+            if page_size <= 0:
+                break
+            start += page_size
+            limit = int(response.get("limit", 25))
+            pages += 1
+            response = self.confluence.get_page_comments(
+                content_id=path_segment(page_id),
+                expand=expand,
+                depth="all",
+                start=start,
+                limit=limit,
             )
-        return None
+            results.extend(response.get("results", []))
 
-    @property
-    def _inline_v2_adapter(self) -> ConfluenceV2Adapter | None:
-        """Get v2 API adapter for inline comment operations.
-
-        Inline comments require the v2 API on all Cloud instances because the
-        v1 ``POST /rest/api/content/`` endpoint does not support inline comment
-        creation on Confluence Cloud regardless of auth method.
-
-        Returns:
-            ConfluenceV2Adapter instance if this is a Cloud instance, None otherwise
-        """
-        if self.config.is_cloud:
-            return ConfluenceV2Adapter(
-                session=self.confluence._session, base_url=self.confluence.url
+        more_upstream = bool(response.get("_links", {}).get("next"))
+        if len(results) > max_items or more_upstream:
+            logger.warning(
+                "Returning the first %d comments of page %s",
+                min(len(results), max_items),
+                page_id,
             )
-        return None
+            # Comments beyond the limit were seen only if a page overshot it;
+            # a next link alone may lead to an empty page.
+            return mark_truncated(results[:max_items], certain=len(results) > max_items)
+        return results
 
     def get_page_comments(
         self, page_id: str, *, return_markdown: bool = True
     ) -> list[ConfluenceComment]:
         """
-        Get all comments for a specific page.
+        Get the comments for a specific page.
+
+        Each comment collection read (footer, inline, or the v1 listing)
+        returns at most ``MAX_COMMENTS_PER_READ`` comments, roots and replies
+        together, and sends a bounded number of requests.
 
         Args:
             page_id: The ID of the page to get comments from
@@ -62,20 +116,39 @@ class CommentsMixin(ConfluenceClient):
             List of ConfluenceComment models containing comment content and metadata
         """
         try:
-            # Get page info to extract space details
-            page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
-            space_key = page.get("space", {}).get("key", "")
+            v2_adapter = self._v2_adapter
+            if v2_adapter:
+                # The v1 listing included both footer and inline comments.
+                page = v2_adapter.get_page(page_id)
+                space_key = page.get("space", {}).get("key", "")
+                # Each collection read is bounded (ReadBudget defaults).
+                footer = v2_adapter.get_footer_comments(page_id)
+                inline = v2_adapter.get_inline_comments(page_id)
+                read_parts: tuple[Any, ...] = (footer, inline)
+                raw_comments = [*footer, *inline]
+            else:
+                # Get page info to extract space details
+                page = self.confluence.get_page_by_id(
+                    page_id=path_segment(page_id), expand="space"
+                )
+                space_key = page.get("space", {}).get("key", "")
 
-            # Get comments with expanded content
-            comments_response = self.confluence.get_page_comments(
-                content_id=page_id, expand="body.view.value,version", depth="all"
-            )
+                # Get comments with expanded content
+                raw_comments = self._get_all_v1_page_comments(
+                    page_id,
+                    expand=(
+                        f"{self._v1_comment_body_expand()},version,container,"
+                        "ancestors,extensions.inlineProperties,"
+                        "extensions.resolution"
+                    ),
+                )
+                read_parts = (raw_comments,)
 
             # Process each comment
             comment_models = []
-            for comment_data in comments_response.get("results", []):
+            for comment_data in raw_comments:
                 # Get the content based on format
-                body = comment_data["body"]["view"]["value"]
+                body = _comment_body_html(comment_data)
                 processed_html, processed_markdown = (
                     self.preprocessor.process_html_content(
                         body, space_key=space_key, confluence_client=self.confluence
@@ -110,7 +183,7 @@ class CommentsMixin(ConfluenceClient):
 
                 comment_models.append(comment_model)
 
-            return comment_models
+            return merge_truncation(comment_models, *read_parts)
 
         except KeyError as e:
             logger.error(f"Missing key in comment data: {str(e)}")
@@ -126,23 +199,54 @@ class CommentsMixin(ConfluenceClient):
             logger.debug("Full exception details for comments:", exc_info=True)
             return []
 
-    def add_comment(self, page_id: str, content: str) -> ConfluenceComment | None:
+    def _comment_body_to_storage(self, content: str, content_format: str) -> str:
+        """Return a comment body in storage format.
+
+        The format is what the caller says it is, never inferred from the
+        content: Markdown is always converted, even when it starts with ``<``.
+
+        Args:
+            content: The comment body.
+            content_format: ``'markdown'`` or ``'storage'``.
+
+        Returns:
+            The body in Confluence storage format.
+
+        Raises:
+            ValueError: If ``content_format`` is not ``'markdown'`` or
+                ``'storage'``.
+        """
+        if content_format == "storage":
+            return content
+        if content_format == "markdown":
+            return self.preprocessor.markdown_to_confluence_storage(content)
+        error_msg = (
+            f"Invalid content_format '{content_format}'. Must be "
+            "'markdown' or 'storage'."
+        )
+        raise ValueError(error_msg)
+
+    def add_comment(
+        self, page_id: str, content: str, content_format: str = "markdown"
+    ) -> ConfluenceComment | None:
         """
         Add a comment to a Confluence page.
 
         Args:
             page_id: The ID of the page to add the comment to
-            content: The content of the comment (in Confluence storage format)
+            content: The content of the comment
+            content_format: Format of content, ``'markdown'`` (default,
+                converted to storage format) or ``'storage'`` (sent as is)
 
         Returns:
             ConfluenceComment object if comment was added successfully, None otherwise
-        """
-        try:
-            # Convert markdown to Confluence storage format if needed
-            if not content.strip().startswith("<"):
-                content = self.preprocessor.markdown_to_confluence_storage(content)
 
-            # Route through v2 API for OAuth Cloud
+        Raises:
+            ValueError: If ``content_format`` is not ``'markdown'`` or
+                ``'storage'``.
+        """
+        content = self._comment_body_to_storage(content, content_format)
+        try:
             v2_adapter = self._v2_adapter
             if v2_adapter:
                 response = v2_adapter.create_footer_comment(
@@ -151,7 +255,9 @@ class CommentsMixin(ConfluenceClient):
                 space_key = ""
             else:
                 # Get page info to extract space details (v1 path)
-                page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
+                page = self.confluence.get_page_by_id(
+                    page_id=path_segment(page_id), expand="space"
+                )
                 space_key = page.get("space", {}).get("key", "")
                 response = self.confluence.add_comment(page_id, content)
 
@@ -173,25 +279,48 @@ class CommentsMixin(ConfluenceClient):
             return None
 
     def reply_to_comment(
-        self, comment_id: str, content: str
+        self, comment_id: str, content: str, content_format: str = "markdown"
     ) -> ConfluenceComment | None:
         """
         Reply to an existing comment thread.
 
         Args:
             comment_id: The ID of the parent comment to reply to
-            content: The reply content (markdown or HTML/storage format)
+            content: The reply content
+            content_format: Format of content, ``'markdown'`` (default,
+                converted to storage format) or ``'storage'`` (sent as is)
 
         Returns:
             ConfluenceComment object if reply was added successfully, None otherwise
-        """
-        try:
-            # Convert markdown to Confluence storage format if needed
-            if not content.strip().startswith("<"):
-                content = self.preprocessor.markdown_to_confluence_storage(content)
 
+        Raises:
+            ValueError: If ``content_format`` is not ``'markdown'`` or
+                ``'storage'``.
+        """
+        content = self._comment_body_to_storage(content, content_format)
+        try:
             v2_adapter = self._v2_adapter
+            parent: dict[str, Any] = {}
             if v2_adapter:
+                is_inline = v2_adapter.is_inline_comment(comment_id)
+            else:
+                parent = self.confluence.get_page_by_id(
+                    page_id=path_segment(comment_id),
+                    expand="container,ancestors,extensions.inlineProperties",
+                )
+                extensions = parent.get("extensions")
+                is_inline = (
+                    isinstance(extensions, dict)
+                    and extensions.get("location") == "inline"
+                )
+
+            # Inline replies need the v2 inline endpoint on every Cloud auth type
+            if v2_adapter and is_inline:
+                response = v2_adapter.create_inline_comment_reply(
+                    parent_comment_id=comment_id, body=content
+                )
+                space_key = ""
+            elif v2_adapter:
                 response = v2_adapter.create_footer_comment(
                     parent_comment_id=comment_id, body=content
                 )
@@ -199,8 +328,10 @@ class CommentsMixin(ConfluenceClient):
             else:
                 # v1 API: thread replies under the parent page with ancestors,
                 # not as a direct child of the parent comment.
-                page_id = self._resolve_page_id_for_parent_comment(comment_id)
-                page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
+                page_id = self._resolve_page_id_for_parent_comment(comment_id, parent)
+                page = self.confluence.get_page_by_id(
+                    page_id=path_segment(page_id), expand="space"
+                )
                 space_key = page.get("space", {}).get("key", "")
                 data: dict[str, Any] = {
                     "type": "comment",
@@ -216,6 +347,9 @@ class CommentsMixin(ConfluenceClient):
                         },
                     },
                 }
+                if is_inline:
+                    # Keep replies in the inline thread instead of the footer
+                    data["extensions"] = {"location": "inline"}
                 response = self.confluence.post("rest/api/content/", data=data)
                 space_key = ""
 
@@ -245,11 +379,14 @@ class CommentsMixin(ConfluenceClient):
         page_id = reference.get("id")
         return str(page_id) if page_id is not None else None
 
-    def _resolve_page_id_for_parent_comment(self, comment_id: str) -> str:
+    def _resolve_page_id_for_parent_comment(
+        self, comment_id: str, parent: dict[str, Any]
+    ) -> str:
         """Resolve the page containing a parent comment, including nested replies.
 
         Args:
             comment_id: The ID of the parent comment.
+            parent: The parent comment, expanded with container and ancestors.
 
         Returns:
             The page ID that owns the comment thread.
@@ -257,10 +394,6 @@ class CommentsMixin(ConfluenceClient):
         Raises:
             ValueError: If the parent response contains no page reference.
         """
-        parent = self.confluence.get_page_by_id(
-            page_id=comment_id, expand="container,ancestors"
-        )
-
         page_id = self._page_id_from_reference(parent.get("container"))
         if page_id:
             return page_id
@@ -288,28 +421,35 @@ class CommentsMixin(ConfluenceClient):
             List of ConfluenceComment models with location="inline"
         """
         try:
-            v2_adapter = self._inline_v2_adapter
+            v2_adapter = self._v2_adapter
             if v2_adapter:
                 raw_comments = v2_adapter.get_inline_comments(page_id)
+                read_parts: tuple[Any, ...] = (raw_comments,)
                 space_key = ""
             else:
                 # v1: fetch all child comments then filter by location=inline
-                page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
-                space_key = page.get("space", {}).get("key", "")
-                response = self.confluence.get_page_comments(
-                    content_id=page_id,
-                    expand="body.view.value,version,extensions.inlineProperties",
-                    depth="all",
+                page = self.confluence.get_page_by_id(
+                    page_id=path_segment(page_id), expand="space"
                 )
+                space_key = page.get("space", {}).get("key", "")
+                all_comments = self._get_all_v1_page_comments(
+                    page_id,
+                    expand=(
+                        f"{self._v1_comment_body_expand()},version,container,"
+                        "ancestors,extensions.inlineProperties,"
+                        "extensions.resolution"
+                    ),
+                )
+                read_parts = (all_comments,)
                 raw_comments = [
                     c
-                    for c in response.get("results", [])
+                    for c in all_comments
                     if c.get("extensions", {}).get("location") == "inline"
                 ]
 
             comment_models = []
             for comment_data in raw_comments:
-                body = comment_data.get("body", {}).get("view", {}).get("value", "")
+                body = _comment_body_html(comment_data)
                 processed_html, processed_markdown = (
                     self.preprocessor.process_html_content(
                         body, space_key=space_key, confluence_client=self.confluence
@@ -338,7 +478,7 @@ class CommentsMixin(ConfluenceClient):
                     )
                 )
 
-            return comment_models
+            return merge_truncation(comment_models, *read_parts)
 
         except KeyError as e:
             logger.error(f"Missing key in inline comment data: {str(e)}")
@@ -361,6 +501,7 @@ class CommentsMixin(ConfluenceClient):
         text_selection: str,
         text_selection_match_count: int = 1,
         text_selection_match_index: int = 0,
+        content_format: str = "markdown",
     ) -> ConfluenceComment | None:
         """Add an inline comment anchored to a text selection on a page.
 
@@ -369,22 +510,25 @@ class CommentsMixin(ConfluenceClient):
 
         Args:
             page_id: The ID of the page to add the inline comment to
-            content: The comment content (Markdown or HTML/storage format)
+            content: The comment content
             text_selection: The text on the page to anchor the comment to
             text_selection_match_count: How many times the text appears
                 on the page
             text_selection_match_index: Zero-based index of which occurrence
                 to anchor to
+            content_format: Format of content, ``'markdown'`` (default,
+                converted to storage format) or ``'storage'`` (sent as is)
 
         Returns:
             ConfluenceComment object if successful, None otherwise
-        """
-        try:
-            # Convert markdown to Confluence storage format if needed
-            if not content.strip().startswith("<"):
-                content = self.preprocessor.markdown_to_confluence_storage(content)
 
-            v2_adapter = self._inline_v2_adapter
+        Raises:
+            ValueError: If ``content_format`` is not ``'markdown'`` or
+                ``'storage'``.
+        """
+        content = self._comment_body_to_storage(content, content_format)
+        try:
+            v2_adapter = self._v2_adapter
             if v2_adapter:
                 response = v2_adapter.create_inline_comment(
                     page_id=page_id,
@@ -434,7 +578,9 @@ class CommentsMixin(ConfluenceClient):
                         },
                     },
                 }
-                page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
+                page = self.confluence.get_page_by_id(
+                    page_id=path_segment(page_id), expand="space"
+                )
                 space_key = page.get("space", {}).get("key", "")
                 response = self.confluence.post("rest/api/content/", data=data)
 
@@ -474,15 +620,17 @@ class CommentsMixin(ConfluenceClient):
         if not isinstance(body, dict):
             body = {}
 
-        view = body.get("view") or {}
-        if not isinstance(view, dict):
-            view = {}
-
-        body_html = view.get("value") or ""
-        if not body_html:
-            storage = body.get("storage") or {}
-            if isinstance(storage, dict):
-                body_html = storage.get("value") or ""
+        # Under a space allowlist only the storage body is used: the view is
+        # rendered by Confluence and can carry content from other spaces.
+        representations = (
+            ("storage",) if allowed_space_keys(self.config) else ("view", "storage")
+        )
+        body_html = ""
+        for representation in representations:
+            part = body.get(representation) or {}
+            if isinstance(part, dict) and part.get("value"):
+                body_html = str(part["value"])
+                break
 
         _, processed_markdown = self.preprocessor.process_html_content(
             body_html,

@@ -1,0 +1,270 @@
+"""Cloud must never depend on retired content or space endpoints."""
+
+import json
+from typing import Any, Literal
+from unittest.mock import MagicMock, patch
+
+import pytest
+from requests import Response
+
+from mcp_atlassian.confluence import ConfluenceConfig, ConfluenceFetcher
+from mcp_atlassian.exceptions import ScopeViolationError
+
+Auth = Literal["basic", "pat", "oauth"]
+SITE = "https://example.atlassian.net"
+GATEWAY = "https://api.atlassian.com/ex/confluence/test"
+
+
+@pytest.fixture(params=["basic", "pat", "oauth"])
+def auth(request: pytest.FixtureRequest) -> Auth:
+    return request.param
+
+
+def client(auth: Auth, url: str) -> ConfluenceFetcher:
+    cloud = url.startswith(SITE)
+    config = ConfluenceConfig(
+        url=url,
+        auth_type=auth,
+        username="u",
+        api_token="t",
+        personal_token="p",
+        oauth_config=MagicMock(
+            is_data_center=not cloud, cloud_id="test" if cloud else None
+        ),
+        spaces_filter="DOC",
+    )
+    with (
+        patch(
+            "mcp_atlassian.confluence.client.configure_oauth_session", return_value=True
+        ),
+        patch.object(ConfluenceFetcher, "_validate_authentication"),
+    ):
+        return ConfluenceFetcher(config=config)
+
+
+@pytest.mark.parametrize("suffix", ["", "/wiki", "/wiki/"])
+def test_cloud_routes(
+    auth: Auth, suffix: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    fetcher = client(auth, SITE + suffix)
+    base = GATEWAY if auth == "oauth" else SITE + "/wiki"
+    assert fetcher.config.url == SITE + suffix
+    assert fetcher.confluence.url.rstrip("/") == base
+    seen: list[tuple[str, str]] = []
+    writes = []
+    queries = []
+    space = {"id": "5", "key": "DOC", "name": "Documents"}
+    page = {
+        "id": "1",
+        "status": "current",
+        "spaceId": "5",
+        "title": "Title",
+        "version": {"number": 2},
+        "body": {"storage": {"value": "<p>Text</p>"}},
+        "createdAt": "2025-01-01T00:00:00Z",
+    }
+
+    def request(method: str, url: str, **kwargs: Any) -> Response:
+        path = url.removeprefix(base + "/api/v2/")
+        seen.append((method.upper(), path))
+        if method.upper() == "GET":
+            queries.append((path, kwargs.get("params") or {}))
+        response = Response()
+        response.status_code = 200
+        data: Any = {"results": []}
+        if "/rest/api/" in url:
+            response.status_code = 410
+        elif method.upper() == "PUT":
+            writes.append(kwargs["json"])
+            data = {**page, "version": {"number": 3}}
+        elif writes and method.upper() == "GET":
+            response.status_code = 503
+        elif path == "spaces":
+            data = {"results": [space]}
+        elif path == "spaces/5":
+            data = space
+        elif path == "pages/1/ancestors":
+            data = {"results": [{"id": "8", "type": "page"}]}
+        elif path == "pages/8":
+            data = {**page, "id": "8", "title": "Parent"}
+        elif path == "pages/1":
+            data = page
+        elif path == "pages" and method.upper() == "POST":
+            data = page
+        elif path in ("pages", "spaces/5/pages"):
+            data = {"results": [page]}
+        elif path == "pages/1/labels":
+            data = {"results": [{"id": "4", "name": "guide"}]}
+        elif path == "pages/1/attachments":
+            data = {
+                "results": [
+                    {"id": "att1", "title": "image.png", "mediaType": "image/png"}
+                ]
+            }
+        elif path == "pages/1/properties":
+            data = {
+                "results": [
+                    {"key": "content-appearance-published", "value": "full-width"}
+                ]
+            }
+        elif path == "footer-comments":
+            data = {"id": "7", "pageId": "1", "body": page["body"]}
+        response._content = json.dumps(data).encode()
+        response.raise_for_status()
+        return response
+
+    with patch.object(fetcher.confluence._session, "request", side_effect=request):
+        fetcher._validate_authentication()
+        fetcher.ensure_content_allowed("1")
+        space["key"] = "OTHER"
+        with pytest.raises(ScopeViolationError):
+            fetcher.ensure_content_allowed("1")
+        space["key"] = "DOC"
+        result = fetcher.get_page_content("1", convert_to_markdown=False)
+        assert result.space and result.space.name == "Documents"
+        assert result.content == "<p>Text</p>"
+        assert result.page_width == "full-width"
+        assert result.created == page["createdAt"]
+        assert result.attachments[0].id == "att1"
+        assert result.url == SITE + "/wiki/spaces/DOC/pages/1"
+        assert fetcher.get_page_by_title("DOC", "Title").id == "1"
+        assert fetcher.get_space_pages("DOC")[0].id == "1"
+        assert fetcher.create_page("DOC", "Title", "Text").id == "1"
+        assert fetcher.get_page_history("1", 2).version.number == 2
+        assert fetcher.get_page_ancestors("1")[0].title == "Parent"
+        fetcher.get_page_children("1")
+        fetcher.get_page_comments("1")
+        assert fetcher.add_comment("1", "Text") is not None
+        assert fetcher.get_page_labels("1")[0].label == "guide"
+        assert fetcher.get_content_attachments("1")["success"]
+        assert fetcher.get_spaces()["results"]
+        assert fetcher.delete_page("9")
+        updated = fetcher.update_page(
+            "1", "Title", "Text", parent_id="8", is_minor_edit=True
+        )
+        assert updated.version.number == 3
+        assert updated.space and updated.space.key == "DOC"
+        assert len(writes) == 1 and writes[0]["parentId"] == "8"
+        assert "is_minor_edit" in caplog.text
+        assert "refresh failed" in caplog.text
+        with pytest.raises(ScopeViolationError):
+            fetcher.ensure_content_allowed("1")
+    assert all("/rest/api/" not in path for _, path in seen)
+    assert ("pages/1", {"version": 2, "body-format": "storage"}) in queries
+    assert any(
+        path == "pages"
+        and params.get("space-id") == "5"
+        and params.get("title") == "Title"
+        for path, params in queries
+    )
+    assert {
+        ("GET", p)
+        for p in (
+            "spaces",
+            "pages",
+            "pages/1",
+            "pages/1/direct-children",
+            "pages/1/footer-comments",
+            "pages/1/labels",
+            "pages/1/attachments",
+        )
+    } <= set(seen)
+    assert {
+        ("POST", "pages"),
+        ("POST", "footer-comments"),
+        ("DELETE", "pages/9"),
+    } <= set(seen)
+
+
+def test_server_routes(auth: Auth) -> None:
+    fetcher = client(auth, "https://example.test/confluence")
+    assert fetcher._v2_adapter is None
+    with patch.object(fetcher.confluence._session, "get") as get:
+        get.return_value.json.return_value = {"space": {"key": "DOC"}}
+        fetcher.ensure_content_allowed("1")
+        assert get.call_args.args[0].endswith("/rest/api/content/1")
+
+    backend = MagicMock()
+    fetcher.confluence = backend
+    page = {
+        "id": "1",
+        "title": "Title",
+        "space": {"key": "DOC"},
+        "body": {"storage": {"value": "Text"}},
+        "version": {"number": 1},
+    }
+    backend.get_page_by_id.return_value = page
+    backend.get_page_by_title.return_value = page
+    backend.get_page_properties.return_value = []
+    backend.create_page.return_value = page
+    backend.get_page_comments.return_value = {"results": []}
+    backend.add_comment.return_value = {"id": "2", "body": {"view": {"value": "Text"}}}
+    backend.get_page_labels.return_value = {"results": []}
+    backend.get_page_child_by_type.return_value = {"results": []}
+    backend.get_attachments_from_content.return_value = {"results": []}
+    backend.get_all_spaces.return_value = {"results": []}
+
+    fetcher.get_page_content("1")
+    fetcher.get_page_by_title("DOC", "Title")
+    fetcher.create_page("DOC", "Title", "Text")
+    fetcher.update_page("1", "Title", "Text")
+    fetcher.get_page_history("1", 1)
+    fetcher.get_page_children("1")
+    fetcher.get_page_comments("1")
+    fetcher.add_comment("1", "Text")
+    fetcher.get_page_labels("1")
+    fetcher.get_content_attachments("1")
+    fetcher.get_spaces()
+    fetcher.delete_page("1")
+
+    assert any(
+        c.kwargs.get("version") == 1 for c in backend.get_page_by_id.call_args_list
+    )
+    for name in (
+        "get_page_by_title",
+        "create_page",
+        "update_page",
+        "get_page_child_by_type",
+        "get_page_comments",
+        "add_comment",
+        "get_page_labels",
+        "get_attachments_from_content",
+        "get_all_spaces",
+        "remove_page",
+    ):
+        getattr(backend, name).assert_called()
+    assert not backend._session.method_calls
+
+
+def test_cloud_property_writes_use_the_property_id() -> None:
+    fetcher = client("basic", SITE)
+    session = fetcher.confluence._session
+    prop = {"id": "42", "key": "content-appearance-published", "version": {"number": 4}}
+    with (
+        patch.object(session, "get") as get,
+        patch.object(session, "put") as put,
+        patch.object(session, "delete") as delete,
+    ):
+        get.return_value.json.return_value = {"results": [prop]}
+        delete.return_value.status_code = 204
+        assert fetcher._set_single_property("1", prop["key"], "full-width")
+        assert fetcher._set_single_property("1", prop["key"], None)
+        url = SITE + "/wiki/api/v2/pages/1/properties/42"
+        put.assert_called_once_with(
+            url,
+            json={"key": prop["key"], "value": "full-width", "version": {"number": 5}},
+        )
+        delete.assert_called_once_with(url)
+
+
+def test_attachment_lookup_failure_never_retries_v1() -> None:
+    fetcher = client("basic", SITE)
+    with patch.object(
+        fetcher.confluence._session, "get", side_effect=ValueError("lookup failed")
+    ) as get:
+        with pytest.raises(ValueError, match="lookup failed"):
+            fetcher._find_attachments_by_filename(
+                "1", "test.png", list_url="unused", headers={}
+            )
+        assert get.call_count == 1
+        assert get.call_args.args[0].endswith("/api/v2/pages/1/attachments")

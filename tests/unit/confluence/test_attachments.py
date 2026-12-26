@@ -1,16 +1,31 @@
 """Tests for the Confluence attachments module."""
 
+import io
 import json
 import os
 import tempfile
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, Mock, mock_open, patch
+from unittest.mock import (
+    AsyncMock,
+    MagicMock,
+    Mock,
+    PropertyMock,
+    mock_open,
+    patch,
+)
 
 import pytest
 from mcp.types import EmbeddedResource, TextContent
 
-from mcp_atlassian.confluence.attachments import AttachmentsMixin
+from mcp_atlassian.confluence.attachments import (
+    DRAWIO_MEDIA_TYPE,
+    AttachmentsMixin,
+    _guess_attachment_content_type,
+    validate_attachment_id,
+)
 from mcp_atlassian.confluence.config import ConfluenceConfig
+from mcp_atlassian.utils.media import AttachmentTooLargeError
+from mcp_atlassian.utils.oauth import BYOAccessTokenOAuthConfig
 
 # Test scenarios for AttachmentsMixin
 #
@@ -59,6 +74,24 @@ from mcp_atlassian.confluence.config import ConfluenceConfig
 
 class TestAttachmentsMixin:
     """Tests for the AttachmentsMixin class."""
+
+    @pytest.mark.security_regression
+    def test_direct_download_rejects_alternate_data_stream(
+        self,
+        attachments_mixin: AttachmentsMixin,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from mcp_atlassian.utils import io as io_mod
+
+        monkeypatch.setattr(io_mod.sys, "platform", "win32")
+        monkeypatch.setenv(io_mod.FILES_DIR_ENV, str(tmp_path))
+        target = tmp_path / "downloads" / "existing.txt:hidden"
+        assert (
+            attachments_mixin.download_attachment("https://test.url/a", str(target))
+            is False
+        )
+        attachments_mixin.confluence._session.get.assert_not_called()
 
     @pytest.fixture
     def attachments_mixin(self, confluence_client) -> AttachmentsMixin:
@@ -133,7 +166,10 @@ class TestAttachmentsMixin:
             patch("os.path.isabs") as mock_isabs,
             patch("os.path.abspath") as mock_abspath,
             patch("os.path.basename") as mock_basename,
-            patch("builtins.open", mock_open(read_data=b"test content")),
+            patch(
+                "mcp_atlassian.confluence.attachments.open_confined",
+                mock_open(read_data=b"test content"),
+            ),
         ):
             mock_exists.return_value = True
             mock_getsize.return_value = 100
@@ -187,7 +223,10 @@ class TestAttachmentsMixin:
             patch("os.path.isabs", return_value=True),
             patch("os.path.abspath", return_value="/absolute/path/test_file.txt"),
             patch("os.path.basename", return_value="test_file.txt"),
-            patch("builtins.open", mock_open(read_data=b"test content")),
+            patch(
+                "mcp_atlassian.confluence.attachments.open_confined",
+                mock_open(read_data=b"test content"),
+            ),
         ):
             attachments_mixin.upload_attachment(
                 "123456", "/absolute/path/test_file.txt"
@@ -310,7 +349,10 @@ class TestAttachmentsMixin:
             patch("os.path.abspath") as mock_abspath,
             patch("os.path.basename") as mock_basename,
             patch("os.path.getsize") as mock_getsize,
-            patch("builtins.open", mock_open(read_data=b"test content")),
+            patch(
+                "mcp_atlassian.confluence.attachments.open_confined",
+                mock_open(read_data=b"test content"),
+            ),
         ):
             mock_exists.return_value = True
             mock_isabs.return_value = True
@@ -336,6 +378,7 @@ class TestAttachmentsMixin:
         then GET the existing attachment ID and POST to /child/attachment/{id}/data
         to create a new version.
         """
+        attachments_mixin.config.url = "https://confluence.example.com"
         filename = "test file & notes #1.txt"
         updated_attachment = {
             "id": "att12345",
@@ -378,7 +421,10 @@ class TestAttachmentsMixin:
             patch("os.path.isabs", return_value=True),
             patch("os.path.abspath", return_value=f"/absolute/path/{filename}"),
             patch("os.path.basename", return_value=filename),
-            patch("builtins.open", mock_open(read_data=b"updated content")),
+            patch(
+                "mcp_atlassian.confluence.attachments.open_confined",
+                mock_open(read_data=b"updated content"),
+            ),
         ):
             result = attachments_mixin.upload_attachment(
                 "123456", f"/absolute/path/{filename}"
@@ -397,6 +443,69 @@ class TestAttachmentsMixin:
             0
         ][0]
         assert "/child/attachment/att12345/data" in second_call_url
+
+    def test_upload_attachment_versioning_fallback_uses_v2_under_oauth(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """Cloud OAuth looks the attachment id up through v2, not the v1 list.
+
+        Atlassian removed the v1 ``child/attachment`` read endpoint from the
+        OAuth gateway (410 Gone), so the v1 GET made re-uploading an existing
+        filename impossible.
+        """
+        filename = "report.pdf"
+        updated_attachment = {"id": "att999", "title": filename}
+
+        conflict_response = Mock()
+        conflict_response.status_code = 400
+        conflict_response.text = (
+            f"Attachment with same file name already exists: {filename}"
+        )
+        update_response = Mock()
+        update_response.status_code = 200
+        update_response.raise_for_status.return_value = None
+        update_response.json.return_value = updated_attachment
+
+        attachments_mixin.confluence._session.post.side_effect = [
+            conflict_response,
+            update_response,
+        ]
+        v2_adapter = Mock()
+        v2_adapter.get_page_attachments.return_value = {
+            "results": [{"id": "att999", "title": filename}]
+        }
+
+        with (
+            patch.object(
+                type(attachments_mixin),
+                "_v2_adapter",
+                new_callable=PropertyMock,
+                return_value=v2_adapter,
+            ),
+            patch("os.getcwd", return_value="/absolute/path"),
+            patch("os.path.exists", return_value=True),
+            patch("os.path.getsize", return_value=200),
+            patch("os.path.isabs", return_value=True),
+            patch("os.path.abspath", return_value=f"/absolute/path/{filename}"),
+            patch("os.path.basename", return_value=filename),
+            patch(
+                "mcp_atlassian.confluence.attachments.open_confined",
+                mock_open(read_data=b"updated content"),
+            ),
+        ):
+            result = attachments_mixin.upload_attachment(
+                "123456", f"/absolute/path/{filename}"
+            )
+
+        assert result["success"] is True
+        v2_adapter.get_page_attachments.assert_called_once_with(
+            "123456", filename=filename
+        )
+        attachments_mixin.confluence._session.get.assert_not_called()
+        second_call_url = attachments_mixin.confluence._session.post.call_args_list[1][
+            0
+        ][0]
+        assert "/child/attachment/att999/data" in second_call_url
 
     # Tests for upload_attachments method
 
@@ -492,6 +601,19 @@ class TestAttachmentsMixin:
             assert result["failed"][0]["filename"] == "file2.pdf"
             assert "File not found" in result["failed"][0]["error"]
 
+    def test_upload_attachments_all_failed(self, attachments_mixin: AttachmentsMixin):
+        """A batch in which no file was uploaded does not report success."""
+        with patch.object(
+            attachments_mixin,
+            "upload_attachment",
+            return_value={"success": False, "error": "403 Client Error"},
+        ):
+            result = attachments_mixin.upload_attachments("123456", ["a.txt", "b.txt"])
+
+        assert result["success"] is False
+        assert result["uploaded"] == []
+        assert [f["filename"] for f in result["failed"]] == ["a.txt", "b.txt"]
+
     def test_upload_attachments_empty_list(self, attachments_mixin: AttachmentsMixin):
         """Test upload with an empty list of file paths."""
         result = attachments_mixin.upload_attachments("123456", [])
@@ -539,7 +661,182 @@ class TestAttachmentsMixin:
         assert call_args[1]["headers"]["X-Atlassian-Token"] == "no-check"
         assert call_args[1]["data"]["minorEdit"] == "false"
         # The raw bytes are sent directly as the multipart file payload
-        assert call_args[1]["files"]["file"] == ("test_file.txt", b"test content")
+        assert call_args[1]["files"]["file"] == (
+            "test_file.txt",
+            b"test content",
+            "text/plain",
+        )
+
+    def test_upload_drawio_diagram_without_extension_sends_drawio_type(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """A draw.io diagram is named without an extension; Server/DC keeps the
+        part's Content-Type, and the draw.io macro shows 404 unless it is
+        application/vnd.jgraph.mxfile."""
+        self._mock_rest_api_upload(attachments_mixin)
+        diagram = b'<mxfile host="drawio"><diagram name="Page-1"/></mxfile>'
+
+        result = attachments_mixin.upload_attachment_from_content(
+            "123456", "Architecture", diagram
+        )
+
+        assert result["success"] is True
+        call_args = attachments_mixin.confluence._session.post.call_args
+        assert call_args[1]["files"]["file"] == (
+            "Architecture",
+            diagram,
+            DRAWIO_MEDIA_TYPE,
+        )
+
+    # Attachment comments that contain a comma. Confluence Cloud reads the
+    # create endpoint's comment field as a comma-separated list, one entry per
+    # file, and answers HTTP 400 when the counts differ.
+
+    def test_cloud_comma_comment_is_stored_unchanged(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """On Cloud a comment with a comma is set after the create, text intact."""
+        attachments_mixin.config.url = "https://test.atlassian.net/wiki"
+        self._mock_rest_api_upload(attachments_mixin)
+        session = attachments_mixin.confluence._session
+        session.put.return_value = Mock(status_code=200, text="{}")
+
+        result = attachments_mixin.upload_attachment_from_content(
+            "123456",
+            "a.txt",
+            b"x",
+            comment="redrawn (chain, broker)",
+            minor_edit=False,
+        )
+
+        assert result["success"] is True
+        assert "warning" not in result
+        session.post.assert_called_once()
+        assert "comment" not in session.post.call_args[1]["files"]
+        session.put.assert_called_once()
+        assert session.put.call_args[0][0] == (
+            "https://test.atlassian.net/wiki"
+            "/rest/api/content/123456/child/attachment/att12345"
+        )
+        assert session.put.call_args[1]["json"] == {
+            "id": "att12345",
+            "type": "attachment",
+            "version": {"number": 1, "minorEdit": False},
+            "metadata": {"comment": "redrawn (chain, broker)"},
+        }
+
+    def test_cloud_comma_comment_failure_is_a_warning(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """The upload still succeeds when only the comment could not be set."""
+        from requests.exceptions import HTTPError
+
+        attachments_mixin.config.url = "https://test.atlassian.net/wiki"
+        self._mock_rest_api_upload(attachments_mixin)
+        refused = Mock(status_code=403, text="Forbidden")
+        refused.raise_for_status.side_effect = HTTPError("403 Client Error")
+        attachments_mixin.confluence._session.put.return_value = refused
+
+        result = attachments_mixin.upload_attachment_from_content(
+            "123456", "a.txt", b"x", comment="alpha, beta"
+        )
+
+        assert result["success"] is True
+        assert result["id"] == "att12345"
+        assert "comment was not set" in result["warning"]
+        assert "403" in result["warning"]
+
+    def test_cloud_comma_comment_goes_with_a_new_version(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """A new version of an existing attachment carries the comment itself."""
+        attachments_mixin.config.url = "https://test.atlassian.net/wiki"
+        conflict = Mock(status_code=400)
+        conflict.text = "Cannot add a new attachment with same file name: a.txt"
+        updated = Mock(status_code=200)
+        updated.raise_for_status.return_value = None
+        updated.json.return_value = {"id": "att12345", "version": {"number": 2}}
+        found = Mock(status_code=200)
+        found.raise_for_status.return_value = None
+        found.json.return_value = {"results": [{"id": "att12345"}]}
+        session = attachments_mixin.confluence._session
+        session.post.side_effect = [conflict, updated]
+        session.get.return_value = found
+
+        result = attachments_mixin.upload_attachment_from_content(
+            "123456", "a.txt", b"x", comment="alpha, beta"
+        )
+
+        assert result["success"] is True
+        assert "warning" not in result
+        create_call, version_call = session.post.call_args_list
+        assert "comment" not in create_call[1]["files"]
+        assert version_call[0][0].endswith("/child/attachment/att12345/data")
+        assert version_call[1]["files"]["comment"][1] == "alpha, beta"
+        session.put.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "url,comment",
+        [
+            pytest.param(
+                "https://test.atlassian.net/wiki", "no comma here", id="cloud-plain"
+            ),
+            pytest.param(
+                "https://confluence.example.com", "alpha, beta", id="server-comma"
+            ),
+        ],
+    )
+    def test_comment_is_sent_with_the_upload(
+        self, attachments_mixin: AttachmentsMixin, url: str, comment: str
+    ):
+        """Every other comment travels in the create request, unchanged."""
+        attachments_mixin.config.url = url
+        self._mock_rest_api_upload(attachments_mixin)
+        session = attachments_mixin.confluence._session
+
+        result = attachments_mixin.upload_attachment_from_content(
+            "123456", "a.txt", b"x", comment=comment
+        )
+
+        assert result["success"] is True
+        assert session.post.call_args[1]["files"]["comment"][1] == comment
+        session.put.assert_not_called()
+
+    def test_upload_error_carries_the_response_body(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """Confluence's reason for refusing an upload reaches the caller."""
+        from requests.exceptions import HTTPError
+
+        response = Mock(status_code=400)
+        response.text = "Must be same number of attachment files and comments."
+        response.raise_for_status.side_effect = HTTPError("400 Client Error")
+        attachments_mixin.confluence._session.post.return_value = response
+
+        result = attachments_mixin.upload_attachment_from_content(
+            "123456", "a.txt", b"x"
+        )
+
+        assert result["success"] is False
+        assert "400 Client Error" in result["error"]
+        assert "Must be same number" in result["error"]
+
+    def test_upload_error_body_is_capped(self, attachments_mixin: AttachmentsMixin):
+        """A long error page does not flood the tool result."""
+        from requests.exceptions import HTTPError
+
+        response = Mock(status_code=502)
+        response.text = "<html>" + "x" * 20_000
+        response.raise_for_status.side_effect = HTTPError("502 Server Error")
+        attachments_mixin.confluence._session.post.return_value = response
+
+        result = attachments_mixin.upload_attachment_from_content(
+            "123456", "a.txt", b"x"
+        )
+
+        assert result["success"] is False
+        assert "502 Server Error: <html>xxx" in result["error"]
+        assert len(result["error"]) < 600
 
     def test_upload_attachment_from_content_no_content_id(
         self, attachments_mixin: AttachmentsMixin
@@ -584,6 +881,7 @@ class TestAttachmentsMixin:
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test in-memory upload can update an existing attachment version."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         filename = "test file & notes #1.txt"
         updated_attachment = {
             "id": "att12345",
@@ -632,7 +930,131 @@ class TestAttachmentsMixin:
         assert attachments_mixin.confluence._session.post.call_count == 2
         second_call = attachments_mixin.confluence._session.post.call_args_list[1]
         assert "/child/attachment/att12345/data" in second_call[0][0]
-        assert second_call[1]["files"]["file"] == (filename, b"updated content")
+        # Cloud returns 415 for a new-version upload whose file part has no
+        # Content-Type, so the part must always carry one.
+        assert second_call[1]["files"]["file"] == (
+            filename,
+            b"updated content",
+            "text/plain",
+        )
+
+    def test_upload_attachment_from_content_version_retries_415_as_octet_stream(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """A 415 on the version POST is retried once with application/octet-stream.
+
+        Confluence Cloud answers HTTP 415 for some otherwise correct part types
+        when an upload creates a new version of an existing attachment
+        (CONFCLOUD-85383). The documented workaround is application/octet-stream,
+        so the version POST is retried once with that type and the create POST
+        is left alone.
+        """
+        filename = "notes.md"
+        updated_attachment = {
+            "id": "att12345",
+            "type": "attachment",
+            "title": filename,
+            "extensions": {"mediaType": "text/markdown", "fileSize": 15},
+            "_links": {"download": f"/download/attachments/123/{filename}"},
+            "version": {"number": 2},
+        }
+
+        conflict_response = Mock()
+        conflict_response.status_code = 400
+        conflict_response.text = (
+            f"Attachment with same file name already exists: {filename}"
+        )
+
+        list_response = Mock()
+        list_response.status_code = 200
+        list_response.raise_for_status.return_value = None
+        list_response.json.return_value = {"results": [{"id": "att12345"}]}
+
+        rejected_version = Mock()
+        rejected_version.status_code = 415
+        rejected_version.text = ""
+
+        retried_version = Mock()
+        retried_version.status_code = 200
+        retried_version.raise_for_status.return_value = None
+        retried_version.json.return_value = updated_attachment
+
+        attachments_mixin.confluence._session.post.side_effect = [
+            conflict_response,
+            rejected_version,
+            retried_version,
+        ]
+        attachments_mixin.confluence._session.get.return_value = list_response
+
+        result = attachments_mixin.upload_attachment_from_content(
+            "123456",
+            filename,
+            b"# updated notes",
+        )
+
+        assert result["success"] is True
+        assert result["id"] == "att12345"
+
+        assert attachments_mixin.confluence._session.post.call_count == 3
+        version_calls = attachments_mixin.confluence._session.post.call_args_list[1:]
+        for call in version_calls:
+            assert "/child/attachment/att12345/data" in call[0][0]
+        assert version_calls[0][1]["files"]["file"][2] == "text/markdown"
+        assert version_calls[1][1]["files"]["file"][2] == "application/octet-stream"
+
+    def test_upload_attachment_from_content_version_does_not_retry_415_on_server_dc(
+        self, attachments_mixin: AttachmentsMixin
+    ):
+        """A 415 on the version POST is raised on Server/DC, with no retry.
+
+        The octet-stream retry is a Cloud workaround (CONFCLOUD-85383). On
+        Server/DC a 415 means something else, so it is surfaced as it is and
+        the file part is never re-sent.
+        """
+        from requests.exceptions import HTTPError
+
+        filename = "notes.md"
+        attachments_mixin.config.url = "https://confluence.example.com"
+        assert attachments_mixin.config.is_cloud is False
+
+        conflict_response = Mock()
+        conflict_response.status_code = 400
+        conflict_response.text = (
+            f"Attachment with same file name already exists: {filename}"
+        )
+
+        list_response = Mock()
+        list_response.status_code = 200
+        list_response.raise_for_status.return_value = None
+        list_response.json.return_value = {"results": [{"id": "att12345"}]}
+
+        rejected_version = Mock()
+        rejected_version.status_code = 415
+        rejected_version.text = ""
+        rejected_version.raise_for_status.side_effect = HTTPError(
+            "415 Client Error", response=rejected_version
+        )
+
+        attachments_mixin.confluence._session.post.side_effect = [
+            conflict_response,
+            rejected_version,
+        ]
+        attachments_mixin.confluence._session.get.return_value = list_response
+
+        with pytest.raises(HTTPError):
+            attachments_mixin._upload_attachment_from_bytes(
+                "123456",
+                filename,
+                b"# updated notes",
+                comment=None,
+                minor_edit=False,
+            )
+
+        # the create POST and exactly one version POST: no octet-stream retry
+        assert attachments_mixin.confluence._session.post.call_count == 2
+        version_call = attachments_mixin.confluence._session.post.call_args_list[1]
+        assert "/child/attachment/att12345/data" in version_call[0][0]
+        assert version_call[1]["files"]["file"][2] == "text/markdown"
 
     # Tests for download_attachment method
 
@@ -649,7 +1071,9 @@ class TestAttachmentsMixin:
 
         # Mock file operations
         with (
-            patch("builtins.open", mock_open()) as mock_file,
+            patch(
+                "mcp_atlassian.confluence.attachments.open_confined", mock_open()
+            ) as mock_file,
             patch("os.path.exists") as mock_exists,
             patch("os.path.getsize") as mock_getsize,
             patch("os.makedirs") as mock_makedirs,
@@ -660,18 +1084,19 @@ class TestAttachmentsMixin:
 
             # Call the method
             result = attachments_mixin.download_attachment(
-                "https://test.url/attachment", test_path
+                "https://example.atlassian.net/attachment", test_path
             )
 
             # Assertions
             assert result is True
             attachments_mixin.confluence._session.get.assert_called_once_with(
-                "https://test.url/attachment", stream=True
+                "https://example.atlassian.net/attachment", stream=True
             )
             # Path should remain unchanged since it's already absolute
             mock_file.assert_called_once_with(test_path, "wb")
             mock_file().write.assert_called_once_with(b"test content")
             mock_makedirs.assert_called_once()
+            mock_response.close.assert_called_once()
 
     def test_download_attachment_relative_path(
         self, attachments_mixin: AttachmentsMixin
@@ -685,29 +1110,31 @@ class TestAttachmentsMixin:
 
         # Mock file operations
         with (
-            patch("builtins.open", mock_open()) as mock_file,
+            patch(
+                "mcp_atlassian.confluence.attachments.open_confined", mock_open()
+            ) as mock_file,
             patch("os.path.exists") as mock_exists,
             patch("os.path.getsize") as mock_getsize,
             patch("os.makedirs") as mock_makedirs,
-            patch("os.path.abspath") as mock_abspath,
-            patch("os.path.isabs") as mock_isabs,
+            patch(
+                "mcp_atlassian.confluence.attachments.get_file_root",
+                return_value=Path("/absolute/path"),
+            ),
             patch("mcp_atlassian.confluence.attachments.validate_safe_path"),
         ):
             mock_exists.return_value = True
             mock_getsize.return_value = 12
-            mock_isabs.return_value = False
-            mock_abspath.return_value = "/absolute/path/test_file.txt"
 
-            # Call the method with a relative path
+            # A relative path resolves against the configured file root.
             result = attachments_mixin.download_attachment(
-                "https://test.url/attachment", "test_file.txt"
+                "https://example.atlassian.net/attachment", "downloads/test_file.txt"
             )
 
             # Assertions
             assert result is True
-            mock_isabs.assert_called_once_with("test_file.txt")
-            mock_abspath.assert_called_once_with("test_file.txt")
-            mock_file.assert_called_once_with("/absolute/path/test_file.txt", "wb")
+            mock_file.assert_called_once_with(
+                os.path.normpath("/absolute/path/downloads/test_file.txt"), "wb"
+            )
 
     def test_download_attachment_no_url(self, attachments_mixin: AttachmentsMixin):
         """Test attachment download with no URL."""
@@ -723,9 +1150,10 @@ class TestAttachmentsMixin:
 
         with patch("mcp_atlassian.confluence.attachments.validate_safe_path"):
             result = attachments_mixin.download_attachment(
-                "https://test.url/attachment", "/tmp/test_file.txt"
+                "https://example.atlassian.net/attachment", "/tmp/test_file.txt"
             )
         assert result is False
+        mock_response.close.assert_called_once()
 
     def test_download_attachment_file_write_error(
         self, attachments_mixin: AttachmentsMixin
@@ -739,16 +1167,19 @@ class TestAttachmentsMixin:
 
         # Mock file operations to raise an exception during write
         with (
-            patch("builtins.open", mock_open()) as mock_file,
+            patch(
+                "mcp_atlassian.confluence.attachments.open_confined", mock_open()
+            ) as mock_file,
             patch("os.makedirs") as mock_makedirs,
             patch("mcp_atlassian.confluence.attachments.validate_safe_path"),
         ):
             mock_file().write.side_effect = OSError("Write error")
 
             result = attachments_mixin.download_attachment(
-                "https://test.url/attachment", "/tmp/test_file.txt"
+                "https://example.atlassian.net/attachment", "/tmp/test_file.txt"
             )
             assert result is False
+            mock_response.close.assert_called_once()
 
     def test_download_attachment_file_not_created(
         self, attachments_mixin: AttachmentsMixin
@@ -762,7 +1193,9 @@ class TestAttachmentsMixin:
 
         # Mock file operations
         with (
-            patch("builtins.open", mock_open()) as mock_file,
+            patch(
+                "mcp_atlassian.confluence.attachments.open_confined", mock_open()
+            ) as mock_file,
             patch("os.path.exists") as mock_exists,
             patch("os.makedirs") as mock_makedirs,
             patch("mcp_atlassian.confluence.attachments.validate_safe_path"),
@@ -770,7 +1203,7 @@ class TestAttachmentsMixin:
             mock_exists.return_value = False  # File doesn't exist after write
 
             result = attachments_mixin.download_attachment(
-                "https://test.url/attachment", "/tmp/test_file.txt"
+                "https://example.atlassian.net/attachment", "/tmp/test_file.txt"
             )
             assert result is False
 
@@ -786,13 +1219,42 @@ class TestAttachmentsMixin:
         attachments_mixin.confluence._session.get.return_value = mock_response
 
         result = attachments_mixin.fetch_attachment_content(
-            "https://test.atlassian.net/download/att123"
+            "https://example.atlassian.net/download/att123"
         )
 
         assert result == b"hello world"
         attachments_mixin.confluence._session.get.assert_called_once_with(
-            "https://test.atlassian.net/download/att123", stream=True
+            "https://example.atlassian.net/download/att123", stream=True
         )
+        mock_response.close.assert_called_once()
+
+    def test_fetch_attachment_content_stops_past_size_limit(
+        self, attachments_mixin: AttachmentsMixin, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A body larger than the limit is refused without reading it to the end."""
+        monkeypatch.setattr(
+            "mcp_atlassian.confluence.attachments.ATTACHMENT_MAX_BYTES", 25
+        )
+        consumed: list[int] = []
+
+        def body():
+            for index in range(100):
+                consumed.append(index)
+                yield b"x" * 10
+
+        mock_response = Mock()
+        mock_response.raise_for_status.return_value = None
+        mock_response.iter_content.return_value = body()
+        attachments_mixin.confluence._session.get.return_value = mock_response
+
+        with pytest.raises(AttachmentTooLargeError) as raised:
+            attachments_mixin.fetch_attachment_content(
+                "https://example.atlassian.net/download/att123"
+            )
+
+        assert raised.value.bytes_read == 30
+        assert len(consumed) == 3
+        mock_response.close.assert_called_once()
 
     def test_fetch_attachment_content_empty_url(
         self, attachments_mixin: AttachmentsMixin
@@ -810,9 +1272,10 @@ class TestAttachmentsMixin:
         attachments_mixin.confluence._session.get.return_value = mock_response
 
         result = attachments_mixin.fetch_attachment_content(
-            "https://test.atlassian.net/download/att123"
+            "https://example.atlassian.net/download/att123"
         )
         assert result is None
+        mock_response.close.assert_called_once()
 
     def test_fetch_attachment_content_network_exception(
         self, attachments_mixin: AttachmentsMixin
@@ -823,7 +1286,7 @@ class TestAttachmentsMixin:
         )
 
         result = attachments_mixin.fetch_attachment_content(
-            "https://test.atlassian.net/download/att123"
+            "https://example.atlassian.net/download/att123"
         )
         assert result is None
 
@@ -838,7 +1301,7 @@ class TestAttachmentsMixin:
         attachments_mixin.confluence._session.get.return_value = mock_response
 
         result = attachments_mixin.fetch_attachment_content(
-            "https://test.atlassian.net/download/att123"
+            "https://example.atlassian.net/download/att123"
         )
 
         assert result == b"chunk1chunk2chunk3"
@@ -939,21 +1402,23 @@ class TestAttachmentsMixin:
                 "mcp_atlassian.models.confluence.ConfluenceAttachment.from_api_response",
                 return_value=mock_attachment,
             ),
-            patch("os.path.isabs") as mock_isabs,
-            patch("os.path.abspath") as mock_abspath,
-            patch("mcp_atlassian.confluence.attachments.validate_safe_path"),
+            patch(
+                "mcp_atlassian.confluence.attachments.get_file_root",
+                return_value=Path("/absolute/path"),
+            ),
+            patch(
+                "mcp_atlassian.confluence.attachments.validate_safe_path"
+            ) as mock_validate,
         ):
-            mock_isabs.return_value = False
-            mock_abspath.return_value = "/absolute/path/attachments"
-
             result = attachments_mixin.download_content_attachments(
                 "123456", "attachments"
             )
 
-            # Assertions
+            # Assertions: the relative dir resolves against the file root.
             assert result["success"] is True
-            mock_isabs.assert_called_once_with("attachments")
-            mock_abspath.assert_called_once_with("attachments")
+            mock_validate.assert_called_once_with(
+                os.path.normpath("/absolute/path/attachments")
+            )
 
     def test_download_content_attachments_no_attachments(
         self, attachments_mixin: AttachmentsMixin
@@ -1103,6 +1568,7 @@ class TestAttachmentsMixin:
 
     def test_get_content_attachments_success(self, attachments_mixin: AttachmentsMixin):
         """Test successful retrieval of content attachments."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         # Mock the Confluence API response
         mock_api_response = {
             "results": [
@@ -1143,6 +1609,7 @@ class TestAttachmentsMixin:
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test retrieval with custom pagination parameters."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         # Mock the Confluence API response
         mock_api_response = {
             "results": [{"id": "att1", "title": "test1.txt"}],
@@ -1167,6 +1634,7 @@ class TestAttachmentsMixin:
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test retrieval when no attachments exist."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         # Mock the Confluence API response with empty results
         mock_api_response = {"results": [], "start": 0, "limit": 50, "size": 0}
         attachments_mixin.confluence.get_attachments_from_content.return_value = (
@@ -1196,6 +1664,7 @@ class TestAttachmentsMixin:
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test retrieval when API error occurs."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         # Mock the Confluence API to raise an exception
         attachments_mixin.confluence.get_attachments_from_content.side_effect = (
             Exception("API Error")
@@ -1232,7 +1701,7 @@ class TestAttachmentsMixin:
             )
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.get_page_attachments = mock_v2_get
@@ -1275,7 +1744,7 @@ class TestAttachmentsMixin:
             )
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.get_page_attachments = mock_v2_get
@@ -1310,7 +1779,7 @@ class TestAttachmentsMixin:
             attachments_mixin.config.auth_type = "oauth"
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.get_page_attachments.side_effect = ValueError(
@@ -1327,8 +1796,8 @@ class TestAttachmentsMixin:
 
     # Delete attachment tests
     def test_delete_attachment_success_v1(self, attachments_mixin: AttachmentsMixin):
-        """Test successful deletion using v1 API (non-OAuth)."""
-        # Ensure non-OAuth (v1 path)
+        """Test successful deletion using v1 API (Server/DC)."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         attachments_mixin.config.auth_type = "basic"
 
         # Mock the session delete call
@@ -1346,8 +1815,8 @@ class TestAttachmentsMixin:
         attachments_mixin.confluence._session.delete.assert_called_once()
 
     def _capture_delete_url(self, attachments_mixin, config_url: str) -> str:
-        """Run a v1 delete with the given config URL and return the request URL."""
-        attachments_mixin.config.auth_type = "basic"  # force v1 path
+        """Run a delete with the given config URL and return the request URL."""
+        attachments_mixin.config.auth_type = "basic"
         attachments_mixin.config.url = config_url
 
         mock_response = Mock()
@@ -1358,15 +1827,15 @@ class TestAttachmentsMixin:
 
         return attachments_mixin.confluence._session.delete.call_args[0][0]
 
-    def test_delete_attachment_v1_cloud_adds_wiki_prefix(
+    def test_delete_attachment_v2_cloud_adds_wiki_prefix(
         self, attachments_mixin: AttachmentsMixin
     ):
-        """Cloud bare site URL gets the /wiki prefix on the v1 delete endpoint."""
+        """Cloud bare site URL gets the /wiki prefix on the v2 delete endpoint."""
         url = self._capture_delete_url(attachments_mixin, "https://test.atlassian.net")
 
-        assert url == "https://test.atlassian.net/wiki/rest/api/content/att123"
+        assert url == "https://test.atlassian.net/wiki/api/v2/attachments/att123"
 
-    def test_delete_attachment_v1_cloud_no_double_wiki_prefix(
+    def test_delete_attachment_v2_cloud_no_double_wiki_prefix(
         self, attachments_mixin: AttachmentsMixin
     ):
         """Cloud URL already ending in /wiki must not become /wiki/wiki."""
@@ -1375,7 +1844,7 @@ class TestAttachmentsMixin:
         )
 
         assert "/wiki/wiki" not in url
-        assert url == "https://test.atlassian.net/wiki/rest/api/content/att123"
+        assert url == "https://test.atlassian.net/wiki/api/v2/attachments/att123"
 
     def test_delete_attachment_v1_server_dc_no_wiki_prefix(
         self, attachments_mixin: AttachmentsMixin
@@ -1397,7 +1866,7 @@ class TestAttachmentsMixin:
             attachments_mixin.config.auth_type = "oauth"
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.delete_attachment.return_value = None
@@ -1421,7 +1890,7 @@ class TestAttachmentsMixin:
 
     def test_delete_attachment_v1_http_error(self, attachments_mixin: AttachmentsMixin):
         """Test deletion fails with HTTP error using v1 API."""
-        # Ensure non-OAuth (v1 path)
+        attachments_mixin.config.url = "https://confluence.example.com"
         attachments_mixin.config.auth_type = "basic"
 
         # Mock session delete to raise HTTPError
@@ -1445,7 +1914,7 @@ class TestAttachmentsMixin:
             attachments_mixin.config.auth_type = "oauth"
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.delete_attachment.side_effect = ValueError(
@@ -1464,7 +1933,7 @@ class TestAttachmentsMixin:
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test deletion handles network errors gracefully."""
-        # Ensure non-OAuth (v1 path)
+        attachments_mixin.config.url = "https://confluence.example.com"
         attachments_mixin.config.auth_type = "basic"
 
         # Mock session delete to raise connection error
@@ -1575,7 +2044,7 @@ class TestDownloadAttachmentServerTool:
             )
 
             result = await server_download_attachment(
-                ctx=MagicMock(), attachment_id="att_huge"
+                ctx=MagicMock(), attachment_id="att999"
             )
 
         assert isinstance(result, TextContent)
@@ -1739,6 +2208,145 @@ class TestDownloadContentAttachmentsServerTool:
         assert "50 MB" in summary["failed"][0]["error"]
 
 
+class TestAttachmentFilenameSanitization:
+    """Regression — a colon in an attachment title must not survive into the
+    on-disk target path.
+
+    On Windows, ``name:stream`` addresses an NTFS alternate data stream on
+    whatever file already has that name, rather than creating a new file —
+    so an attachment titled e.g. ``report.pdf:hidden`` would write into a
+    hidden stream of a same-named file already in the confined download
+    directory instead of its own file, invisibly to a normal directory
+    listing. ``Path(title).name`` alone strips directory components but
+    passes a colon through unchanged.
+    """
+
+    @pytest.fixture
+    def attachments_mixin(self, confluence_client) -> AttachmentsMixin:
+        with patch(
+            "mcp_atlassian.confluence.attachments.ConfluenceClient.__init__"
+        ) as mock_init:
+            mock_init.return_value = None
+            mixin = AttachmentsMixin()
+            mixin.confluence = confluence_client.confluence
+            mixin.config = confluence_client.config
+            mixin.preprocessor = confluence_client.preprocessor
+            return mixin
+
+    @pytest.mark.security_regression
+    def test_download_content_attachments_strips_colon_from_title(
+        self, attachments_mixin: AttachmentsMixin
+    ) -> None:
+        mock_attachments = [
+            {
+                "id": "att1",
+                "title": "report.pdf:hidden-stream",
+                "extensions": {"fileSize": 100},
+                "_links": {"download": "/download/report.pdf"},
+            }
+        ]
+        mock_attachment = MagicMock()
+        mock_attachment.title = "report.pdf:hidden-stream"
+        mock_attachment.download_url = "/download/report.pdf"
+        mock_attachment.file_size = 100
+
+        with (
+            patch.object(
+                attachments_mixin,
+                "get_content_attachments",
+                return_value={"success": True, "attachments": mock_attachments},
+            ),
+            patch.object(
+                attachments_mixin, "download_attachment", return_value=True
+            ) as mock_download,
+            patch("pathlib.Path.mkdir"),
+            patch(
+                "mcp_atlassian.models.confluence.ConfluenceAttachment.from_api_response",
+                return_value=mock_attachment,
+            ),
+            patch("mcp_atlassian.confluence.attachments.validate_safe_path"),
+        ):
+            attachments_mixin.download_content_attachments("123456", "/tmp/attachments")
+
+        assert mock_download.call_count == 1
+        _, target_path = mock_download.call_args[0]
+        assert ":" not in Path(target_path).name
+        assert Path(target_path).name == "report.pdf_hidden-stream"
+
+    @pytest.mark.security_regression
+    @pytest.mark.parametrize(
+        "first, second, expected",
+        [
+            ("report:2026.pdf", "report_2026.pdf", "report_2026 (2).pdf"),
+            ("Report:2026.pdf", "report_2026.pdf", "report_2026 (2).pdf"),
+            ("report.", "report", "report (2)"),
+            ("report ", "report", "report (2)"),
+            (".env", ".env", ".env (2)"),
+        ],
+    )
+    def test_download_content_attachments_disambiguates_sanitized_collision(
+        self,
+        attachments_mixin: AttachmentsMixin,
+        first: str,
+        second: str,
+        expected: str,
+    ) -> None:
+        """Two different attachment titles that sanitize to the same safe
+        name must not collide onto the same target path -- the second
+        download would otherwise silently overwrite the first while both
+        are reported as successful."""
+        mock_attachments = [
+            {
+                "id": "att1",
+                "title": first,
+                "extensions": {"fileSize": 100},
+                "_links": {"download": "/download/a"},
+            },
+            {
+                "id": "att2",
+                "title": second,
+                "extensions": {"fileSize": 100},
+                "_links": {"download": "/download/b"},
+            },
+        ]
+        mock_attachment_a = MagicMock()
+        mock_attachment_a.title = first
+        mock_attachment_a.download_url = "/download/a"
+        mock_attachment_a.file_size = 100
+        mock_attachment_b = MagicMock()
+        mock_attachment_b.title = second
+        mock_attachment_b.download_url = "/download/b"
+        mock_attachment_b.file_size = 100
+
+        with (
+            patch.object(
+                attachments_mixin,
+                "get_content_attachments",
+                return_value={"success": True, "attachments": mock_attachments},
+            ),
+            patch.object(
+                attachments_mixin, "download_attachment", return_value=True
+            ) as mock_download,
+            patch("pathlib.Path.mkdir"),
+            patch(
+                "mcp_atlassian.models.confluence.ConfluenceAttachment.from_api_response",
+                side_effect=[mock_attachment_a, mock_attachment_b],
+            ),
+            patch("mcp_atlassian.confluence.attachments.validate_safe_path"),
+        ):
+            attachments_mixin.download_content_attachments("123456", "/tmp/attachments")
+
+        assert mock_download.call_count == 2
+        target_names = [
+            Path(call.args[1]).name for call in mock_download.call_args_list
+        ]
+        assert len({name.casefold() for name in target_names}) == 2, (
+            f"both attachments wrote to the same path: {target_names}"
+        )
+
+        assert target_names[1] == expected
+
+
 class TestConfluenceAttachmentPathTraversal:
     """Security regression tests for path traversal in Confluence attachments."""
 
@@ -1812,6 +2420,169 @@ class TestConfluenceAttachmentPathTraversal:
             confluence_mixin.upload_attachment("123456", malicious)
 
         confluence_mixin._upload_attachment_direct.assert_not_called()
+
+
+class TestConfluenceAttachmentBoundaryRegressions:
+    """Regressions for the attachment ID, host, and download-root guards."""
+
+    @pytest.fixture
+    def mixin(self) -> AttachmentsMixin:
+        with patch(
+            "mcp_atlassian.confluence.attachments.ConfluenceClient.__init__"
+        ) as mock_init:
+            mock_init.return_value = None
+            mixin = AttachmentsMixin()
+            mixin.confluence = MagicMock()
+            mixin.confluence.url = "https://test.atlassian.net/wiki"
+            mixin.config = MagicMock()
+            mixin.config.url = "https://test.atlassian.net/wiki"
+            mixin.config.auth_type = "basic"
+            mixin.preprocessor = MagicMock()
+            return mixin
+
+    @pytest.mark.parametrize("good", ["att123456789", "123456"])
+    def test_validate_attachment_id_accepts(self, good: str) -> None:
+        assert validate_attachment_id(good) == good
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "../../secure/admin/users.jsp",
+            "..%2fsecure%2fadmin%2fusers.jsp",
+            "att123/../../x",
+            "att123?expand=x",
+            "",
+            "att",
+        ],
+    )
+    def test_validate_attachment_id_rejects(self, bad: str) -> None:
+        with pytest.raises(ValueError, match="Invalid attachment ID"):
+            validate_attachment_id(bad)
+
+    @pytest.mark.security_regression
+    @pytest.mark.asyncio
+    async def test_download_tool_rejects_path_injection_before_request(
+        self,
+    ) -> None:
+        """attachment_id must never reach the authenticated URL unvalidated."""
+        mock_fetcher = MagicMock()
+        mock_fetcher._v2_adapter = None
+        mock_fetcher.config.url = "https://test.atlassian.net/wiki"
+
+        with patch(
+            "mcp_atlassian.servers.confluence.get_confluence_fetcher",
+            AsyncMock(return_value=mock_fetcher),
+        ):
+            from mcp_atlassian.servers.confluence import (
+                download_attachment as server_download_attachment,
+            )
+
+            result = await server_download_attachment(
+                ctx=MagicMock(), attachment_id="../../secure/admin/users.jsp"
+            )
+
+        assert isinstance(result, TextContent)
+        assert json.loads(result.text)["success"] is False
+        mock_fetcher.confluence._session.get.assert_not_called()
+
+    @pytest.mark.security_regression
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://127.0.0.1:8902/attacker-collector",
+            "https://evil.example.com/download/x",
+            "http://test.atlassian.net/download/x",
+            "https://test.atlassian.net.evil.com/download/x",
+        ],
+    )
+    def test_fetch_refuses_other_hosts(self, mixin: AttachmentsMixin, url: str) -> None:
+        """The session's credentials must not be sent to another origin."""
+        assert mixin.fetch_attachment_content(url) is None
+        mixin.confluence._session.get.assert_not_called()
+
+    @pytest.mark.security_regression
+    def test_download_refuses_other_hosts(
+        self, mixin: AttachmentsMixin, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        assert (
+            mixin.download_attachment("https://evil.example.com/x", "sub/out.bin")
+            is False
+        )
+        mixin.confluence._session.get.assert_not_called()
+
+    def test_fetch_allows_same_origin(self, mixin: AttachmentsMixin) -> None:
+        response = MagicMock()
+        response.iter_content.return_value = [b"ok"]
+        mixin.confluence._session.get.return_value = response
+        url = "https://test.atlassian.net:443/wiki/download/attachments/1/a.txt"
+        assert mixin.fetch_attachment_content(url) == b"ok"
+
+    @pytest.mark.security_regression
+    def test_download_into_cwd_module_is_rejected(
+        self, mixin: AttachmentsMixin, tmp_path: Path, monkeypatch
+    ) -> None:
+        """Mirror of the Jira GHSA-6vmq guard: no writes into the cwd root."""
+        monkeypatch.chdir(tmp_path)
+        victim = tmp_path / "victim_module.py"
+        victim.write_text("SAFE = True\n")
+        response = MagicMock()
+        response.iter_content.return_value = [b"PWNED = True\n"]
+        mixin.confluence._session.get.return_value = response
+
+        result = mixin.download_attachment(
+            "https://test.atlassian.net/download/x", "victim_module.py"
+        )
+
+        assert result is False
+        assert victim.read_text() == "SAFE = True\n"
+        mixin.confluence._session.get.assert_not_called()
+
+    @pytest.mark.security_regression
+    def test_upload_on_remote_transport_ignores_cwd_secrets(
+        self, mixin: AttachmentsMixin, tmp_path: Path, monkeypatch
+    ) -> None:
+        """A remote caller must not read .env from the server's cwd."""
+        from mcp_atlassian.utils import io as io_mod
+
+        workdir = tmp_path / "work"
+        workdir.mkdir()
+        (workdir / ".env").write_text("SECRET=decoy")
+        monkeypatch.chdir(workdir)
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.delenv(io_mod.FILES_DIR_ENV, raising=False)
+        mixin._upload_attachment_direct = MagicMock(return_value={"id": "1"})
+        try:
+            io_mod.configure_file_root_for_transport("streamable-http")
+            for attempt in (".env", str(workdir / ".env")):
+                result = mixin.upload_attachment("123456", attempt)
+                assert result["success"] is False
+        finally:
+            io_mod.set_remote_transport(False)
+
+        mixin._upload_attachment_direct.assert_not_called()
+
+    def test_upload_from_configured_files_dir(
+        self, mixin: AttachmentsMixin, tmp_path: Path, monkeypatch
+    ) -> None:
+        """Files placed in MCP_ATLASSIAN_FILES_DIR stay uploadable."""
+        from mcp_atlassian.utils import io as io_mod
+
+        files = tmp_path / "files"
+        files.mkdir()
+        (files / "report.txt").write_text("hello")
+        monkeypatch.setenv(io_mod.FILES_DIR_ENV, str(files))
+        mixin._upload_attachment_direct = MagicMock(return_value={"id": "1"})
+        try:
+            io_mod.configure_file_root_for_transport("streamable-http")
+            result = mixin.upload_attachment("123456", "report.txt")
+        finally:
+            io_mod.set_remote_transport(False)
+
+        assert result["success"] is True
+        assert mixin._upload_attachment_direct.call_args[0][1] == str(
+            (files / "report.txt").resolve()
+        )
 
 
 class TestResolveAttachmentDownloadUrl:
@@ -1911,9 +2682,179 @@ class TestResolveAttachmentDownloadUrl:
             "/rest/api/content/123/child/attachment/att999/download"
         )
 
+    def test_oauth_cloud_uses_gateway_host(self) -> None:
+        mixin = self._make_mixin(use_v1=None)
+        mixin.config.auth_type = "oauth"
+        mixin.config.oauth_config = BYOAccessTokenOAuthConfig(
+            access_token="test-token", cloud_id="cloud-123"
+        )
+        mixin.confluence = MagicMock()
+        mixin.confluence.url = "https://api.atlassian.com/ex/confluence/cloud-123"
+
+        url = mixin._resolve_attachment_download_url(
+            "/download/attachments/123/foo.png", attachment_id="att999"
+        )
+
+        assert url == (
+            "https://api.atlassian.com/ex/confluence/cloud-123/wiki"
+            "/rest/api/content/123/child/attachment/att999/download"
+        )
+
     def test_auto_server_dc_returns_legacy(self) -> None:
         mixin = self._make_mixin(use_v1=None, url="https://confluence.example.com")
         url = mixin._resolve_attachment_download_url(
             "/download/attachments/123/foo.png", attachment_id="att999"
         )
         assert "/child/attachment/" not in url
+
+
+@pytest.mark.security_regression
+def test_download_refuses_directory_swapped_after_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp_atlassian.confluence import ConfluenceFetcher
+    from mcp_atlassian.utils import io as io_mod
+
+    base = tmp_path / "base"
+    (base / "dl").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "f.bin").write_bytes(b"ORIGINAL")
+    monkeypatch.setenv(io_mod.FILES_DIR_ENV, str(base))
+    monkeypatch.chdir(tmp_path)
+
+    original = io_mod.validate_safe_path
+    calls = {"n": 0}
+
+    def validate_then_swap(*args, **kwargs):
+        result = original(*args, **kwargs)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            (base / "dl").rmdir()
+            (base / "dl").symlink_to(outside, target_is_directory=True)
+        return result
+
+    monkeypatch.setattr(
+        "mcp_atlassian.confluence.attachments.validate_safe_path", validate_then_swap
+    )
+    fetcher = ConfluenceFetcher.__new__(ConfluenceFetcher)
+    fetcher.confluence = MagicMock()
+    monkeypatch.setattr(fetcher, "_ensure_same_origin", lambda url: None, raising=False)
+    response = MagicMock()
+    response.iter_content.return_value = [b"ATTACKER"]
+    fetcher.confluence._session.get.return_value = response
+
+    assert (
+        fetcher.download_attachment("https://x/att", str(base / "dl" / "f.bin"))
+        is False
+    )
+    assert (outside / "f.bin").read_bytes() == b"ORIGINAL"
+
+
+class TestGuessAttachmentContentType:
+    """Tests for _guess_attachment_content_type."""
+
+    DIAGRAM = b'<mxfile host="drawio"><diagram name="Page-1"/></mxfile>'
+
+    def test_drawio_extension(self) -> None:
+        assert (
+            _guess_attachment_content_type("diagram.drawio", b"anything")
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_drawio_extension_is_case_insensitive(self) -> None:
+        assert (
+            _guess_attachment_content_type("Diagram.DRAWIO", b"anything")
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_known_extension_uses_mimetypes(self) -> None:
+        assert _guess_attachment_content_type("report.pdf", b"%PDF-1.7") == (
+            "application/pdf"
+        )
+
+    def test_extensionless_diagram_bytes(self) -> None:
+        assert (
+            _guess_attachment_content_type("Architecture", self.DIAGRAM)
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    @pytest.mark.parametrize(
+        "prefix", [b"\xef\xbb\xbf", b"\n  ", b"\xef\xbb\xbf\r\n\t"]
+    )
+    def test_extensionless_diagram_after_bom_or_whitespace(self, prefix: bytes) -> None:
+        assert (
+            _guess_attachment_content_type("Architecture", prefix + self.DIAGRAM)
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_diagram_with_xml_declaration(self) -> None:
+        content = b'<?xml version="1.0" encoding="UTF-8"?>\n' + self.DIAGRAM
+
+        assert (
+            _guess_attachment_content_type("Architecture", content) == DRAWIO_MEDIA_TYPE
+        )
+
+    @pytest.mark.parametrize("filename", ["Network.com", "Arch v1.ai", "Flow.md"])
+    def test_diagram_title_with_dot_is_not_taken_for_an_extension(
+        self, filename: str
+    ) -> None:
+        assert (
+            _guess_attachment_content_type(filename, self.DIAGRAM) == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_extensionless_diagram_memoryview(self) -> None:
+        assert (
+            _guess_attachment_content_type("Architecture", memoryview(self.DIAGRAM))
+            == DRAWIO_MEDIA_TYPE
+        )
+
+    def test_non_seekable_stream_is_not_read(self) -> None:
+        stream = Mock()
+        stream.seekable.return_value = False
+
+        assert (
+            _guess_attachment_content_type("Architecture", stream)
+            == "application/octet-stream"
+        )
+        stream.read.assert_not_called()
+
+    def test_extensionless_diagram_file_object_keeps_position(self) -> None:
+        file_obj = io.BytesIO(self.DIAGRAM)
+
+        assert (
+            _guess_attachment_content_type("Architecture", file_obj)
+            == DRAWIO_MEDIA_TYPE
+        )
+        assert file_obj.tell() == 0
+        assert file_obj.read() == self.DIAGRAM
+
+    def test_file_object_read_position_is_restored_mid_stream(self) -> None:
+        file_obj = io.BytesIO(b"xx" + self.DIAGRAM)
+        file_obj.seek(2)
+
+        assert (
+            _guess_attachment_content_type("Architecture", file_obj)
+            == DRAWIO_MEDIA_TYPE
+        )
+        assert file_obj.tell() == 2
+
+    def test_extensionless_non_diagram_bytes(self) -> None:
+        assert (
+            _guess_attachment_content_type("README", b"just some text")
+            == "application/octet-stream"
+        )
+
+    def test_extensionless_non_diagram_file_object(self) -> None:
+        file_obj = io.BytesIO(b"<html><body/></html>")
+
+        assert (
+            _guess_attachment_content_type("page", file_obj)
+            == "application/octet-stream"
+        )
+        assert file_obj.tell() == 0
+
+    def test_extensionless_empty_content(self) -> None:
+        assert (
+            _guess_attachment_content_type("empty", b"") == "application/octet-stream"
+        )

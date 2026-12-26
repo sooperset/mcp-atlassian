@@ -8,6 +8,7 @@ import requests
 
 from ..models.jira import JiraSprint
 from ..utils import parse_date
+from ..utils.urls import path_segment
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -33,7 +34,7 @@ class SprintsMixin(JiraClient):
         """
         try:
             sprints = self.jira.get_all_sprints_from_board(
-                board_id=board_id,
+                board_id=path_segment(board_id),
                 state=state,
                 start=start,
                 limit=limit,
@@ -113,7 +114,7 @@ class SprintsMixin(JiraClient):
             return None
         try:
             updated_sprint = self.jira.update_partially_sprint(
-                sprint_id=sprint_id,
+                sprint_id=path_segment(sprint_id),
                 data=data,
             )
 
@@ -144,7 +145,7 @@ class SprintsMixin(JiraClient):
             requests.HTTPError: If the API call fails.
         """
         self.jira.post(
-            f"rest/agile/1.0/sprint/{sprint_id}/issue",
+            f"rest/agile/1.0/sprint/{path_segment(sprint_id)}/issue",
             data={"issues": issue_keys},
         )
         return True

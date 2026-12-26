@@ -13,20 +13,122 @@ Internal-only guard (JIRA_INTERNAL_ONLY_PROJECTS) coverage map:
   no production caller (the transition path uses
   TransitionsMixin._add_comment_to_transition_data, whose caller is
   guarded), and update_issue never emits an update.comment block.
+- Scope: the setting names whole *projects*, but the customer-visibility
+  risk it exists for is per *issue* — only a JSM customer request has a
+  portal view. add_comment therefore exempts issues in a guarded project
+  that are not requests (see _is_servicedesk_request), because the
+  ServiceDesk comment API they would need does not exist for them. The same
+  classification lets an explicit ``public`` on any project fall back to an
+  ordinary comment only when the issue is definitely not a request.
+- Non-request is not "no audience": Jira stores an ordinary comment as
+  customer-visible (jsdPublic true), and it shows on the portal if the issue
+  later gets a request type. So ``public=False`` on a non-request posts the
+  ordinary comment with the ``sd.public.comment`` internal property. In a
+  guarded project an omitted ``public`` does too, and ``public=True`` is
+  refused there as it is on a request.
 """
 
 import logging
+import re
 from typing import Any
 
-from ..models.jira.adf import adf_to_text
+from requests.exceptions import HTTPError
+
+from ..models.jira.adf import adf_to_text, merge_adf_with_preserved_media
 from ..utils import parse_date
+from ..utils.urls import path_segment
 from .client import JiraClient
+from .config import normalize_project_key
+from .scope import allowed_project_keys
 
 logger = logging.getLogger("mcp-jira")
+
+_CANONICAL_ISSUE_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-\d+$")
+
+# The comment property JSM reads to mark a comment internal. Accepted on
+# create by the platform comment API, v2 and v3 alike.
+_INTERNAL_NOTE_PROPERTY = {"key": "sd.public.comment", "value": {"internal": True}}
+
+
+def _http_status(exc: BaseException) -> int | None:
+    """Extract the HTTP status code from an exception, if it carries one.
+
+    Preferred over matching on ``str(exc)``: an HTTPError raised for a
+    response with an empty body stringifies to ``""``, so a substring test
+    silently misses the status it is looking for.
+
+    Args:
+        exc: The exception to inspect.
+
+    Returns:
+        The HTTP status code, or None if the exception does not carry one.
+    """
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return status if isinstance(status, int) else None
 
 
 class CommentsMixin(JiraClient):
     """Mixin for Jira comment operations."""
+
+    @staticmethod
+    def _is_canonical_issue_key(issue_key: str) -> bool:
+        """Return whether an issue key is already in canonical form.
+
+        Canonical means normalization would not change it, it carries no
+        whitespace, and it matches ``PROJECT-123``. A 404 from the request
+        probe is only evidence about the spelling that was probed, so only a
+        canonical key may be classified as "not a customer request".
+
+        Args:
+            issue_key: The caller-provided Jira issue key.
+
+        Returns:
+            True if the key is canonical.
+        """
+        normalized = normalize_project_key(issue_key)
+        project, separator, suffix = normalized.partition("-")
+        canonical = (
+            f"{normalize_project_key(project)}-{normalize_project_key(suffix)}"
+            if separator
+            else normalized
+        )
+        return (
+            issue_key == canonical
+            and not any(char.isspace() for char in canonical)
+            and _CANONICAL_ISSUE_KEY_RE.fullmatch(canonical) is not None
+        )
+
+    @classmethod
+    def _require_canonical_guarded_issue_key(cls, issue_key: str) -> str:
+        """Reject ambiguous issue keys before relaxing an internal-only guard.
+
+        The guard deliberately normalizes project keys so padded or invisible
+        input cannot evade protection. The request probe and the later Jira
+        write must not then use that original, different spelling: a 404 for
+        the malformed spelling is not evidence that the canonical issue is not
+        a customer request.
+
+        This check is only used after the issue has matched an internal-only
+        project. Unlisted projects retain their existing behavior.
+
+        Args:
+            issue_key: The caller-provided Jira issue key.
+
+        Returns:
+            The unchanged, canonical issue key.
+
+        Raises:
+            ValueError: If normalization would change the key, or if whitespace
+                remains in it.
+        """
+        if not cls._is_canonical_issue_key(issue_key):
+            raise ValueError(
+                f"Issue key {issue_key!r} belongs to an internal-only project "
+                "but is not canonical. Malformed, padded, lowercase, "
+                "whitespace, or invisible-character variants are rejected "
+                "before checking whether the issue is a JSM customer request."
+            )
+        return issue_key
 
     def get_issue_comments(
         self, issue_key: str, limit: int = 50
@@ -45,7 +147,7 @@ class CommentsMixin(JiraClient):
             Exception: If there is an error getting comments
         """
         try:
-            comments = self.jira.issue_get_comments(issue_key)
+            comments = self.jira.issue_get_comments(path_segment(issue_key))
 
             if not isinstance(comments, dict):
                 msg = f"Unexpected return value type from `jira.issue_get_comments`: {type(comments)}"
@@ -77,6 +179,75 @@ class CommentsMixin(JiraClient):
         except Exception as e:
             logger.error(f"Error getting comments for issue {issue_key}: {str(e)}")
             raise Exception(f"Error getting comments: {str(e)}") from e
+
+    def _is_servicedesk_request(self, issue_key: str) -> bool:
+        """Check whether an issue is a JSM customer request.
+
+        JIRA_INTERNAL_ONLY_PROJECTS names whole projects, but only a JSM
+        customer request has a portal view and customer participants. An
+        issue raised internally in the same project — an agent-created Task
+        or Sub-task, say — has no portal presence, so an ordinary Jira
+        comment on it does not reach a customer while it stays that way.
+
+        The distinction matters because the guard would otherwise leave no
+        way to comment on such an issue at all: ``public=False`` posts via
+        ``rest/servicedeskapi/request/<key>/comment``, which does not exist
+        for a non-request, while ``public=True`` or an omitted ``public`` is
+        refused by :meth:`_enforce_internal_only_add`.
+
+        The same holds for an explicit ``public`` on any project: the
+        ServiceDesk comment API it routes to does not exist for a
+        non-request, so the comment takes the ordinary path, and
+        ``public=False`` marks it internal with a comment property.
+
+        Fails closed. Only an explicit 404 counts as a negative; every other
+        outcome — 403, 5xx, timeout, unexpected body — reports True so the
+        guard and the ServiceDesk routing stay in force. add_comment calls
+        this only when ``public`` is set or the project is listed in
+        JIRA_INTERNAL_ONLY_PROJECTS, so an ordinary comment never pays the
+        extra round-trip.
+
+        Args:
+            issue_key: The issue key (e.g. 'PROJ-123')
+
+        Returns:
+            True if the issue is a JSM customer request, or if that could
+            not be established. False only on a definite 404.
+        """
+        try:
+            response = self.jira.get(
+                f"rest/servicedeskapi/request/{path_segment(issue_key)}",
+                headers={
+                    **self.jira.default_headers,
+                    "X-ExperimentalApi": "opt-in",
+                },
+            )
+        except HTTPError as exc:
+            if _http_status(exc) == 404:
+                logger.info(
+                    f"{issue_key} is not a JSM customer request; the comment "
+                    "uses the ordinary Jira comment path."
+                )
+                return False
+            logger.warning(
+                f"Could not establish whether {issue_key} is a JSM customer "
+                f"request; treating it as one (fail closed): {exc}"
+            )
+            return True
+        except Exception as exc:
+            logger.warning(
+                f"Could not establish whether {issue_key} is a JSM customer "
+                f"request; treating it as one (fail closed): {exc}"
+            )
+            return True
+
+        if isinstance(response, dict) and response.get("issueId"):
+            return True
+        logger.warning(
+            f"ServiceDesk API returned no issueId for {issue_key}; treating "
+            "it as a customer request (fail closed)."
+        )
+        return True
 
     def _enforce_internal_only_add(self, issue_key: str, public: bool | None) -> None:
         """Reject add_comment calls that would post client-visible content
@@ -139,7 +310,10 @@ class CommentsMixin(JiraClient):
                 cannot be verified is refused rather than allowed through.
         """
         try:
-            url = f"rest/servicedeskapi/request/{issue_key}/comment/{comment_id}"
+            url = (
+                "rest/servicedeskapi/request/"
+                f"{path_segment(issue_key)}/comment/{path_segment(comment_id)}"
+            )
             headers = {
                 **self.jira.default_headers,
                 "X-ExperimentalApi": "opt-in",
@@ -164,6 +338,34 @@ class CommentsMixin(JiraClient):
                 f"{issue_key} is in an internal-only project): {e}"
             ) from e
 
+    def _ensure_comment_on_issue(self, issue_key: str, comment_id: str) -> None:
+        """Refuse a comment ID that belongs to another issue.
+
+        The project checks (JIRA_PROJECTS_FILTER, JIRA_INTERNAL_ONLY_PROJECTS)
+        look at ``issue_key``; they hold only if the comment is on that issue.
+        The comment's ``self`` URL names the issue that owns it. The refusal
+        reads the same whether the comment is missing or on another issue.
+        """
+        if not self.config.internal_only_projects and not allowed_project_keys(
+            self.config
+        ):
+            return
+        not_found = ValueError(
+            f"Comment {comment_id} was not found on issue {issue_key}."
+        )
+        try:
+            issue = self.jira.issue(path_segment(issue_key), fields="project")
+            comment = self.jira.issue_get_comment(
+                path_segment(issue_key), path_segment(comment_id)
+            )
+            owner = re.search(r"/issue/([^/]+)/comment/", str(comment["self"]))
+            issue_refs = {str(issue.get("id")), str(issue.get("key"))}
+        except Exception as e:  # noqa: BLE001 - any failure refuses the edit
+            logger.warning(f"Could not resolve comment {comment_id!r}: {e}")
+            raise not_found from None
+        if owner is None or owner.group(1) not in issue_refs:
+            raise not_found
+
     def _enforce_internal_only_edit(self, issue_key: str, comment_id: str) -> None:
         """Reject edit_comment calls that would modify a public comment on a
         project listed in JIRA_INTERNAL_ONLY_PROJECTS.
@@ -181,9 +383,10 @@ class CommentsMixin(JiraClient):
             ValueError: If the project is internal-only and the target
                 comment is currently public
         """
-        if not self._is_internal_only_project(issue_key):
+        guarded_key = self._internal_only_issue_key(issue_key)
+        if guarded_key is None:
             return
-        if self._fetch_servicedesk_comment_is_public(issue_key, comment_id):
+        if self._fetch_servicedesk_comment_is_public(guarded_key, comment_id):
             raise ValueError(
                 f"Comment {comment_id} on issue {issue_key} is PUBLIC "
                 f"(customer-visible). {issue_key}'s project is configured "
@@ -208,26 +411,78 @@ class CommentsMixin(JiraClient):
             comment: Comment text to add (in Markdown format)
             visibility: (optional) Restrict comment visibility
                 (e.g. {"type":"group","value":"jira-users"})
-            public: (optional) For JSM issues only. True for
+            public: (optional) For JSM customer requests. True for
                 customer-visible, False for internal/agent-only. Posted
                 via the ServiceDesk API as a raw string; Jira Cloud
                 renders it server-side and stores ADF (markdown observed
                 to render on Cloud, but without the client-side
                 markdown→ADF guarantees of the regular comment path).
-                Cannot be combined with visibility. If issue_key's
+                Cannot be combined with visibility on a request. If
+                issue_key is definitely not a JSM customer request, the
+                comment posts through the ordinary path (visibility then
+                applies as usual); public=False also sets the
+                sd.public.comment property so the comment stays internal
+                if the issue later becomes a request. If issue_key's
                 project is listed in JIRA_INTERNAL_ONLY_PROJECTS, only
-                public=False is accepted.
+                public=False is accepted on a request; on a non-request
+                public=True is refused and an omitted public is marked
+                internal too.
 
         Returns:
             The created comment details
 
         Raises:
-            ValueError: If both public and visibility are set, or if
-                issue_key's project is internal-only and public is not
-                exactly False
+            ValueError: If both public and visibility are set on a JSM
+                request, or if issue_key's project is internal-only and
+                either the issue is a request and public is not exactly
+                False, or public is True
             Exception: If there is an error adding the comment
         """
-        self._enforce_internal_only_add(issue_key, public)
+        # One classification step decides whether the issue is a JSM customer
+        # request. It is needed when the caller set `public` (which routes to
+        # the ServiceDesk API) or when the project is listed in
+        # JIRA_INTERNAL_ONLY_PROJECTS (whose guard names a project, while the
+        # leak it prevents is per issue). The ServiceDesk comment API does not
+        # exist for a non-request, so the ordinary comment path is the only
+        # one that works there. That comment is still stored as
+        # customer-visible and reaches the portal if the issue later becomes a
+        # request, so public=False carries the internal-note property. In a
+        # guarded project every comment there does: the guard counts an
+        # omitted public as customer-visible, and refuses public=True as it
+        # does on a request.
+        # _is_servicedesk_request fails closed: anything short of a definite
+        # 404 keeps `public` routing to the ServiceDesk API and keeps the
+        # guard in force. A plain comment (public None) on an unlisted
+        # project skips the lookup entirely.
+        #
+        # A 404 only says something about the spelling that was probed, so
+        # only a canonical key may be classified as a non-request. Guarded
+        # projects reject non-canonical keys outright (the shared project
+        # matcher accounts for URL normalization before classifying the key);
+        # elsewhere a non-canonical key simply skips the probe and keeps the
+        # existing ServiceDesk routing.
+        guarded_key = self._internal_only_issue_key(issue_key)
+        guarded = guarded_key is not None
+        internal_note = False
+        if guarded_key is not None:
+            issue_key = self._require_canonical_guarded_issue_key(guarded_key)
+        if (
+            (guarded or public is not None)
+            and self._is_canonical_issue_key(issue_key)
+            and not self._is_servicedesk_request(issue_key)
+        ):
+            if guarded and public is True:
+                self._enforce_internal_only_add(issue_key, public)
+            if public is not None:
+                logger.info(
+                    f"{issue_key} is not a JSM customer request, so the "
+                    f"public={public} comment posts through the ordinary Jira "
+                    "comment path."
+                )
+            internal_note = public is False or guarded
+            public = None
+        else:
+            self._enforce_internal_only_add(issue_key, public)
 
         # ServiceDesk API path for internal/public comments
         if public is not None:
@@ -248,18 +503,33 @@ class CommentsMixin(JiraClient):
             # Convert Markdown to Jira's markup format
             jira_formatted_comment = self._markdown_to_jira(comment)
 
+            data: dict[str, Any] = {"body": jira_formatted_comment}
+            if visibility:
+                data["visibility"] = visibility
+            # No retry without the property if this post fails: that would
+            # publish an intended-internal comment.
+            if internal_note:
+                data["properties"] = [_INTERNAL_NOTE_PROPERTY]
+
             # Use v3 API on Cloud for ADF comments
             if isinstance(jira_formatted_comment, dict) and self.config.is_cloud:
-                data: dict[str, Any] = {"body": jira_formatted_comment}
-                if visibility:
-                    data["visibility"] = visibility
-                result = self._post_api3(f"issue/{issue_key}/comment", data)
+                result = self._post_api3(
+                    f"issue/{path_segment(issue_key)}/comment", data
+                )
+            elif internal_note:
+                # issue_add_comment cannot send properties.
+                result = self.jira.post(
+                    f"rest/api/2/issue/{path_segment(issue_key)}/comment",
+                    data=data,
+                )
             else:
                 result = self.jira.issue_add_comment(
-                    issue_key, jira_formatted_comment, visibility
+                    path_segment(issue_key), jira_formatted_comment, visibility
                 )
             if not isinstance(result, dict):
-                msg = f"Unexpected return value type from `jira.issue_add_comment`: {type(result)}"
+                msg = (
+                    f"Unexpected return value type from the comment API: {type(result)}"
+                )
                 logger.error(msg)
                 raise TypeError(msg)
 
@@ -309,7 +579,7 @@ class CommentsMixin(JiraClient):
             Exception: If the issue is not a JSM issue or API fails
         """
         try:
-            url = f"rest/servicedeskapi/request/{issue_key}/comment"
+            url = f"rest/servicedeskapi/request/{path_segment(issue_key)}/comment"
             data = {"body": comment, "public": public}
             headers = {
                 **self.jira.default_headers,
@@ -348,20 +618,64 @@ class CommentsMixin(JiraClient):
             }
         except Exception as e:
             error_msg = str(e)
-            if "403" in error_msg or "forbidden" in error_msg.lower():
+            # Prefer the status carried on the exception. Matching on the
+            # message alone misses a status whose response body is empty:
+            # str(e) is then "", and the caller gets the generic message
+            # below with nothing after the colon.
+            status = _http_status(e)
+            if status == 403 or "403" in error_msg or "forbidden" in error_msg.lower():
                 raise Exception(
                     f"Issue {issue_key} is not a JSM service "
                     f"desk issue or you lack permission: "
-                    f"{error_msg}"
+                    f"{error_msg or 'HTTP 403'}"
                 ) from e
-            if "404" in error_msg or "not found" in error_msg.lower():
+            if status == 404 or "404" in error_msg or "not found" in error_msg.lower():
                 raise Exception(
                     f"Issue {issue_key} is not a JSM service "
-                    f"desk issue or does not exist: {error_msg}"
+                    f"desk issue or does not exist: "
+                    f"{error_msg or 'HTTP 404'}"
                 ) from e
             raise Exception(
-                f"Error adding ServiceDesk comment to {issue_key}: {error_msg}"
+                f"Error adding ServiceDesk comment to {issue_key}: "
+                f"{error_msg or type(e).__name__}"
             ) from e
+
+    def _preserve_cloud_comment_media(
+        self,
+        issue_key: str,
+        comment_id: str,
+        comment_adf: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Keep the media nodes an edited Cloud comment already carried.
+
+        ``edit_comment`` rewrites the whole body from Markdown, which drops any
+        ``mediaSingle``/``mediaGroup`` node the comment had. Jira treats the
+        attachment behind a dropped node as orphaned and deletes it, so the
+        file itself is lost. Read the current body and carry its media over,
+        the same way ``update_issue`` does for descriptions.
+        """
+        try:
+            current = self.jira.get(
+                f"rest/api/3/issue/{path_segment(issue_key)}"
+                f"/comment/{path_segment(comment_id)}"
+            )
+            if not isinstance(current, dict):
+                return comment_adf
+            current_body = current.get("body")
+            if not isinstance(current_body, dict):
+                return comment_adf
+            return merge_adf_with_preserved_media(
+                target_adf=comment_adf,
+                source_adf=current_body,
+            )
+        except (HTTPError, OSError, TypeError, ValueError) as exc:
+            logger.warning(
+                "Failed to preserve existing media on comment %s of %s: %s",
+                comment_id,
+                issue_key,
+                exc,
+            )
+            return comment_adf
 
     def edit_comment(
         self,
@@ -390,6 +704,7 @@ class CommentsMixin(JiraClient):
                 the target comment's visibility cannot be verified for
                 an internal-only project
         """
+        self._ensure_comment_on_issue(issue_key, comment_id)
         self._enforce_internal_only_edit(issue_key, comment_id)
 
         try:
@@ -398,13 +713,27 @@ class CommentsMixin(JiraClient):
 
             # Use v3 API on Cloud for ADF comments
             if isinstance(jira_formatted_comment, dict) and self.config.is_cloud:
-                data: dict[str, Any] = {"body": jira_formatted_comment}
+                # Rewriting the body from Markdown drops the media nodes the
+                # comment already had, and Jira deletes the attachment behind
+                # a dropped node — the file is gone, not just unlinked.
+                data: dict[str, Any] = {
+                    "body": self._preserve_cloud_comment_media(
+                        issue_key, comment_id, jira_formatted_comment
+                    )
+                }
                 if visibility:
                     data["visibility"] = visibility
-                result = self._put_api3(f"issue/{issue_key}/comment/{comment_id}", data)
+                result = self._put_api3(
+                    f"issue/{path_segment(issue_key)}"
+                    f"/comment/{path_segment(comment_id)}",
+                    data,
+                )
             else:
                 result = self.jira.issue_edit_comment(
-                    issue_key, comment_id, jira_formatted_comment, visibility
+                    path_segment(issue_key),
+                    path_segment(comment_id),
+                    jira_formatted_comment,
+                    visibility,
                 )
             if not isinstance(result, dict):
                 msg = f"Unexpected return value type from `jira.issue_edit_comment`: {type(result)}"
