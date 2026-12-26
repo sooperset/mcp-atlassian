@@ -848,81 +848,108 @@ def test_batch_get_changelogs_marks_page_limit():
 # ---------------------------------------------------------------------------
 
 
-def test_init_basic_auth_with_cloud_id() -> None:
-    """Test that basic auth with cloud_id routes through api.atlassian.com."""
+@pytest.mark.parametrize("url", ["", "https://company.atlassian.net"])
+def test_init_basic_auth_with_cloud_id(url: str) -> None:
+    """Basic auth with a Cloud ID sends requests and credentials to the gateway."""
+    gateway = "https://api.atlassian.com/ex/jira/cloud-1"
+    config = JiraConfig(
+        url=url,
+        auth_type="basic",
+        username="bot@example.com",
+        api_token="token",
+        cloud_id="cloud-1",
+    )
+
     with (
-        patch("mcp_atlassian.jira.client.Jira") as mock_jira,
+        patch("mcp_atlassian.jira.client.Jira") as mock_client,
         patch(
             "mcp_atlassian.jira.client.configure_ssl_verification"
         ) as mock_configure_ssl,
+        patch("mcp_atlassian.jira.client.mount_ssrf_pinning") as mock_pinning,
+        patch(
+            "mcp_atlassian.jira.client.bind_credentials_to_host"
+        ) as mock_bind_credentials,
     ):
-        config = JiraConfig(
-            url="https://company.atlassian.net",
-            auth_type="basic",
-            username="svc@company.atlassian.net",
-            api_token="svc_token",
-            cloud_id="test-cloud-uuid",
-        )
-
         JiraClient(config=config)
 
-        mock_jira.assert_called_once_with(
-            url="https://api.atlassian.com/ex/jira/test-cloud-uuid",
-            username="svc@company.atlassian.net",
-            password="svc_token",
-            cloud=True,
-            verify_ssl=True,
-            timeout=75,
-        )
-        assert mock_configure_ssl.call_args.kwargs["url"] == (
-            "https://api.atlassian.com/ex/jira/test-cloud-uuid"
-        )
+    mock_client.assert_called_once_with(
+        url=gateway,
+        username="bot@example.com",
+        password="token",
+        cloud=True,
+        verify_ssl=True,
+        timeout=75,
+    )
+    assert mock_configure_ssl.call_args.kwargs["url"] == gateway
+    assert mock_pinning.call_args.args[1:] == (gateway,)
+    assert mock_bind_credentials.call_args.args[1] == gateway
 
 
-def test_init_pat_auth_with_cloud_id() -> None:
-    """Test that PAT auth with cloud_id routes through api.atlassian.com."""
+@pytest.mark.parametrize(
+    ("url", "auth_type"),
+    [
+        ("https://company.atlassian.net", "pat"),
+        ("https://jira.example.com", "pat"),
+        ("https://jira.example.com", "basic"),
+        ("https://jira.example.com", "cert"),
+        ("https://jira.example.com", "external"),
+    ],
+)
+def test_init_cloud_id_leaves_other_routing_unchanged(url: str, auth_type: str) -> None:
+    """A Cloud ID does not move Server/DC or non-Basic requests."""
+    config = JiraConfig(
+        url=url,
+        auth_type=auth_type,  # type: ignore[arg-type]
+        username="user",
+        api_token="token",
+        personal_token="pat",
+        cloud_id="cloud-1",
+    )
+
     with (
-        patch("mcp_atlassian.jira.client.Jira") as mock_jira,
+        patch("mcp_atlassian.jira.client.Jira") as mock_client,
         patch("mcp_atlassian.jira.client.configure_ssl_verification"),
+        patch("mcp_atlassian.jira.client.mount_ssrf_pinning") as mock_pinning,
     ):
-        config = JiraConfig(
-            url="https://company.atlassian.net",
-            auth_type="pat",
-            personal_token="test_pat",
-            cloud_id="test-cloud-uuid",
-        )
-
         JiraClient(config=config)
 
-        mock_jira.assert_called_once_with(
-            url="https://api.atlassian.com/ex/jira/test-cloud-uuid",
-            token="test_pat",
-            cloud=True,
-            verify_ssl=True,
-            timeout=75,
-        )
+    assert mock_client.call_args.kwargs["url"] == url
+    assert mock_pinning.call_args.args[1:] == ()
 
 
-def test_init_basic_auth_without_cloud_id_uses_direct_url() -> None:
-    """Test that basic auth without cloud_id uses the direct URL as before."""
-    with (
-        patch("mcp_atlassian.jira.client.Jira") as mock_jira,
-        patch("mcp_atlassian.jira.client.configure_ssl_verification"),
-    ):
-        config = JiraConfig(
+def test_cloud_id_routes_direct_calls_and_keeps_site_links() -> None:
+    """Hand-built requests use the gateway. Browser links use the site URL."""
+    import requests
+
+    from mcp_atlassian.jira import JiraFetcher
+
+    fetcher = JiraFetcher(
+        config=JiraConfig(
             url="https://company.atlassian.net",
             auth_type="basic",
-            username="user@example.com",
+            username="bot@example.com",
             api_token="token",
+            cloud_id="cloud-1",
+        )
+    )
+    seen: list[str] = []
+
+    def request(method: str, url: str, **kwargs: object) -> requests.Response:
+        seen.append(url)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"id": "1", "key": "TEST-1", "fields": {}}'
+        return response
+
+    with patch.object(fetcher.jira._session, "request", side_effect=request):
+        issue = fetcher.get_issue("TEST-1")
+        fetcher._lookup_user_by_permissions("someone")
+        fetcher.get_issue_development_info(
+            "TEST-1", application_type="stash", data_type="pullrequest"
         )
 
-        JiraClient(config=config)
-
-        mock_jira.assert_called_once_with(
-            url="https://company.atlassian.net",
-            username="user@example.com",
-            password="token",
-            cloud=True,
-            verify_ssl=True,
-            timeout=75,
-        )
+    base = "https://api.atlassian.com/ex/jira/cloud-1/rest/"
+    assert all(url.startswith(base) for url in seen)
+    assert base + "api/2/user/permission/search" in seen
+    assert base + "dev-status/1.0/issue/detail" in seen
+    assert issue.browse_url == "https://company.atlassian.net/browse/TEST-1"

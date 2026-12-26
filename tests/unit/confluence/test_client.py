@@ -3,6 +3,7 @@
 import os
 from unittest.mock import MagicMock, patch
 
+import pytest
 from requests.sessions import Session
 
 from mcp_atlassian.confluence import ConfluenceFetcher
@@ -642,84 +643,70 @@ def test_session_applies_config_timeout_to_direct_session_calls():
 # ---------------------------------------------------------------------------
 
 
-def test_init_basic_auth_with_cloud_id() -> None:
-    """Test that basic auth with cloud_id routes through api.atlassian.com."""
+@pytest.mark.parametrize("url", ["", "https://company.atlassian.net/wiki"])
+def test_init_basic_auth_with_cloud_id(url: str) -> None:
+    """Basic auth with a Cloud ID sends requests and credentials to the gateway."""
+    gateway = "https://api.atlassian.com/ex/confluence/cloud-1/wiki"
     config = ConfluenceConfig(
-        url="https://company.atlassian.net/wiki",
+        url=url,
         auth_type="basic",
-        username="svc@company.atlassian.net",
-        api_token="svc_token",
-        cloud_id="test-cloud-uuid",
+        username="bot@example.com",
+        api_token="token",
+        cloud_id="cloud-1",
     )
 
     with (
-        patch("mcp_atlassian.confluence.client.Confluence") as mock_confluence,
-        patch("mcp_atlassian.preprocessing.confluence.ConfluencePreprocessor"),
+        patch("mcp_atlassian.confluence.client.Confluence") as mock_client,
         patch(
             "mcp_atlassian.confluence.client.configure_ssl_verification"
         ) as mock_configure_ssl,
+        patch("mcp_atlassian.confluence.client.mount_ssrf_pinning") as mock_pinning,
+        patch(
+            "mcp_atlassian.confluence.client.bind_credentials_to_host"
+        ) as mock_bind_credentials,
     ):
         ConfluenceClient(config=config)
 
-        mock_confluence.assert_called_once_with(
-            url="https://api.atlassian.com/ex/confluence/test-cloud-uuid/wiki",
-            username="svc@company.atlassian.net",
-            password="svc_token",
-            cloud=True,
-            verify_ssl=True,
-            timeout=75,
-        )
-        assert mock_configure_ssl.call_args.kwargs["url"] == (
-            "https://api.atlassian.com/ex/confluence/test-cloud-uuid/wiki"
-        )
-
-
-def test_init_pat_auth_with_cloud_id() -> None:
-    """Test that PAT auth with cloud_id routes through api.atlassian.com."""
-    config = ConfluenceConfig(
-        url="https://company.atlassian.net/wiki",
-        auth_type="pat",
-        personal_token="test_pat",
-        cloud_id="test-cloud-uuid",
+    mock_client.assert_called_once_with(
+        url=gateway,
+        username="bot@example.com",
+        password="token",
+        cloud=True,
+        verify_ssl=True,
+        timeout=75,
     )
-
-    with (
-        patch("mcp_atlassian.confluence.client.Confluence") as mock_confluence,
-        patch("mcp_atlassian.preprocessing.confluence.ConfluencePreprocessor"),
-        patch("mcp_atlassian.confluence.client.configure_ssl_verification"),
-    ):
-        ConfluenceClient(config=config)
-
-        mock_confluence.assert_called_once_with(
-            url="https://api.atlassian.com/ex/confluence/test-cloud-uuid/wiki",
-            token="test_pat",
-            cloud=True,
-            verify_ssl=True,
-            timeout=75,
-        )
+    assert mock_configure_ssl.call_args.kwargs["url"] == gateway
+    assert mock_pinning.call_args.args[1:] == (gateway,)
+    assert mock_bind_credentials.call_args.args[1] == gateway
 
 
-def test_init_basic_auth_without_cloud_id_uses_direct_url() -> None:
-    """Test that basic auth without cloud_id uses the direct URL as before."""
+@pytest.mark.parametrize(
+    ("url", "auth_type"),
+    [
+        ("https://company.atlassian.net/wiki", "pat"),
+        ("https://confluence.example.com", "pat"),
+        ("https://confluence.example.com", "basic"),
+        ("https://confluence.example.com", "cert"),
+        ("https://confluence.example.com", "external"),
+    ],
+)
+def test_init_cloud_id_leaves_other_routing_unchanged(url: str, auth_type: str) -> None:
+    """A Cloud ID does not move Server/DC or non-Basic requests."""
     config = ConfluenceConfig(
-        url="https://company.atlassian.net/wiki",
-        auth_type="basic",
-        username="user@example.com",
+        url=url,
+        auth_type=auth_type,  # type: ignore[arg-type]
+        username="user",
         api_token="token",
+        personal_token="pat",
+        cloud_id="cloud-1",
     )
 
     with (
-        patch("mcp_atlassian.confluence.client.Confluence") as mock_confluence,
-        patch("mcp_atlassian.preprocessing.confluence.ConfluencePreprocessor"),
+        patch("mcp_atlassian.confluence.client.Confluence") as mock_client,
         patch("mcp_atlassian.confluence.client.configure_ssl_verification"),
+        patch("mcp_atlassian.confluence.client.mount_ssrf_pinning") as mock_pinning,
     ):
         ConfluenceClient(config=config)
 
-        mock_confluence.assert_called_once_with(
-            url="https://company.atlassian.net/wiki",
-            username="user@example.com",
-            password="token",
-            cloud=True,
-            verify_ssl=True,
-            timeout=75,
-        )
+    assert mock_client.call_args.kwargs["url"] == url
+    assert mock_pinning.call_args.args[1:] == ()

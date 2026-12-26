@@ -2,10 +2,11 @@
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, ClassVar, Literal
 
 from ..utils.env import (
+    get_cloud_id_from_env,
     get_custom_headers,
     get_header_names,
     is_env_ssl_verify,
@@ -62,7 +63,9 @@ class ConfluenceConfig:
     #   False -> always the legacy link
     attachment_download_use_v1: bool | None = None
 
-    cloud_id: str | None = None  # Atlassian Cloud ID (for service accounts)
+    # Cloud ID that sends a scoped API token through the api.atlassian.com
+    # gateway. Keyword-only so positional calls keep their meaning.
+    cloud_id: str | None = field(default=None, kw_only=True)
 
     # Operator policy: settings that bound what any request may do, whoever's
     # credentials it carries. Per-request configs copy them from the server
@@ -87,13 +90,6 @@ class ConfluenceConfig:
             "timeout": timeout,
         }
 
-    def __post_init__(self) -> None:
-        """Normalize Cloud ID settings and derive a gateway URL when needed."""
-        if self.cloud_id is not None:
-            self.cloud_id = self.cloud_id.strip() or None
-        if (not self.url or not self.url.strip()) and self.cloud_id:
-            self.url = self.api_url
-
     @property
     def is_cloud(self) -> bool:
         """Check if this is a cloud instance.
@@ -102,8 +98,7 @@ class ConfluenceConfig:
             True if this is a cloud instance (atlassian.net), False otherwise.
             Localhost URLs are always considered non-cloud (Server/Data Center).
         """
-        # cloud_id set directly on config means Cloud (service account or explicit)
-        if self.cloud_id:
+        if self.uses_cloud_gateway:
             return True
 
         # OAuth with cloud_id uses api.atlassian.com which is always Cloud
@@ -128,14 +123,34 @@ class ConfluenceConfig:
         return is_atlassian_cloud_url(self.url) if self.url else False
 
     @property
-    def api_url(self) -> str:
-        """Get the effective API URL, using the Cloud gateway when cloud_id is set.
+    def uses_cloud_gateway(self) -> bool:
+        """Check if Basic auth requests go through the Atlassian API gateway.
+
+        Scoped API tokens only work there. Other auth types ignore ``cloud_id``
+        (OAuth has its own), and so does a Server/Data Center URL, which can
+        share ``ATLASSIAN_CLOUD_ID`` with a Cloud service.
 
         Returns:
-            The api.atlassian.com gateway URL if cloud_id is set, otherwise the
-            base URL.
+            True for Basic auth with a Cloud ID, unless ``url`` is a
+            Server/Data Center instance.
         """
-        if self.cloud_id:
+        return (
+            self.auth_type == "basic"
+            and bool(self.cloud_id)
+            and (not self.url or is_atlassian_cloud_url(self.url))
+        )
+
+    @property
+    def api_url(self) -> str:
+        """Get the base URL for API requests that do not use OAuth.
+
+        ``url`` stays the site URL for browser links. It is empty when only a
+        Cloud ID is configured.
+
+        Returns:
+            The gateway URL when ``uses_cloud_gateway``, otherwise ``url``.
+        """
+        if self.uses_cloud_gateway:
             return f"https://api.atlassian.com/ex/confluence/{self.cloud_id}/wiki"
         return self.url
 
@@ -159,14 +174,11 @@ class ConfluenceConfig:
             ValueError: If any required environment variable is missing
         """
         url = os.getenv("CONFLUENCE_URL")
-        cloud_id = (
-            os.getenv("CONFLUENCE_CLOUD_ID") or os.getenv("ATLASSIAN_CLOUD_ID") or ""
-        ).strip() or None
-        # cloud_id can substitute for URL (service accounts use api.atlassian.com)
-        has_cloud_id = cloud_id is not None
+        # A Cloud ID can replace the URL: requests then use the API gateway.
+        cloud_id = get_cloud_id_from_env("confluence")
         if (
             not url
-            and not has_cloud_id
+            and not cloud_id
             and not os.getenv("ATLASSIAN_OAUTH_ENABLE")
             and not is_env_truthy("ATLASSIAN_EXTERNAL_AUTH_ENABLE")
         ):
@@ -190,7 +202,7 @@ class ConfluenceConfig:
         auth_type = None
 
         # Use the shared utility function directly
-        is_cloud = has_cloud_id or (is_atlassian_cloud_url(url) if url else False)
+        is_cloud = is_atlassian_cloud_url(url) if url else bool(cloud_id)
 
         # External auth passthrough mode — no credentials needed
         if (

@@ -68,9 +68,7 @@ class JiraClient:
         """
         # Load configuration from environment variables if not provided
         self.config = config or JiraConfig.from_env()
-        transport_url = self.config.api_url
-        if not isinstance(transport_url, str):
-            transport_url = self.config.url
+        transport_url = self.config.url
         # Fixed, code-built gateway URLs that may keep the deployment proxy.
         # ``config.url`` can come from a request header, so it is never added.
         proxy_trusted_urls: list[str] = []
@@ -121,11 +119,11 @@ class JiraClient:
         elif self.config.auth_type == "pat":
             logger.debug(
                 f"Initializing Jira client with Token (PAT) auth. "
-                f"URL: {self.config.api_url}, "
+                f"URL: {self.config.url}, "
                 f"Token length: {len(str(self.config.personal_token))}"
             )
             self.jira = Jira(
-                url=self.config.api_url,
+                url=self.config.url,
                 token=self.config.personal_token,
                 cloud=self.config.is_cloud,
                 verify_ssl=self.config.ssl_verify,
@@ -161,14 +159,18 @@ class JiraClient:
             # Ensure no Authorization header is carried over from defaults
             self.jira._session.headers.pop("Authorization", None)
         else:  # basic auth
+            if self.config.uses_cloud_gateway is True:
+                # Only the operator sets this Cloud ID, never a request.
+                transport_url = self.config.api_url
+                proxy_trusted_urls.append(transport_url)
             logger.debug(
                 f"Initializing Jira client with Basic auth. "
-                f"URL: {self.config.api_url}, Username: {self.config.username}, "
+                f"URL: {transport_url}, Username: {self.config.username}, "
                 f"API Token present: {bool(self.config.api_token)}, "
                 f"Is Cloud: {self.config.is_cloud}"
             )
             self.jira = Jira(
-                url=self.config.api_url,
+                url=transport_url,
                 username=self.config.username,
                 password=self.config.api_token,
                 cloud=self.config.is_cloud,
@@ -301,7 +303,7 @@ class JiraClient:
                 )
         except RequestsConnectionError as e:
             error_msg = (
-                f"Could not connect to Jira at {self.config.url}. "
+                f"Could not connect to Jira at {self.config.api_url}. "
                 "Check that JIRA_URL is correct and the instance is reachable."
             )
             logger.error(error_msg)

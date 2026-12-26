@@ -6,7 +6,7 @@ import os
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastmcp import Context
+from fastmcp import Context, FastMCP
 from fastmcp.tools import Tool as FastMCPTool
 from mcp.types import Tool as MCPTool
 from starlette.applications import Starlette
@@ -1024,6 +1024,38 @@ class TestMCPProtocolIntegration:
                     assert app_context.full_confluence_config == conf_config
                     assert app_context.read_only is False
                     assert app_context.enabled_tools is None
+
+    @pytest.mark.parametrize("token_suffix", ["", "_COMMAND"])
+    async def test_startup_with_cloud_id_and_no_site_urls(
+        self, token_suffix: str
+    ) -> None:
+        """Both services start from a Cloud ID, with a static or deferred token."""
+        env = {"ATLASSIAN_CLOUD_ID": "cloud-1"}
+        for service in ("JIRA", "CONFLUENCE"):
+            env[f"{service}_USERNAME"] = "bot@example.com"
+            env[f"{service}_API_TOKEN{token_suffix}"] = "get-token"
+        with (
+            MockEnvironment.clean_env(),
+            patch.dict(os.environ, env),
+            patch.object(FastMCP, "run_stdio_async") as run_stdio,
+        ):
+            await AtlassianMCP(name="Test").run_stdio_async()
+            run_stdio.assert_awaited_once()
+            async with main_lifespan(MagicMock()) as context:
+                app_context = context["app_lifespan_context"]
+
+        deferred = bool(token_suffix)
+        assert app_context.has_deferred_jira_auth is deferred
+        assert app_context.has_deferred_confluence_auth is deferred
+        for config, service in (
+            (app_context.full_jira_config, "jira"),
+            (app_context.full_confluence_config, "confluence"),
+        ):
+            if deferred:
+                assert config is None
+            else:
+                assert config.url == ""
+                assert f"/ex/{service}/cloud-1" in config.api_url
 
     async def test_lifespan_defers_command_without_executing_it(self) -> None:
         """Startup exposes Jira tools but leaves the secret command untouched."""

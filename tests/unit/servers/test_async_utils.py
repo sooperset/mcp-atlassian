@@ -714,3 +714,27 @@ def test_operator_cloud_oauth_site_counts_as_configured_site(
     )
     assert own in async_utils._operator_upstreams()
     assert other not in async_utils._operator_upstreams()
+
+
+@pytest.mark.parametrize("service", ["jira", "confluence"])
+def test_operator_scoped_token_site_counts_as_configured_site(
+    monkeypatch: pytest.MonkeyPatch, service: str
+) -> None:
+    """A scoped token's gateway path gets the configured-site pool."""
+    from mcp_atlassian.confluence.config import ConfluenceConfig
+    from mcp_atlassian.jira.config import JiraConfig
+    from src.mcp_atlassian.servers import async_utils
+
+    config_class = JiraConfig if service == "jira" else ConfluenceConfig
+    monkeypatch.setenv(f"{service.upper()}_CLOUD_ID", "cloud-a")
+    own, other = (
+        async_utils.call_upstream(
+            lambda config: None,
+            (config_class(url="", auth_type="basic", cloud_id=cloud_id),),
+            {},
+        )
+        for cloud_id in ("cloud-a", "cloud-b")
+    )
+    assert own.endswith(f"/ex/{service}/cloud-a")
+    assert own in async_utils._operator_upstreams()
+    assert other not in async_utils._operator_upstreams()

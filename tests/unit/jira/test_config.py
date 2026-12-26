@@ -1,5 +1,6 @@
 """Tests for the Jira config module."""
 
+import dataclasses
 import logging
 import os
 from unittest.mock import patch
@@ -628,94 +629,105 @@ def test_config_methods_do_not_shadow_module_logger(method_name):
 # ---------------------------------------------------------------------------
 
 
-def test_from_env_service_account_with_cloud_id() -> None:
-    """Test service account config with ATLASSIAN_CLOUD_ID and basic auth."""
-    with patch.dict(
-        os.environ,
-        {
-            "ATLASSIAN_CLOUD_ID": "test-cloud-uuid",
-            "JIRA_USERNAME": "svc@company.atlassian.net",
-            "JIRA_API_TOKEN": "svc_token",
-        },
-        clear=True,
-    ):
+GATEWAY = "https://api.atlassian.com/ex/jira/cloud-1"
+BASIC_ENV = {"JIRA_USERNAME": "bot@example.com", "JIRA_API_TOKEN": "token"}
+
+
+def test_cloud_id_is_keyword_only() -> None:
+    """Calls that pass every older field by position keep their meaning."""
+    fields = dataclasses.fields(JiraConfig)
+    values = [f"value-{f.name}" for f in fields if not f.kw_only]
+
+    config = JiraConfig(*values)  # type: ignore[arg-type]
+
+    assert [f.name for f in fields if f.kw_only] == ["cloud_id"]
+    assert config.internal_only_projects == "value-internal_only_projects"
+    assert config.cloud_id is None
+    with pytest.raises(TypeError):
+        JiraConfig(*values, "cloud-1")  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("url", [None, "https://company.atlassian.net"])
+def test_from_env_cloud_id_keeps_site_url(url: str | None) -> None:
+    """The gateway carries requests. ``url`` stays the site URL, or empty."""
+    env = {**BASIC_ENV, "ATLASSIAN_CLOUD_ID": "cloud-1"}
+    if url:
+        env["JIRA_URL"] = url
+    with patch.dict(os.environ, env, clear=True):
         config = JiraConfig.from_env()
-        assert config.cloud_id == "test-cloud-uuid"
-        assert config.auth_type == "basic"
-        assert config.is_cloud is True
-        assert config.username == "svc@company.atlassian.net"
-        assert config.url == "https://api.atlassian.com/ex/jira/test-cloud-uuid"
 
-
-def test_from_env_service_account_with_jira_cloud_id() -> None:
-    """Test JIRA_CLOUD_ID takes priority over ATLASSIAN_CLOUD_ID."""
-    with patch.dict(
-        os.environ,
-        {
-            "ATLASSIAN_CLOUD_ID": "global-cloud-id",
-            "JIRA_CLOUD_ID": "jira-specific-cloud-id",
-            "JIRA_USERNAME": "svc@company.atlassian.net",
-            "JIRA_API_TOKEN": "svc_token",
-        },
-        clear=True,
-    ):
-        config = JiraConfig.from_env()
-        assert config.cloud_id == "jira-specific-cloud-id"
-        assert config.api_url.endswith("/jira/jira-specific-cloud-id")
-
-
-def test_from_env_service_account_no_url_required() -> None:
-    """Test that cloud_id derives the Jira gateway when JIRA_URL is absent."""
-    with patch.dict(
-        os.environ,
-        {
-            "JIRA_CLOUD_ID": "test-cloud-uuid",
-            "JIRA_USERNAME": "svc@company.atlassian.net",
-            "JIRA_API_TOKEN": "svc_token",
-        },
-        clear=True,
-    ):
-        config = JiraConfig.from_env()
-        assert config.cloud_id == "test-cloud-uuid"
-        assert config.url == "https://api.atlassian.com/ex/jira/test-cloud-uuid"
-
-
-def test_from_env_service_account_with_url() -> None:
-    """Test service account config with both cloud_id and URL."""
-    with patch.dict(
-        os.environ,
-        {
-            "JIRA_URL": "https://company.atlassian.net",
-            "JIRA_CLOUD_ID": "test-cloud-uuid",
-            "JIRA_USERNAME": "svc@company.atlassian.net",
-            "JIRA_API_TOKEN": "svc_token",
-        },
-        clear=True,
-    ):
-        config = JiraConfig.from_env()
-        assert config.cloud_id == "test-cloud-uuid"
-        assert config.url == "https://company.atlassian.net"
-        assert config.is_cloud is True
-
-
-def test_is_cloud_with_cloud_id_basic_auth() -> None:
-    """Test is_cloud returns True when cloud_id is set, regardless of URL."""
-    config = JiraConfig(
-        url="",
-        auth_type="basic",
-        username="svc@company.atlassian.net",
-        api_token="token",
-        cloud_id="test-cloud-uuid",
-    )
+    assert config.auth_type == "basic"
     assert config.is_cloud is True
-    assert config.url == "https://api.atlassian.com/ex/jira/test-cloud-uuid"
+    assert config.api_url == GATEWAY
+    assert config.url == (url or "")
 
-    # Even with a server-like URL, cloud_id means Cloud
+
+@pytest.mark.parametrize(
+    ("service_id", "shared_id", "expected"),
+    [
+        ("own", "shared", "own"),
+        ("own", None, "own"),
+        (None, "shared", "shared"),
+        ("  ", " shared ", "shared"),
+    ],
+)
+def test_from_env_service_cloud_id_takes_precedence(
+    service_id: str | None, shared_id: str | None, expected: str
+) -> None:
+    """JIRA_CLOUD_ID wins over ATLASSIAN_CLOUD_ID. Blank means unset."""
+    env = {**BASIC_ENV, "CONFLUENCE_CLOUD_ID": "other-service"}
+    if service_id is not None:
+        env["JIRA_CLOUD_ID"] = service_id
+    if shared_id is not None:
+        env["ATLASSIAN_CLOUD_ID"] = shared_id
+    with patch.dict(os.environ, env, clear=True):
+        config = JiraConfig.from_env()
+
+    assert config.cloud_id == expected
+    assert f"/ex/jira/{expected}" in config.api_url
+
+
+@pytest.mark.parametrize("cloud_id", ["", "  "])
+def test_from_env_blank_cloud_id_does_not_replace_url(cloud_id: str) -> None:
+    """A blank Cloud ID still needs a URL."""
+    env = {**BASIC_ENV, "ATLASSIAN_CLOUD_ID": cloud_id}
+    with patch.dict(os.environ, env, clear=True):
+        with pytest.raises(ValueError, match="JIRA_URL"):
+            JiraConfig.from_env()
+
+
+@pytest.mark.parametrize(
+    ("credentials", "auth_type"),
+    [
+        (BASIC_ENV, "basic"),
+        ({"JIRA_PERSONAL_TOKEN": "pat"}, "pat"),
+        ({"JIRA_CLIENT_CERT": "client.pem"}, "cert"),
+    ],
+)
+def test_from_env_server_url_ignores_shared_cloud_id(
+    credentials: dict[str, str], auth_type: str
+) -> None:
+    """A Server/DC service keeps its URL and auth next to a Cloud service."""
+    url = "https://jira.example.com"
+    env = {**credentials, "JIRA_URL": url, "ATLASSIAN_CLOUD_ID": "cloud-1"}
+    with patch.dict(os.environ, env, clear=True):
+        config = JiraConfig.from_env()
+
+    assert config.auth_type == auth_type
+    assert config.is_cloud is False
+    assert config.uses_cloud_gateway is False
+    assert config.api_url == url
+
+
+@pytest.mark.parametrize("auth_type", ["pat", "oauth", "cert", "external"])
+def test_only_basic_auth_uses_cloud_gateway(auth_type: str) -> None:
+    """Other auth types do not send requests to the scoped token gateway."""
+    url = "https://company.atlassian.net"
     config = JiraConfig(
-        url="https://jira.example.com",
-        auth_type="basic",
-        username="svc@company.atlassian.net",
-        api_token="token",
-        cloud_id="test-cloud-uuid",
+        url=url,
+        auth_type=auth_type,  # type: ignore[arg-type]
+        cloud_id="cloud-1",
     )
-    assert config.is_cloud is True
+
+    assert config.uses_cloud_gateway is False
+    assert config.api_url == url

@@ -101,6 +101,9 @@ class MockEnvironment:
             "ATLASSIAN_OAUTH_SCOPE",
             "ATLASSIAN_OAUTH_CLOUD_ID",
             "ATLASSIAN_OAUTH_ENABLE",
+            "ATLASSIAN_CLOUD_ID",
+            "JIRA_CLOUD_ID",
+            "CONFLUENCE_CLOUD_ID",
         ]
 
         # Remove auth vars from environment

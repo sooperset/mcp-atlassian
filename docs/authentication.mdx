@@ -59,9 +59,13 @@ CONFLUENCE_USERNAME=bot@serviceaccount.atlassian.com
 CONFLUENCE_API_TOKEN=service_account_api_token
 ```
 
+Confluence Cloud requests use REST v2, so a scoped token needs granular scopes such as `read:page:confluence`, `write:page:confluence`, `read:space:confluence` and `read:attachment:confluence`. Comments and labels need their own.
+
 <Note>
-When `ATLASSIAN_CLOUD_ID` is set, `JIRA_URL` and `CONFLUENCE_URL` are optional for API calls because the server routes requests through the `api.atlassian.com` gateway automatically. Keep the site URLs when you want generated browser links to be clickable.
-You can also use `JIRA_CLOUD_ID` and `CONFLUENCE_CLOUD_ID` separately if your Jira and Confluence are on different Cloud sites. Service-specific values take precedence over `ATLASSIAN_CLOUD_ID`.
+- The Cloud ID sends username and API token (Basic) requests to the `api.atlassian.com` gateway, the only place scoped tokens work. A scoped token on a personal account works the same way.
+- OAuth, personal access token and mTLS requests ignore it. So does a service whose URL is Server/Data Center, so you can run Jira Cloud next to Confluence Data Center.
+- `JIRA_CLOUD_ID` and `CONFLUENCE_CLOUD_ID` take precedence over `ATLASSIAN_CLOUD_ID`. Use them when Jira and Confluence are on different Cloud sites.
+- `JIRA_URL` and `CONFLUENCE_URL` are optional with a Cloud ID. Keep them for browser links in results, which need your site address.
 </Note>
 
 ## Personal Access Token (Server/Data Center)
