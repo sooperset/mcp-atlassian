@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import requests
 from fastmcp import Client, FastMCP
 from fastmcp.client import FastMCPTransport
 from fastmcp.exceptions import ToolError
@@ -525,6 +526,23 @@ async def test_search(client, mock_confluence_fetcher):
     assert isinstance(result_data, list)
     assert len(result_data) > 0
     assert result_data[0]["title"] == "Test Page Mock Title"
+
+
+@pytest.mark.anyio
+async def test_plain_search_keeps_one_literal_on_retry(
+    client: Client, mock_confluence_fetcher: MagicMock
+) -> None:
+    """Keep embedded quotes and a trailing backslash inside the term."""
+    term = '팀 "North"\\'
+    response = requests.Response()
+    response.status_code = 400
+    search = mock_confluence_fetcher.search
+    search.side_effect = [requests.HTTPError(response=response), []]
+    await client.call_tool("confluence_search", {"query": term})
+    assert [call.args[0] for call in search.call_args_list] == [
+        r'siteSearch ~ "팀 \"North\"\\"',
+        r'text ~ "팀 \"North\"\\"',
+    ]
 
 
 @pytest.mark.anyio
