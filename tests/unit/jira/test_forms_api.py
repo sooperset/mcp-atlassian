@@ -19,6 +19,7 @@ from src.mcp_atlassian.models.jira import ProFormaForm
 from tests.fixtures.proforma_mocks import (
     MOCK_CLOUD_ID,
     MOCK_FORM_UUID_1,
+    MOCK_NEW_API_FORM_DETAILS,
     MOCK_NEW_API_FORMS_LIST,
 )
 
@@ -227,6 +228,23 @@ class TestFormsApiResponseFormat:
 
             assert isinstance(forms, list)
             assert len(forms) == 0
+
+    def test_get_form_details_reads_answers_without_writing(
+        self, mixin_with_cloud_id: FormsApiMixin
+    ) -> None:
+        """The read-only details endpoint exposes labeled answers in fields."""
+        with patch.object(mixin_with_cloud_id, "_make_forms_api_request") as request:
+            request.return_value = {
+                **MOCK_NEW_API_FORM_DETAILS,
+                "state": {"answers": {"q1": {"text": "Updated"}}},
+            }
+            form = mixin_with_cloud_id.get_form_details("TEST-1", MOCK_FORM_UUID_1)
+        request.assert_called_once_with("GET", f"/issue/TEST-1/form/{MOCK_FORM_UUID_1}")
+        assert form is not None
+        field = form.to_simplified_dict()["fields"][0]
+        assert field["id"] == "q1"
+        assert field["name"] == "Description"
+        assert field["value"] == "Updated"
 
     def test_get_form_details_handles_404_not_found(self, mixin_with_cloud_id):
         """Test that get_form_details returns None for 404 errors."""
@@ -745,3 +763,39 @@ class TestFormsApiPathSegments:
         mock_request.assert_called_once_with(
             "GET", "/issue/ALLOW-1%2F..%2F..%2FDENY-1/form"
         )
+
+
+def test_form_detail_keeps_answers_without_losing_composite_values() -> None:
+    """Match questions by ID even if the form design has since changed."""
+    stamp = {"date": "2024-01-08", "time": "12:00"}
+    rich_text = {"type": "doc", "version": 1, "content": []}
+    form = ProFormaForm.from_api_response(
+        {
+            "id": "lunch",
+            "design": {"questions": {"9": {"label": "Guests", "type": "number"}}},
+            "state": {
+                "status": "s",
+                "answers": {
+                    "8": stamp,
+                    "9": {"number": 0},
+                    "10": {"choices": ["3"]},
+                    "11": {"text": "Rice"},
+                    "12": {},
+                    "13": {"adf": rich_text},
+                    "14": {"other": 1},
+                },
+            },
+        }
+    )
+    fields = {f["id"]: f for f in form.to_simplified_dict()["fields"]}
+    assert form.is_submitted()
+    assert fields["9"]["name"] == "Guests"
+    assert fields["9"]["value"] == 0
+    assert fields["8"]["name"] == "8"
+    assert fields["8"]["value"] == stamp
+    assert fields["10"]["value"] == ["3"]
+    assert fields["11"]["value"] == "Rice"
+    assert fields["12"]["value"] == {}
+    assert fields["13"]["value"] == rich_text
+    assert fields["14"]["value"] == {"other": 1}
+    assert ProFormaForm.from_api_response({"id": "lunch"}).fields == []
