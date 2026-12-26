@@ -3,12 +3,16 @@
 import json
 from typing import Any, Literal
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from requests import Response
+from requests import HTTPError, Response
 
 from mcp_atlassian.confluence import ConfluenceConfig, ConfluenceFetcher
-from mcp_atlassian.exceptions import ScopeViolationError
+from mcp_atlassian.exceptions import (
+    MCPAtlassianAuthenticationError,
+    ScopeViolationError,
+)
 
 Auth = Literal["basic", "pat", "oauth"]
 SITE = "https://example.atlassian.net"
@@ -255,6 +259,56 @@ def test_cloud_property_writes_use_the_property_id() -> None:
             json={"key": prop["key"], "value": "full-width", "version": {"number": 5}},
         )
         delete.assert_called_once_with(url)
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 429, 500])
+def test_cloud_oauth_search_preserves_errors(status: int) -> None:
+    fetcher = client("oauth", SITE)
+    error = Response()
+    error.status_code = status
+    error.headers["Content-Type"] = "application/json" if status == 400 else "text/html"
+    error._content = (
+        b'{"message":"bad CQL"}' if status == 400 else b"<html>Error</html>"
+    )
+    expected = {
+        400: RuntimeError,
+        401: MCPAtlassianAuthenticationError,
+        403: MCPAtlassianAuthenticationError,
+    }.get(status, HTTPError)
+    with (
+        patch.object(
+            fetcher.confluence._session, "request", return_value=error
+        ) as send,
+        pytest.raises(expected),
+    ):
+        fetcher.search("type=page")
+    assert send.call_count == 1
+
+
+@pytest.mark.parametrize("status", [200, 400])
+def test_cloud_oauth_html_search_fallback(status: int) -> None:
+    """The retry reaches content search through the gateway with the same CQL."""
+    fetcher = client("oauth", SITE)
+    html = Response()
+    html.status_code = status
+    html.headers["Content-Type"] = "text/html; charset=utf-8"
+    html._content = b"<!DOCTYPE html><html>Bad Request</html>"
+    content = Response()
+    content.status_code = 200
+    row = {"id": "7", "type": "page", "title": "Plan", "excerpt": "Notes📅"}
+    content._content = json.dumps({"results": [row]}).encode()
+    with patch.object(
+        fetcher.confluence._session, "request", side_effect=[html, content]
+    ) as send:
+        (page,) = fetcher.search(r'siteSearch ~ "Team \"North\""', spaces_filter="QA")
+
+    assert page.content.strip() == "Notes📅"
+    assert page.model_dump_json().encode("utf-8")
+    first, retry = [urlsplit(call.kwargs["url"]) for call in send.call_args_list]
+    assert first.path == "/ex/confluence/test/rest/api/search"
+    assert retry.path == "/ex/confluence/test/wiki/rest/api/content/search"
+    expected = r'((siteSearch ~ "Team \"North\"") AND (space = DOC)) AND (space = QA)'
+    assert parse_qs(first.query)["cql"] == parse_qs(retry.query)["cql"] == [expected]
 
 
 def test_attachment_lookup_failure_never_retries_v1() -> None:

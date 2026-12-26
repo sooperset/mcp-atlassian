@@ -3,9 +3,11 @@
 import re
 from typing import Any
 from unittest.mock import ANY, MagicMock, call, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
+from atlassian import Confluence
 from requests import HTTPError
 
 from mcp_atlassian.confluence.search import SearchMixin
@@ -285,6 +287,50 @@ class TestSearchMixin:
             ValueError, match="Error processing search results.*malformed response"
         ):
             search_mixin.search("invalid query")
+
+    @pytest.mark.parametrize(
+        ("url", "mime", "recover"),
+        [
+            ("https://example.atlassian.net/wiki", "text/html", True),
+            ("https://example.atlassian.net/wiki", "application/json", False),
+            ("https://wiki.example.org", "text/html", False),
+        ],
+    )
+    def test_search_endpoint_error(
+        self, search_mixin: SearchMixin, url: str, mime: str, *, recover: bool
+    ) -> None:
+        """Only a Cloud HTML error should switch to the flat content endpoint."""
+        search_mixin.config.url = url
+        search_mixin.config.spaces_filter = "QA"
+        api = Confluence(url=url, cloud=search_mixin.config.is_cloud)
+        search_mixin.confluence = api
+        error = requests.Response()
+        error.status_code = 400
+        error.headers["Content-Type"] = mime
+        error._content = (
+            b"<html>Bad request</html>" if mime == "text/html" else b'{"message":"bad"}'
+        )
+        ok = requests.Response()
+        ok.status_code = 200
+        ok._content = b'{"results":[{"type":"page","id":"7","title":"Checklist"}]}'
+        with patch.object(api._session, "request", side_effect=[error, ok]) as send:
+            if not recover:
+                with pytest.raises(RuntimeError, match="query cannot be parsed"):
+                    search_mixin.search("type=page")
+                assert send.call_count == 1
+                return
+            pages = search_mixin.search("type=page", limit=3)
+        assert [p.title for p in pages] == ["Checklist"]
+        first, retry = [urlsplit(c.kwargs["url"]) for c in send.call_args_list]
+        assert first.path.endswith("/rest/api/search")
+        assert retry.path.endswith("/rest/api/content/search")
+        params = parse_qs(retry.query)
+        assert (
+            params["cql"]
+            == parse_qs(first.query)["cql"]
+            == ["(type=page) AND (space = QA)"]
+        )
+        assert params["limit"] == ["3"]
 
     def test_search_request_exception(self, search_mixin):
         """Test handling of RequestException during search."""
