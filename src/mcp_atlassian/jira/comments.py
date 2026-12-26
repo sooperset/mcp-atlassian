@@ -34,8 +34,8 @@ from typing import Any
 
 from requests.exceptions import HTTPError
 
-from ..models.jira.adf import adf_to_text, merge_adf_with_preserved_media
-from ..models.jira.comment import parse_comment_visibility
+from ..models.jira.adf import merge_adf_with_preserved_media
+from ..models.jira.comment import adf_comment_body, parse_comment_visibility
 from ..utils import parse_date
 from ..utils.urls import path_segment
 from .client import JiraClient
@@ -123,13 +123,21 @@ class CommentsMixin(JiraClient):
                 remains in it.
         """
         if not cls._is_canonical_issue_key(issue_key):
-            raise ValueError(
+            msg = (
                 f"Issue key {issue_key!r} belongs to an internal-only project "
                 "but is not canonical. Malformed, padded, lowercase, "
                 "whitespace, or invisible-character variants are rejected "
                 "before checking whether the issue is a JSM customer request."
             )
+            raise ValueError(msg)
         return issue_key
+
+    def _comment_body(self, body: Any) -> str:
+        """Keep inline code in ADF comments out of the wiki converter."""
+        if not isinstance(body, dict):
+            return self._clean_text(body or "")
+
+        return adf_comment_body(body)
 
     def get_issue_comments(
         self, issue_key: str, limit: int = 50
@@ -151,37 +159,37 @@ class CommentsMixin(JiraClient):
             comments = self.jira.issue_get_comments(path_segment(issue_key))
 
             if not isinstance(comments, dict):
-                msg = f"Unexpected return value type from `jira.issue_get_comments`: {type(comments)}"
+                msg = (
+                    "Unexpected return value type from `jira.issue_get_comments`: "
+                    f"{type(comments)}"
+                )
                 logger.error(msg)
                 raise TypeError(msg)
 
             processed_comments = []
+            clean_comment = self._comment_cleaner()
             for comment in comments.get("comments", [])[:limit]:
-                # On Jira Cloud (REST API v3) comment bodies are returned as ADF
-                # (Atlassian Document Format) dicts. convert to plain text before
-                # passing to _clean_text -> clean_jira_text -> _process_mentions,
-                # which calls re.sub() and would otherwise raise TypeError on the
-                # dict. Mirrors the pattern used in add_comment / edit_comment
-                # above. Fixes #1488.
-                body_raw = comment.get("body", "")
-                body_text = (
-                    adf_to_text(body_raw) if isinstance(body_raw, dict) else body_raw
-                )
+                body = comment.get("body")
                 processed_comment = {
                     "id": comment.get("id"),
-                    "body": self._clean_text(body_text or ""),
+                    "body": (
+                        adf_comment_body(body)
+                        if isinstance(body, dict)
+                        else clean_comment(body or "")
+                    ),
                     "created": str(parse_date(comment.get("created"))),
                     "updated": str(parse_date(comment.get("updated"))),
                     "author": comment.get("author", {}).get("displayName", "Unknown"),
                 }
-                if visibility := parse_comment_visibility(comment.get("visibility")):
-                    processed_comment["visibility"] = visibility
+                if restriction := parse_comment_visibility(comment.get("visibility")):
+                    processed_comment["visibility"] = restriction
                 processed_comments.append(processed_comment)
 
             return processed_comments
         except Exception as e:
             logger.error(f"Error getting comments for issue {issue_key}: {str(e)}")
-            raise Exception(f"Error getting comments: {str(e)}") from e
+            msg = f"Error getting comments: {str(e)}"
+            raise Exception(msg) from e
 
     def _is_servicedesk_request(self, issue_key: str) -> bool:
         """Check whether an issue is a JSM customer request.
@@ -237,7 +245,7 @@ class CommentsMixin(JiraClient):
                 f"request; treating it as one (fail closed): {exc}"
             )
             return True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - any failed probe keeps the guard
             logger.warning(
                 f"Could not establish whether {issue_key} is a JSM customer "
                 f"request; treating it as one (fail closed): {exc}"
@@ -252,7 +260,9 @@ class CommentsMixin(JiraClient):
         )
         return True
 
-    def _enforce_internal_only_add(self, issue_key: str, public: bool | None) -> None:
+    def _enforce_internal_only_add(
+        self, issue_key: str, *, public: bool | None
+    ) -> None:
         """Reject add_comment calls that would post client-visible content
         on a project listed in JIRA_INTERNAL_ONLY_PROJECTS.
 
@@ -274,7 +284,7 @@ class CommentsMixin(JiraClient):
             return
         if public is False:
             return
-        raise ValueError(
+        msg = (
             f"Issue {issue_key} belongs to a project configured as "
             "internal-only (JIRA_INTERNAL_ONLY_PROJECTS). Automation may "
             "only post internal notes here: call add_comment with "
@@ -284,6 +294,7 @@ class CommentsMixin(JiraClient):
             "internal note prefixed '[DRAFT — client-facing]' and have a "
             "human review and publish it as a public comment."
         )
+        raise ValueError(msg)
 
     def _fetch_servicedesk_comment_is_public(
         self, issue_key: str, comment_id: str
@@ -335,11 +346,12 @@ class CommentsMixin(JiraClient):
             # public so malformed responses fail closed.
             return public is not False
         except Exception as e:
-            raise Exception(
+            msg = (
                 f"Could not verify the visibility of comment {comment_id} "
                 f"on {issue_key} via the ServiceDesk API (required because "
                 f"{issue_key} is in an internal-only project): {e}"
-            ) from e
+            )
+            raise Exception(msg) from e
 
     def _ensure_comment_on_issue(self, issue_key: str, comment_id: str) -> None:
         """Refuse a comment ID that belongs to another issue.
@@ -361,6 +373,8 @@ class CommentsMixin(JiraClient):
             comment = self.jira.issue_get_comment(
                 path_segment(issue_key), path_segment(comment_id)
             )
+            if comment is None:
+                raise not_found
             owner = re.search(r"/issue/([^/]+)/comment/", str(comment["self"]))
             issue_refs = {str(issue.get("id")), str(issue.get("key"))}
         except Exception as e:  # noqa: BLE001 - any failure refuses the edit
@@ -390,7 +404,7 @@ class CommentsMixin(JiraClient):
         if guarded_key is None:
             return
         if self._fetch_servicedesk_comment_is_public(guarded_key, comment_id):
-            raise ValueError(
+            msg = (
                 f"Comment {comment_id} on issue {issue_key} is PUBLIC "
                 f"(customer-visible). {issue_key}'s project is configured "
                 "as internal-only (JIRA_INTERNAL_ONLY_PROJECTS), so "
@@ -399,13 +413,14 @@ class CommentsMixin(JiraClient):
                 "new internal note (public=False) instead if you need to "
                 "add information."
             )
+            raise ValueError(msg)
 
     def add_comment(
         self,
         issue_key: str,
         comment: str,
         visibility: dict[str, str] | None = None,
-        public: bool | None = None,
+        public: bool | None = None,  # noqa: FBT001 - keep positional callers working
     ) -> dict[str, Any]:
         """Add a comment to an issue.
 
@@ -475,7 +490,7 @@ class CommentsMixin(JiraClient):
             and not self._is_servicedesk_request(issue_key)
         ):
             if guarded and public is True:
-                self._enforce_internal_only_add(issue_key, public)
+                self._enforce_internal_only_add(issue_key, public=public)
             if public is not None:
                 logger.info(
                     f"{issue_key} is not a JSM customer request, so the "
@@ -485,7 +500,7 @@ class CommentsMixin(JiraClient):
             internal_note = public is False or guarded
             public = None
         else:
-            self._enforce_internal_only_add(issue_key, public)
+            self._enforce_internal_only_add(issue_key, public=public)
 
         # ServiceDesk API path for internal/public comments
         if public is not None:
@@ -519,6 +534,8 @@ class CommentsMixin(JiraClient):
                 result = self._post_api3(
                     f"issue/{path_segment(issue_key)}/comment", data
                 )
+            elif not isinstance(jira_formatted_comment, str):
+                raise TypeError("Expected wiki text for a Server/DC comment")
             elif internal_note:
                 # issue_add_comment cannot send properties.
                 result = self.jira.post(
@@ -536,28 +553,25 @@ class CommentsMixin(JiraClient):
                 logger.error(msg)
                 raise TypeError(msg)
 
-            body_raw = result.get("body", "")
-            body_text = (
-                adf_to_text(body_raw) if isinstance(body_raw, dict) else body_raw
-            )
-            processed_comment = {
+            created_comment = {
                 "id": result.get("id"),
-                "body": self._clean_text(body_text or ""),
+                "body": self._comment_body(result.get("body")),
                 "created": str(parse_date(result.get("created"))),
                 "author": result.get("author", {}).get("displayName", "Unknown"),
             }
-            if stored_visibility := parse_comment_visibility(result.get("visibility")):
-                processed_comment["visibility"] = stored_visibility
-            return processed_comment
+            if restriction := parse_comment_visibility(result.get("visibility")):
+                created_comment["visibility"] = restriction
+            return created_comment
         except Exception as e:
             logger.error(f"Error adding comment to issue {issue_key}: {str(e)}")
-            raise Exception(f"Error adding comment: {str(e)}") from e
+            msg = f"Error adding comment: {str(e)}"
+            raise Exception(msg) from e
 
     def _add_servicedesk_comment(
         self,
         issue_key: str,
         comment: str,
-        public: bool,
+        public: bool,  # noqa: FBT001 - keep the positional forwarding contract
     ) -> dict[str, Any]:
         """Add a comment via the ServiceDesk API.
 
@@ -630,21 +644,24 @@ class CommentsMixin(JiraClient):
             # below with nothing after the colon.
             status = _http_status(e)
             if status == 403 or "403" in error_msg or "forbidden" in error_msg.lower():
-                raise Exception(
+                msg = (
                     f"Issue {issue_key} is not a JSM service "
                     f"desk issue or you lack permission: "
                     f"{error_msg or 'HTTP 403'}"
-                ) from e
+                )
+                raise Exception(msg) from e
             if status == 404 or "404" in error_msg or "not found" in error_msg.lower():
-                raise Exception(
+                msg = (
                     f"Issue {issue_key} is not a JSM service "
                     f"desk issue or does not exist: "
                     f"{error_msg or 'HTTP 404'}"
-                ) from e
-            raise Exception(
+                )
+                raise Exception(msg) from e
+            msg = (
                 f"Error adding ServiceDesk comment to {issue_key}: "
                 f"{error_msg or type(e).__name__}"
-            ) from e
+            )
+            raise Exception(msg) from e
 
     def _preserve_cloud_comment_media(
         self,
@@ -697,7 +714,8 @@ class CommentsMixin(JiraClient):
             issue_key: The issue key (e.g. 'PROJ-123')
             comment_id: The ID of the comment to edit
             comment: Updated comment text (in Markdown format)
-            visibility: (optional) Restrict comment visibility (e.g. {"type":"group","value":"jira-users"})
+            visibility: (optional) Restrict comment visibility
+                (e.g. {"type":"group","value":"jira-users"})
 
         Returns:
             The updated comment details
@@ -734,6 +752,8 @@ class CommentsMixin(JiraClient):
                     f"/comment/{path_segment(comment_id)}",
                     data,
                 )
+            elif not isinstance(jira_formatted_comment, str):
+                raise TypeError("Expected wiki text for a Server/DC comment")
             else:
                 result = self.jira.issue_edit_comment(
                     path_segment(issue_key),
@@ -742,25 +762,25 @@ class CommentsMixin(JiraClient):
                     visibility,
                 )
             if not isinstance(result, dict):
-                msg = f"Unexpected return value type from `jira.issue_edit_comment`: {type(result)}"
+                msg = (
+                    "Unexpected return value type from `jira.issue_edit_comment`: "
+                    f"{type(result)}"
+                )
                 logger.error(msg)
                 raise TypeError(msg)
 
-            body_raw = result.get("body", "")
-            body_text = (
-                adf_to_text(body_raw) if isinstance(body_raw, dict) else body_raw
-            )
-            processed_comment = {
+            edited_comment = {
                 "id": result.get("id"),
-                "body": self._clean_text(body_text or ""),
+                "body": self._comment_body(result.get("body")),
                 "updated": str(parse_date(result.get("updated"))),
                 "author": result.get("author", {}).get("displayName", "Unknown"),
             }
-            if stored_visibility := parse_comment_visibility(result.get("visibility")):
-                processed_comment["visibility"] = stored_visibility
-            return processed_comment
+            if restriction := parse_comment_visibility(result.get("visibility")):
+                edited_comment["visibility"] = restriction
+            return edited_comment
         except Exception as e:
             logger.error(
                 f"Error editing comment {comment_id} on issue {issue_key}: {str(e)}"
             )
-            raise Exception(f"Error editing comment: {str(e)}") from e
+            msg = f"Error editing comment: {str(e)}"
+            raise Exception(msg) from e

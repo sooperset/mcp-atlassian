@@ -7,7 +7,10 @@ from unittest.mock import MagicMock, Mock
 import pytest
 from requests.exceptions import HTTPError
 
+from mcp_atlassian.jira import JiraConfig, JiraFetcher
 from mcp_atlassian.jira.comments import CommentsMixin
+from src.mcp_atlassian.models.jira.adf import markdown_to_adf
+from src.mcp_atlassian.preprocessing.base import MAX_USER_LOOKUPS_PER_CALL
 
 
 def _issue_in_own_project(issue_key: str, fields: str | None = None) -> dict:
@@ -17,6 +20,118 @@ def _issue_in_own_project(issue_key: str, fields: str | None = None) -> dict:
         "key": issue_key,
         "fields": {"project": {"key": issue_key.split("-")[0]}},
     }
+
+
+def test_cloud_comment_mention_survives_an_edit(jira_fetcher: JiraFetcher) -> None:
+    """Issue and list reads must both preserve the mention on writeback."""
+    api = jira_fetcher.jira
+    api.get_issue.return_value = {
+        "id": "42",
+        "key": "OPS-7",
+        "fields": {"comment": {}},
+    }
+    api.issue_get_comments.side_effect = lambda key: {
+        "comments": [{"id": "9", "body": "See [~accountid:77:a-b]."}]
+    }
+    api.user.return_value = {"displayName": "Lee_A_B"}
+
+    issue = jira_fetcher.get_issue("OPS-7", fields="comment")
+    listed = jira_fetcher.get_issue_comments("OPS-7")[0]
+    text = issue.to_simplified_dict()["comments"][0]["body"]
+    assert listed["body"] == text == "See @[Lee_A_B](accountid:77:a-b)."
+    assert api.user.call_count == 2
+    api.user.assert_called_with(account_id="77:a-b")
+    inline = markdown_to_adf(text)["content"][0]["content"]
+    assert inline[1] == {
+        "type": "mention",
+        "attrs": {"id": "77:a-b", "text": "@Lee_A_B"},
+    }
+
+
+def test_cloud_adf_comment_keeps_code_mentions_and_visibility(
+    jira_fetcher: JiraFetcher,
+) -> None:
+    text = "Ask @[Lee_A_B](accountid:77:a-b) about `read_config_file`."
+    audience = {"type": "group", "value": "support"}
+    record = {"id": "9", "body": markdown_to_adf(text), "visibility": audience}
+    api = jira_fetcher.jira
+    api.get_issue.return_value = {
+        "id": "42",
+        "key": "OPS-7",
+        "fields": {"comment": {}},
+    }
+    api.issue_get_comments.return_value = {"comments": [record]}
+    jira_fetcher._post_api3 = Mock(return_value=record)
+    jira_fetcher._put_api3 = Mock(return_value=record)
+    issue = jira_fetcher.get_issue("OPS-7", fields="comment")
+    for comment in (
+        issue.to_simplified_dict()["comments"][0],
+        jira_fetcher.get_issue_comments("OPS-7")[0],
+        jira_fetcher.add_comment("OPS-7", text),
+        jira_fetcher.edit_comment("OPS-7", "9", text),
+    ):
+        assert comment["body"] == text
+        assert comment["visibility"] == audience
+    api.user.assert_not_called()
+
+
+def test_wiki_comment_skips_mentions_in_code(jira_fetcher: JiraFetcher) -> None:
+    api = jira_fetcher.jira
+    api.user.return_value = {"displayName": "Lee"}
+    api.issue_get_comments.return_value = {
+        "comments": [
+            {"body": "Use {{[~accountid:example]}} for [~accountid:real]."},
+            {"body": "{code}sample [~accountid:another]{code}"},
+        ]
+    }
+    inline, block = jira_fetcher.get_issue_comments("OPS-7")
+    assert inline["body"] == "Use `[~accountid:example]` for @[Lee](accountid:real)."
+    assert "[~accountid:another]" in block["body"]
+    api.user.assert_called_once_with(account_id="real")
+
+
+def test_mention_lookup_limit_applies_across_comments(
+    jira_fetcher: JiraFetcher,
+) -> None:
+    """Unresolved users keep their account IDs once the read budget is spent."""
+    api = jira_fetcher.jira
+    api.user.return_value = {"displayName": "Jo"}
+    api.issue_get_comments.return_value = {
+        "comments": [
+            {"body": "[~accountid:0]"},
+            {
+                "body": " ".join(
+                    f"[~accountid:{i}]" for i in range(MAX_USER_LOOKUPS_PER_CALL)
+                )
+            },
+            {"body": "[~accountid:extra] [~accountid:0]"},
+        ]
+    }
+    comments = jira_fetcher.get_issue_comments("OPS-7")
+    assert api.user.call_count == MAX_USER_LOOKUPS_PER_CALL
+    assert comments[-1]["body"] == "User:extra @[Jo](accountid:0)"
+
+
+def test_unavailable_comment_profile_keeps_identifier(
+    jira_fetcher: JiraFetcher,
+) -> None:
+    """Lookup failure leaves both occurrences readable."""
+    api = jira_fetcher.jira
+    api.user.side_effect = HTTPError("Forbidden")
+    api.issue_get_comments.return_value = {
+        "comments": [{"body": "[~accountid:42] / [~accountid:42]"}]
+    }
+    assert jira_fetcher.get_issue_comments("P-5")[0]["body"] == "User:42 / User:42"
+    api.user.assert_called_once_with(account_id="42")
+
+
+def test_server_comment_does_not_query_cloud_users(jira_fetcher: JiraFetcher) -> None:
+    """Server/DC continues to use the offline comment conversion."""
+    jira_fetcher.config.url = "https://jira.example.org"
+    api = jira_fetcher.jira
+    api.issue_get_comments.return_value = {"comments": [{"body": "[~accountid:12]"}]}
+    assert jira_fetcher.get_issue_comments("P-5")[0]["body"] == "User:12"
+    api.user.assert_not_called()
 
 
 class TestCommentsMixin:
@@ -229,11 +344,7 @@ class TestCommentsMixin:
             comments_mixin.get_issue_comments("TEST-123")
 
     def test_get_issue_comments_adf_body(self, comments_mixin):
-        """Regression test for #1488: Jira Cloud (REST API v3) returns
-        comment bodies as ADF dicts; get_issue_comments previously raised
-        TypeError from re.sub() in _process_mentions because the dict was
-        passed straight to _clean_text. adf_to_text() must be applied
-        first, matching the pattern in add_comment / edit_comment."""
+        """Only legacy comment strings should pass through wiki conversion."""
         comments_mixin.jira.issue_get_comments.return_value = {
             "comments": [
                 {
@@ -271,13 +382,23 @@ class TestCommentsMixin:
         result = comments_mixin.get_issue_comments("TEST-123")
 
         assert len(result) == 2
-        # ADF body converted to plain text and forwarded to _clean_text.
-        # The fixture's mock _clean_text is the identity function, so the
-        # plain-text extraction result is what comes back.
+        comments_mixin._clean_text.assert_called_once_with(
+            "This is a plain text comment"
+        )
         assert "Hello from ADF" in result[0]["body"]
         assert "doc" not in result[0]["body"]
-        # Plain string body passes through adf_to_text unchanged.
         assert result[1]["body"] == "This is a plain text comment"
+
+    def test_cloud_comment_keeps_inline_identifiers(self, comments_mixin: Any) -> None:
+        def echo(path: str, data: dict[str, Any]) -> dict[str, Any]:
+            assert path == "issue/TEST-123/comment"
+            return {"body": data["body"], "created": "2024-01-01T10:00:00.000+0000"}
+
+        comments_mixin._post_api3 = Mock(side_effect=echo)
+        message = "Call `read_config_file` before `init_log_dir`."
+        posted = comments_mixin.add_comment("TEST-123", message)
+        assert posted["body"] == message
+        comments_mixin._clean_text.assert_not_called()
 
     def test_add_comment_basic(self, comments_mixin):
         """Test add_comment with basic data (Cloud → ADF via v3 API)."""
@@ -1870,8 +1991,6 @@ class TestInternalOnlyKeyAlias:
 
 
 def _comment_binding_fetcher(**config: Any) -> Any:
-    from mcp_atlassian.jira import JiraConfig, JiraFetcher
-
     fetcher = JiraFetcher(
         config=JiraConfig(
             url="https://jira.example.test",
@@ -1923,3 +2042,42 @@ def test_edit_comment_on_its_own_issue_still_works() -> None:
     fetcher.edit_comment("A-1", "900", "new text")
 
     fetcher.jira.issue_edit_comment.assert_called_once()
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+@pytest.mark.parametrize("cloud", [True, False])
+def test_stored_audience_in_issue_and_comment_results(
+    jira_fetcher: JiraFetcher, *, restricted: bool, cloud: bool
+) -> None:
+    """A requested restriction is no proof of what Jira saved."""
+    expected = {"type": "role", "value": "Support", "identifier": "8"}
+    record: dict[str, Any] = {"id": "42", "body": "Update"}
+    if restricted:
+        record["visibility"] = {**expected, "extra": "ignore"}
+    jira_fetcher.jira.get_issue.return_value = {
+        "id": "1",
+        "key": "OPS-8",
+        "fields": {"comment": {}},
+    }
+    jira_fetcher.jira.issue_get_comments.return_value = {"comments": [record]}
+    if cloud:
+        jira_fetcher._post_api3 = Mock(return_value=record)
+        jira_fetcher._put_api3 = Mock(return_value=record)
+    else:
+        jira_fetcher.config.url = "https://jira.example.org"
+        jira_fetcher.jira.issue_add_comment.return_value = record
+        jira_fetcher.jira.issue_edit_comment.return_value = record
+
+    requested = {"type": "group", "value": "Team"}
+    issue = jira_fetcher.get_issue("OPS-8", fields="comment")
+    for comment in (
+        issue.to_simplified_dict()["comments"][0],
+        issue.to_display_name_dict()["comments"][0],
+        jira_fetcher.get_issue_comments("OPS-8")[0],
+        jira_fetcher.add_comment("OPS-8", "Update", visibility=requested),
+        jira_fetcher.edit_comment("OPS-8", "42", "Update", visibility=requested),
+    ):
+        if restricted:
+            assert comment["visibility"] == expected
+        else:
+            assert "visibility" not in comment
