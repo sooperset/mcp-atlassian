@@ -449,6 +449,8 @@ class FormsApiMixin(JiraClient):
             return attachments
 
         except ValueError:
+            if not self._cloud_id or not self.config.is_cloud:
+                raise
             # 404 - no attachments
             return []
         except Exception as e:

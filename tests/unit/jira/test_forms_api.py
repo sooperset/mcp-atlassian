@@ -149,6 +149,12 @@ class TestFormsApiMixinConfigurationErrors:
 
         assert "Forms API requires a cloud_id" in str(exc_info.value)
 
+    def test_missing_cloud_id_is_not_an_empty_attachment_list(
+        self, mixin_no_cloud_id: FormsApiMixin
+    ) -> None:
+        with pytest.raises(ValueError, match="Forms API requires a cloud_id"):
+            mixin_no_cloud_id.get_form_attachments("TEAM-1", MOCK_FORM_UUID_1)
+
     def test_update_form_answers_fails_fast_without_cloud_id(self, mixin_no_cloud_id):
         """Test that update_form_answers fails fast when cloud_id is missing."""
         answers = [{"questionId": "q1", "type": "TEXT", "value": "test"}]
