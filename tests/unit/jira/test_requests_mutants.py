@@ -102,7 +102,7 @@ def test_cloud_options_prefer_global_context_and_page_by_returned_count(
 
     assert [item.value for item in result] == ["Low", "High"]
     assert jira_fetcher.jira.get.call_args_list == [
-        call(contexts, params={"maxResults": 100}),
+        call(contexts, params={"startAt": 0, "maxResults": 100}),
         call(options, params={"startAt": 0, "maxResults": 100}),
         call(options, params={"startAt": 1, "maxResults": 100}),
     ]
