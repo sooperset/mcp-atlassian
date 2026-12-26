@@ -11,6 +11,8 @@ import hashlib
 import json
 import logging
 import os
+import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -83,6 +85,30 @@ HTTP_CONNECT_TIMEOUT = 5
 HTTP_READ_TIMEOUT = 20
 HTTP_TIMEOUT = (HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
 KEYRING_SERVICE_NAME = "mcp-atlassian-oauth"
+
+
+# Windows refuses to replace a file that another process has open (ordinary
+# Python file handles do not share delete access). Readers of the token file
+# hold it only briefly, so retry for up to about half a second.
+_TOKEN_REPLACE_ATTEMPTS = 10
+_TOKEN_REPLACE_RETRY_DELAY = 0.05
+
+
+def _replace_token_file(src: str, dst: Path) -> None:
+    """Move src over dst, retrying while Windows reports dst as in use.
+
+    Args:
+        src: The new token file.
+        dst: The token file to replace.
+    """
+    for attempt in range(_TOKEN_REPLACE_ATTEMPTS):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if sys.platform != "win32" or attempt == _TOKEN_REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(_TOKEN_REPLACE_RETRY_DELAY)
 
 
 @dataclass
@@ -498,12 +524,25 @@ class OAuthConfig:
                     "base_url": self.base_url,
                 }
 
-            # Persisted tokens are secrets: create/truncate owner-only so they are
-            # never group/world-readable, independent of the process umask.
-            fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                json.dump(token_data, f)
-            os.chmod(token_path, 0o600)
+            # Write to a new file and swap it in with os.replace, so readers
+            # see either the old tokens or the new ones, and a failed or
+            # interrupted write keeps the old ones. Atlassian rotates refresh
+            # tokens, so the stored one may be the only one that still works.
+            # mkstemp asks for 0o600, but the umask still applies, so set the
+            # mode explicitly: owner-only, and readable by the owner.
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".oauth-{self.client_id}.", suffix=".tmp", dir=token_dir
+            )
+            try:
+                with os.fdopen(fd, "w") as f:
+                    os.chmod(tmp_name, 0o600)
+                    json.dump(token_data, f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                _replace_token_file(tmp_name, token_path)
+            except BaseException:
+                Path(tmp_name).unlink(missing_ok=True)
+                raise
 
             logger.debug(f"Saved OAuth tokens to file {token_path} (fallback storage)")
         except Exception as e:
