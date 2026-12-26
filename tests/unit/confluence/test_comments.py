@@ -449,7 +449,10 @@ class TestReplyToComment:
         result = comments_mixin_dc.reply_to_comment("456789123", "This is a reply")
 
         assert result is not None
+        assert result.parent_comment_id == "456789123"
         assert comments_mixin_dc.config.is_cloud is False
+        render = comments_mixin_dc.preprocessor.process_html_content
+        assert render.call_args.kwargs["space_key"] == "TEST"
         payload = comments_mixin_dc.confluence.post.call_args.kwargs["data"]
         assert payload["container"] == {"id": "987654321", "type": "page"}
         assert payload["ancestors"] == [{"id": "456789123"}]
