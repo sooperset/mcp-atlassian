@@ -134,7 +134,7 @@ def test_clean_jira_text_finishes_in_budget(
             "[docs|https://example.invalid/d] now",
             "[docs](https://example.invalid/d) now",
         ),
-        ("plain [note] here", "plain note here"),
+        ("plain [note] here", "plain [note] here"),
         ("use {{a{b}} here", "use `a{b` here"),
         ("{{x}} and {{y}}", "`x` and `y`"),
         ("{panel:title=T}body{panel}", "**T**\nbody"),
@@ -147,7 +147,7 @@ def test_clean_jira_text_finishes_in_budget(
         ("{{x}y}} {{z}}", "{{x}y}} `z`"),
         ("!a|alt=,x alt=y,z!", "![y](a)"),
         ("[a [b|c] d", "[a [b](c) d"),
-        ("[a[b]c", "a[bc"),
+        ("[a[b]c", "[a[b]c"),
         ("[~accountid:a[b] x", "User:a[b x"),
         (
             "[t|https://s.example/wiki/spaces/A/B/pages/1/T?x|smart-link]",
@@ -290,10 +290,10 @@ def test_bracketed_text_after_wiki_link_keeps_link_unlike_base(
 ) -> None:
     """Intended difference from base 9336987, which gave ``a](b) [c x``.
 
-    Base dropped the brackets of ``[c]`` by running on from the ``](`` of the
-    link before it, which broke that link.
+    Base ran on from the ``](`` of the link before ``[c]``, which broke that
+    link. Non-link brackets are now kept as written (#1566).
     """
-    assert jira.jira_to_markdown("[a|b] [c] x") == "[a](b) c x"
+    assert jira.jira_to_markdown("[a|b] [c] x") == "[a](b) [c] x"
 
 
 def test_mention_inside_mention_is_replaced_once_unlike_base(

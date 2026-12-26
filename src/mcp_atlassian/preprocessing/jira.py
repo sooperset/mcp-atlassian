@@ -275,29 +275,32 @@ def _sub_wiki_links(text: str) -> str:
     return _scan_sub(text, "[", convert)
 
 
-def _sub_bracketed_text(text: str) -> str:
-    r"""Drop the brackets of ``[text]`` not followed by "(", in linear time.
+_URI_SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]{0,31}")
 
-    Like ``re.sub(r"\[(.+?)\]([^\(])", r"\1\2", text)``, except that the
-    text ends at its first "]": when that "]" opened a Markdown link target,
-    the old pattern ran on to a later "]" and broke the link.
+
+def _sub_bracketed_text(text: str) -> str:
+    r"""Unwrap bare links ``[scheme://target]`` not followed by "(", in linear time.
+
+    Only bracketed URLs are unwrapped. Ordinary bracketed text carries meaning
+    (``[~user]`` mentions, ``[DRAFT]``, ``a[0]``, ``[redacted]``) and is kept
+    as is (#1566). The text ends at its first "]", so a "]" that opened a
+    Markdown link target is never run past.
     """
     close = _NextIndex(text, r"\]")
-    newline = _NextIndex(text, r"\n")
+    space = _NextIndex(text, r"\s")
+    scheme_end = _NextIndex(text, "://")
 
     def convert(start: int, _: int) -> tuple[int, int, str] | None:
-        end = close(start + 2)
-        if end >= len(text) - 1 or text[end + 1] == "(" or newline(start) < end:
+        end = close(start + 1)
+        if end >= len(text) or space(start) < end:
             return None
-        # A checkbox at the start of a converted list item is literal Markdown.
-        if (
-            end == start + 2
-            and text[start + 1] in " xX"
-            and text[start - 2 : start] == "- "
-            and text[end + 1].isspace()
-        ):
+        if end + 1 < len(text) and text[end + 1] == "(":
             return None
-        return start, end + 2, text[start + 1 : end] + text[end + 1]
+        # Schemes are short; the cap keeps each opener's check bounded.
+        colon = scheme_end(start + 1)
+        if colon + 3 >= end or not _URI_SCHEME.fullmatch(text, start + 1, colon):
+            return None
+        return start, end + 1, text[start + 1 : end]
 
     return _scan_sub(text, "[", convert)
 
