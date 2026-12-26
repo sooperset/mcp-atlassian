@@ -2078,6 +2078,36 @@ def test_repeated_user_mentions_are_looked_up_once():
     assert markdown.count("@Key key-1") == 10
 
 
+@pytest.mark.parametrize("cloud", [True, False])
+def test_legacy_mentions_only_query_username_and_key_on_server(cloud: bool) -> None:
+    client = _counting_user_client()
+    client.cloud = cloud
+    html = (
+        '<p><ac:link><ri:user ri:userkey="old" /></ac:link> '
+        '<ac:link><ri:user ri:username="bob" /></ac:link> '
+        '<ac:link><ri:user ri:account-id="id" ri:userkey="old" /></ac:link> '
+        '<ac:structured-macro ac:name="profile"><ac:parameter ac:name="user">'
+        '<ri:user ri:username="bob" /></ac:parameter></ac:structured-macro></p>'
+    )
+
+    url = "https://example.atlassian.net/wiki" if cloud else "https://wiki.example.test"
+    _, text = ConfluencePreprocessor(url).process_html_content(
+        html, confluence_client=client
+    )
+
+    client.get_user_details_by_accountid.assert_called_once_with("id")
+    assert "@Name id" in text
+    if cloud:
+        client.get_user_details_by_userkey.assert_not_called()
+        client.get_user_details_by_username.assert_not_called()
+        assert r"@user\_old" in text and "@bob" in text
+        assert "User Profile: bob" in text
+    else:
+        client.get_user_details_by_userkey.assert_called_once_with("old")
+        client.get_user_details_by_username.assert_called_once_with("bob")
+        assert "@Key old" in text and text.count("@User bob") == 2
+
+
 def test_distinct_user_lookups_per_document_are_capped():
     """Past the cap, mentions keep their stored identifier and cost nothing."""
     from mcp_atlassian.preprocessing.base import MAX_USER_LOOKUPS_PER_CALL
