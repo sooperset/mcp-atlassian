@@ -7,7 +7,7 @@ from collections import defaultdict
 from typing import Any
 
 from requests.exceptions import ConnectionError as RequestsConnectionError
-from requests.exceptions import HTTPError
+from requests.exceptions import HTTPError, RequestException
 
 from ..exceptions import MCPAtlassianAuthenticationError, ScopeViolationError
 from ..models.jira import JiraIssue
@@ -1100,15 +1100,12 @@ class IssuesMixin(
             Exception: If raise_errors is True and Jira's field list cannot be
                 loaded
         """
-        # Ensure field map is loaded/cached
-        field_map = (
-            self._generate_field_map()
-        )  # Ensure map is ready (method from FieldsMixin)
-        if not field_map and raise_errors:
-            # The map is also empty, and kept, when the field list could not be
-            # loaded. Load it again, so that a request that still fails raises.
-            self.get_fields(raise_errors=True)  # type: ignore[attr-defined]
-            field_map = self._generate_field_map()
+        try:
+            field_map = self._generate_field_map(raise_errors=raise_errors)
+        except RequestsConnectionError as exc:
+            names = ", ".join(kwargs)
+            msg = f"Cannot set {names} without Jira field definitions: {exc}"
+            raise ValueError(msg) from exc
         if not field_map:
             if raise_errors:
                 names = ", ".join(f"'{key}'" for key in kwargs)
@@ -1343,7 +1340,7 @@ class IssuesMixin(
                 raise ValueError("Issue key is required")
 
             return_fields_param = self._normalize_return_fields(return_fields)
-            update_fields = fields or {}
+            update_fields = dict(fields or {})
             attachments_result = None
             preserve_description_media = False
 
@@ -1373,17 +1370,9 @@ class IssuesMixin(
             # Process kwargs
             for key, value in kwargs_mutable.items():
                 if key == "status":
-                    # Status changes are handled separately via transitions
-                    # Add status to fields so _update_issue_with_status can find it
                     update_fields["status"] = value
-                    return self._update_issue_with_status(
-                        issue_key, update_fields, return_fields=return_fields
-                    )
-
                 elif key in ("attachments", "attachments_base64"):
                     # Handled separately - they're not part of fields update.
-                    # Note both are skipped entirely when a "status" kwarg
-                    # returns above via _update_issue_with_status.
                     if not value or not isinstance(value, list | tuple):
                         logger.warning(f"Invalid {key} value: {value}")
 
@@ -1433,18 +1422,20 @@ class IssuesMixin(
                     )
                     update_fields["description"] = self._markdown_to_jira(value)
                 else:
-                    # Process regular fields using _process_additional_fields
-                    # Create a temporary dict with just this field
-                    field_kwargs = {key: value}
-                    # Like an unresolvable assignee, a field that cannot be set
-                    # must fail the update instead of being left out of it.
                     self._process_additional_fields(
-                        update_fields, field_kwargs, raise_errors=True
+                        update_fields, {key: value}, raise_errors=True
                     )
+
+            # Resolve the transition before writing any of the other fields.
+            status = update_fields.pop("status", None)
+            if update_fields:
+                self.ensure_issue_relations_allowed(update_fields)
+            transition_id = (
+                self._resolve_status_transition(issue_key, status) if status else None
+            )
 
             # Update the issue fields (use v3 API on Cloud for any ADF field)
             if update_fields:
-                self.ensure_issue_relations_allowed(update_fields)
                 has_adf = self._contains_adf_document(update_fields)
                 if has_adf and self.config.is_cloud:
                     if preserve_description_media:
@@ -1463,6 +1454,19 @@ class IssuesMixin(
                         issue_key=path_segment(issue_key),
                         update={"fields": update_fields},
                     )
+
+            if transition_id is not None:
+                try:
+                    self.jira.set_issue_status_by_transition_id(
+                        issue_key=path_segment(issue_key), transition_id=transition_id
+                    )
+                except RequestException as exc:
+                    if not update_fields:
+                        raise
+                    message = (
+                        f"Jira accepted the field update but transition failed: {exc}"
+                    )
+                    raise ValueError(message) from exc
 
             # Handle attachments if provided
             if "attachments" in kwargs and kwargs["attachments"]:
@@ -1610,56 +1614,8 @@ class IssuesMixin(
             logger.error(f"Error assigning issue {issue_key}: {error_msg}")
             raise ValueError(f"Failed to assign issue {issue_key}: {error_msg}") from e
 
-    def _update_issue_with_status(
-        self,
-        issue_key: str,
-        fields: dict[str, Any],
-        return_fields: str | list[str] | tuple[str, ...] | set[str] | None = None,
-    ) -> JiraIssue:
-        """
-        Update an issue with a status change.
-
-        Args:
-            issue_key: The key of the issue to update
-            fields: Dictionary of fields to update
-            return_fields: Fields to include on the issue returned after the
-                update (comma-separated string, collection, or ``"*all"``).
-                None lets the API return its default field set.
-
-        Returns:
-            JiraIssue model representing the updated issue
-
-        Raises:
-            Exception: If there is an error updating the issue
-        """
-        return_fields_param = self._normalize_return_fields(return_fields)
-
-        # Extract status from fields and remove it for the standard update
-        status = fields.pop("status", None)
-
-        # First update any fields if needed
-        if fields:
-            self.ensure_issue_relations_allowed(fields)
-            self.jira.update_issue(
-                issue_key=path_segment(issue_key), update={"fields": fields}
-            )
-
-        # If no status change is requested, return the issue
-        if not status:
-            issue_data = self.jira.get_issue(
-                path_segment(issue_key), fields=return_fields_param
-            )
-            if not isinstance(issue_data, dict):
-                msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
-                logger.error(msg)
-                raise TypeError(msg)
-            return JiraIssue.from_api_response(
-                issue_data,
-                requested_fields=return_fields_param,
-                **output_scope_kwargs(self),
-            )
-
-        # Get available transitions (uses TransitionsMixin's normalized implementation)
+    def _resolve_status_transition(self, issue_key: str, status: object) -> int | str:
+        """Find the transition ID for a requested status or workflow action."""
         transitions = self.get_available_transitions(issue_key)  # type: ignore[attr-defined]
 
         # Extract status name or ID depending on what we received
@@ -1739,30 +1695,8 @@ class IssuesMixin(
             logger.error(error_msg)
             raise ValueError(error_msg)
 
-        # Perform the transition
-        logger.info(f"Performing transition with ID {transition_id}")
-        self.jira.set_issue_status_by_transition_id(
-            issue_key=path_segment(issue_key),
-            transition_id=(
-                int(transition_id)
-                if isinstance(transition_id, str) and transition_id.isdigit()
-                else transition_id
-            ),
-        )
-
-        # Get the updated issue data
-        issue_data = self.jira.get_issue(
-            path_segment(issue_key), fields=return_fields_param
-        )
-        if not isinstance(issue_data, dict):
-            msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
-            logger.error(msg)
-            raise TypeError(msg)
-        return JiraIssue.from_api_response(
-            issue_data,
-            requested_fields=return_fields_param,
-            **output_scope_kwargs(self),
-        )
+        selected_id = str(transition_id)
+        return int(selected_id) if selected_id.isdigit() else selected_id
 
     def delete_issue(self, issue_key: str) -> bool:
         """

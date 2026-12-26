@@ -282,16 +282,16 @@ _ISSUE_CASES = [
     ),
     pytest.param(
         _cloud_basic,
-        lambda f, i: f._update_issue_with_status(i, {"summary": "s"}),
+        lambda f, i: _with_done_transition(f).update_issue(
+            i, fields={"summary": "s"}, status="Done"
+        ),
         "PUT",
         f"{_API}/issue/{{id}}",
         id="update_issue_with_status",
     ),
     pytest.param(
         _cloud_basic,
-        lambda f, i: _with_done_transition(f)._update_issue_with_status(
-            i, {"status": "Done"}
-        ),
+        lambda f, i: _with_done_transition(f).update_issue(i, status="Done"),
         "POST",
         f"{_API}/issue/{{id}}/transitions",
         id="update_issue_status_transition",

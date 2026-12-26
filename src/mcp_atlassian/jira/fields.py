@@ -71,15 +71,16 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
                 raise
             return []
 
-    def _generate_field_map(self, force_regenerate: bool = False) -> dict[str, str]:
+    def _generate_field_map(
+        self, force_regenerate: bool = False, *, raise_errors: bool = False
+    ) -> dict[str, str]:
         """Generates and caches a map of lowercase field names to field IDs."""
-        if self._field_name_to_id_map is not None and not force_regenerate:
+        # A failed lookup can produce an empty map. Allow the next call to retry.
+        if self._field_name_to_id_map and not force_regenerate:
             return self._field_name_to_id_map
 
         # Ensure fields are loaded into cache first
-        fields = (
-            self.get_fields()
-        )  # Uses cache if available unless force_regenerate was True
+        fields = self.get_fields(raise_errors=raise_errors)
         if not fields:
             self._field_name_to_id_map = {}
             return {}
