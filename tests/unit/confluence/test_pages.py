@@ -3172,8 +3172,14 @@ class TestGetPageVersionDiff:
             content=content,
         )
 
-    def test_diff_shows_additions_and_removals(self, pages_mixin):
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net/wiki", "https://dc.example.com"]
+    )
+    def test_diff_shows_additions_and_removals(
+        self, pages_mixin: PagesMixin, url: str
+    ) -> None:
         """Test that diff output contains expected additions and removals."""
+        pages_mixin.config.url = url
         old_content = "Line 1\nLine 2\nLine 3"
         new_content = "Line 1\nLine 2 modified\nLine 3\nLine 4"
 
@@ -4018,8 +4024,12 @@ class TestUpdatePageSection:
             version={"number": 1},
         )
 
-    def test_replaces_section_content(self, pages_mixin):
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net/wiki", "https://dc.example.com"]
+    )
+    def test_replaces_section_content(self, pages_mixin: PagesMixin, url: str) -> None:
         """Section body is replaced; heading and surrounding content are kept."""
+        pages_mixin.config.url = url
         storage = (
             "<h1>Intro</h1><p>intro text</p>"
             "<h2>Target Section</h2><p>old content</p>"

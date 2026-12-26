@@ -44,6 +44,7 @@ class TestAnalyticsMixin:
 
     def test_get_page_views_cloud_only(self, analytics_mixin):
         """Test that get_page_views requires Cloud instance."""
+        analytics_mixin.config.is_cloud = False
         analytics_mixin._v2_adapter = None
 
         with pytest.raises(ValueError) as exc_info:
