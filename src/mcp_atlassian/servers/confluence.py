@@ -558,6 +558,8 @@ async def get_page_children(
             "start_requested": start,
             "results": child_pages,
         }
+    except MCPAtlassianAuthenticationError:
+        raise
     except Exception as e:
         logger.error(
             f"Error getting/processing children for page ID {parent_id}: {e}",
@@ -1257,6 +1259,8 @@ async def delete_page(
                 "success": False,
                 "message": f"Unable to delete page {page_id}. API request completed but deletion unsuccessful.",
             }
+    except MCPAtlassianAuthenticationError:
+        raise
     except Exception as e:
         logger.error(f"Error deleting Confluence page {page_id}: {str(e)}")
         response = {
@@ -1401,6 +1405,8 @@ async def add_comment(
                 "success": False,
                 "message": f"Unable to add comment to page {page_id}. API request completed but comment creation unsuccessful.",
             }
+    except MCPAtlassianAuthenticationError:
+        raise
     except Exception as e:
         logger.error(f"Error adding comment to Confluence page {page_id}: {str(e)}")
         response = {
@@ -1475,6 +1481,8 @@ async def reply_to_comment(
                 "success": False,
                 "message": f"Unable to reply to comment {comment_id}. API request completed but reply creation unsuccessful.",
             }
+    except MCPAtlassianAuthenticationError:
+        raise
     except Exception as e:
         logger.error(f"Error replying to comment {comment_id}: {str(e)}")
         response = {
@@ -1525,6 +1533,8 @@ async def get_inline_comments(
         if is_truncated(comments):
             response["truncated"] = True
             response["hint"] = _comments_truncated_message(comments)
+    except MCPAtlassianAuthenticationError:
+        raise
     except Exception as e:
         logger.error(
             f"Error getting inline comments for Confluence page {page_id}: {str(e)}"
@@ -1640,6 +1650,8 @@ async def add_inline_comment(
                     "API request completed but comment creation unsuccessful."
                 ),
             }
+    except MCPAtlassianAuthenticationError:
+        raise
     except Exception as e:
         logger.error(
             f"Error adding inline comment to Confluence page {page_id}: {str(e)}"
