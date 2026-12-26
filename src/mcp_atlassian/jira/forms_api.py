@@ -121,6 +121,9 @@ class FormsApiMixin(JiraClient):
             ValueError: For 404 not found errors
             Exception: For other HTTP errors
         """
+        if not self.config.is_cloud:
+            raise ValueError("Forms API requires Jira Cloud")
+
         # Validate cloud_id is available
         if not self._cloud_id:
             error_msg = (
