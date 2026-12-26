@@ -351,12 +351,14 @@ class SLAMixin(JiraClient, MetricsOperationsProto):
         entries: list[TimeInStatusEntry] = []
         total_minutes = 0
 
-        # Get SLA timezone for "now" calculations
+        # The current status counts up to the resolution, or up to now in the SLA
+        # timezone while the issue is unresolved
         tz = self._get_sla_timezone(sla_config)
+        end_time = issue_dates.resolution_date or datetime.now(tz=tz)
 
         for summary in issue_dates.status_summary:
-            # Recalculate with working hours if needed
-            if working_hours_only and issue_dates.status_changes:
+            # The summary leaves out the current status, so use the transitions
+            if issue_dates.status_changes:
                 # Find all entries for this status and recalculate
                 status_minutes = 0
                 visit_count = 0
@@ -371,11 +373,10 @@ class SLAMixin(JiraClient, MetricsOperationsProto):
                         status_minutes += minutes
                         visit_count += 1
                     elif change.status == summary.status and not change.exited_at:
-                        # Current status - calculate to now using SLA timezone
-                        now = datetime.now(tz=tz)
+                        # Current status
                         minutes = self._calculate_duration(
                             change.entered_at,
-                            now,
+                            end_time,
                             working_hours_only,
                             sla_config,
                         )
