@@ -40,6 +40,9 @@ from .base import BasePreprocessor
 
 logger = logging.getLogger("mcp-atlassian")
 
+# Serialized code samples may themselves contain storage markup.
+_CDATA = r"<!\[CDATA\[(?s:.*?)(?:\]\]>|\Z)"
+
 
 #: The URL host part of pymdown-extensions 12.x magiclink. Host and path
 #: both accept dots, so a short URL followed by a run of dots backtracks in
@@ -1413,7 +1416,9 @@ class ConfluencePreprocessor(BasePreprocessor):
     @staticmethod
     def _normalize_task_list_bodies(storage_html: str) -> str:
         """Match legacy task-body whitespace after md2conf 0.6 conversion."""
-        return re.sub(r"(<ac:task-body>)[ \t]+", r"\1", storage_html)
+        return re.sub(
+            _CDATA + r"|(<ac:task-body>)[ \t]+", lambda m: m[1] or m[0], storage_html
+        )
 
     @classmethod
     def _apply_task_lists(cls, storage_html: str) -> str:
@@ -1520,15 +1525,17 @@ class ConfluencePreprocessor(BasePreprocessor):
         layout = cls._TABLE_LAYOUTS.get(table_layout, "default")
         attrs = f'data-table-width="{width}" data-layout="{layout}"'
 
-        def _replace_table_tag(m: re.Match) -> str:
+        def _replace_table_tag(m: re.Match[str]) -> str:
             tag = m.group(0)
+            if tag.startswith("<!"):
+                return tag
             # Strip any existing data-table-width / data-layout attributes first
             tag = re.sub(r'\s*data-table-width="[^"]*"', "", tag)
             tag = re.sub(r'\s*data-layout="[^"]*"', "", tag)
             # Inject new attributes after <table
             return re.sub(r"^<table", f"<table {attrs}", tag)
 
-        return re.sub(r"<table\b[^>]*>", _replace_table_tag, storage_html)
+        return re.sub(_CDATA + r"|<table\b[^<>]*>", _replace_table_tag, storage_html)
 
     @staticmethod
     def _is_attachment_image_source(src: str) -> bool:
