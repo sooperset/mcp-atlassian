@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from typing import TypeGuard
 
 import pytest
 
@@ -53,7 +54,7 @@ def _fetcher_names(fn: ast.AsyncFunctionDef) -> set[str]:
     return names
 
 
-def _is_offload_call(node: ast.AST) -> bool:
+def _is_offload_call(node: ast.AST) -> TypeGuard[ast.Call]:
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
@@ -96,7 +97,7 @@ def find_violations(source: str, filename: str) -> list[str]:
                 expr, parent = parent, parents[parent]
             if isinstance(parent, ast.keyword):
                 expr, parent = parent, parents[parent]
-            if _is_offload_call(parent) and expr is not parent.func:  # type: ignore[attr-defined]
+            if _is_offload_call(parent) and expr is not parent.func:
                 continue
             violations.append(
                 f"{filename}:{node.lineno} {fn.name}: {ast.unparse(parent)[:80]}"

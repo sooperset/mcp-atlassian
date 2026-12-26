@@ -1410,6 +1410,7 @@ class _ReplayServer:
     def __init__(self, responses: list[tuple[int, dict[str, str], bytes]]) -> None:
         script = list(responses)
         self.paths: list[str] = []
+        self.client_ports: list[int] = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -1417,6 +1418,7 @@ class _ReplayServer:
 
             def do_GET(self) -> None:  # noqa: N802
                 outer.paths.append(self.path)
+                outer.client_ports.append(self.client_address[1])
                 status, headers, body = script.pop(0)
                 self.send_response(status)
                 for name, value in headers.items():
@@ -1573,6 +1575,16 @@ def test_retried_response_body_is_limited(monkeypatch, scripted, body_meter):
     assert body_meter[0] <= _CAP + _SLACK
 
 
+def test_retried_response_within_the_limit_keeps_the_connection(monkeypatch, scripted):
+    """A small retried body is drained, so the retry reuses the connection."""
+    headers = {"Retry-After": "0"}
+    server = scripted([(503, headers, b"busy"), (200, {}, b'{"ok": true}')])
+    session = _capped_session(monkeypatch, server.url, retries=1)
+    assert session.get(f"{server.url}/rest/api/2/myself").json() == {"ok": True}
+    assert len(server.paths) == 2
+    assert len(set(server.client_ports)) == 1
+
+
 def test_body_within_the_limit_is_unchanged(monkeypatch, scripted):
     payload = b'{"issues": [' + b'{"id": 1},' * 100 + b'{"id": 2}]}'
     server = scripted([(200, {"Content-Encoding": "gzip"}, _gzip(payload))])
@@ -1702,14 +1714,21 @@ def test_deflate_body_without_output_keeps_little_in_memory(
 def test_middle_decoding_step_keeps_little_in_memory(monkeypatch, scripted):
     """With three gzip layers, urllib3 feeds the middle layer faster than its
     limited output lets it consume, so its unread input piles up."""
-    inner = _empty_gzip_blocks_compressed(200)
-    server = scripted([(200, {"Content-Encoding": "gzip, gzip, gzip"}, _gzip(inner))])
+    headers = {"Content-Encoding": "gzip, gzip, gzip"}
+    small = _gzip(_empty_gzip_blocks_compressed(1))
+    large = _gzip(_empty_gzip_blocks_compressed(200))
+    server = scripted([(200, headers, small), (200, headers, large)])
     session = _capped_session(monkeypatch, server.url)
     monkeypatch.setenv("ATLASSIAN_MAX_RESPONSE_BYTES", str(1 << 30))
+    # The small body sets the baseline: socket buffers, zlib state and first
+    # imports are fixed costs that vary by Python build (3.14 uses 128 KiB
+    # buffers and zlib-ng), so only memory that grows with the body counts.
+    with _peak_memory() as baseline:
+        assert session.get(f"{server.url}/rest/api/2/search").content == b""
     with _peak_memory() as memory:
         response = session.get(f"{server.url}/rest/api/2/search")
         assert response.content == b""
-    assert memory["peak"] < 4 * _CAP
+    assert memory["peak"] - baseline["peak"] < 4 * _CAP
 
 
 def test_deflate_without_zlib_header_still_decodes(monkeypatch, scripted):

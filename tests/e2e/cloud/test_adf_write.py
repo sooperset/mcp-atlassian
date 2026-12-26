@@ -20,6 +20,7 @@ from mcp.types import CallToolResult, TextContent
 
 from mcp_atlassian.servers import main_mcp
 
+from ..helpers import get_text_content
 from .conftest import CloudInstanceInfo
 
 pytestmark = [pytest.mark.cloud_e2e, pytest.mark.anyio]
@@ -74,8 +75,8 @@ async def _create_issue_with_description(
             "issue_type": "Task",
         },
     )
-    assert not result.is_error
-    data = json.loads(result.content[0].text)
+    assert not result.isError
+    data = json.loads(get_text_content(result))
     return data["issue"]["key"]
 
 
@@ -86,8 +87,8 @@ async def _read_issue_description(mcp_client: Client, issue_key: str) -> str:
         "jira_get_issue",
         {"issue_key": issue_key},
     )
-    assert not result.is_error
-    data = json.loads(result.content[0].text)
+    assert not result.isError
+    data = json.loads(get_text_content(result))
     return data.get("description", "")
 
 
@@ -352,7 +353,7 @@ class TestADFUpdateAndComment:
                     ),
                 },
             )
-            assert not update_result.is_error
+            assert not update_result.isError
 
             desc = await _read_issue_description(mcp_client, key)
             assert "updated bold" in desc
@@ -379,7 +380,7 @@ class TestADFUpdateAndComment:
                     "body": "**bold comment** with `code`",
                 },
             )
-            assert not comment_result.is_error
+            assert not comment_result.isError
             assert isinstance(comment_result.content[0], TextContent)
             comment_data = json.loads(comment_result.content[0].text)
             # Verify comment was created (has an id or body)
@@ -407,7 +408,7 @@ class TestADFUpdateAndComment:
             "jira_get_user_profile",
             {"user_identifier": "me"},
         )
-        assert not profile_result.is_error
+        assert not profile_result.isError
         assert isinstance(profile_result.content[0], TextContent)
         profile_data = json.loads(profile_result.content[0].text)
         account_id = profile_data["user"]["account_id"]
@@ -428,7 +429,7 @@ class TestADFUpdateAndComment:
                     "body": f"Hello {mention_token}",
                 },
             )
-            assert not comment_result.is_error
+            assert not comment_result.isError
             assert isinstance(comment_result.content[0], TextContent)
             comment_data = json.loads(comment_result.content[0].text)
             assert comment_data.get("id")
@@ -442,7 +443,7 @@ class TestADFUpdateAndComment:
                 "jira_get_issue",
                 {"issue_key": key, "fields": "comment", "comment_limit": 10},
             )
-            assert not issue_result.is_error
+            assert not issue_result.isError
             assert isinstance(issue_result.content[0], TextContent)
             issue_data = json.loads(issue_result.content[0].text)
             stored_comment = next(

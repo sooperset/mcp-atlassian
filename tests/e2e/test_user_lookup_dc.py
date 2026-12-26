@@ -21,6 +21,7 @@ from mcp_atlassian.jira import JiraFetcher
 from mcp_atlassian.servers import main_mcp
 
 from .conftest import DCInstanceInfo
+from .helpers import get_text_content
 
 pytestmark = [pytest.mark.dc_e2e, pytest.mark.anyio]
 
@@ -140,8 +141,8 @@ class TestAssignByEmail:
                 "issue_type": "Task",
             },
         )
-        assert not create_result.is_error
-        data = json.loads(create_result.content[0].text)
+        assert not create_result.isError
+        data = json.loads(get_text_content(create_result))
         issue_key = data["issue"]["key"]
 
         try:
@@ -154,10 +155,10 @@ class TestAssignByEmail:
                     "assignee": dc_instance.admin_email,
                 },
             )
-            assert not assign_result.is_error
+            assert not assign_result.isError
 
             # Verify assignment in the dedicated tool response.
-            issue_data = json.loads(assign_result.content[0].text)["issue"]
+            issue_data = json.loads(get_text_content(assign_result))["issue"]
             assignee = issue_data.get("assignee")
             assert isinstance(assignee, dict)
             assert assignee.get("name") or assignee.get("display_name")

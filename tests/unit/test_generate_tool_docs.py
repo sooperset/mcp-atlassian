@@ -175,15 +175,19 @@ def test_upload_attachment_examples_survive_page_regeneration(
         (
             "confluence-comments",
             "confluence_reply_to_comment",
-            '{"comment_id": "67890", "body": "Thanks for the feedback! '
-            "I've updated the section.\"}",
+            (
+                '{"comment_id": "67890", "body": "Thanks for the feedback! '
+                "I've updated the section.\"}"
+            ),
         ),
         (
             "confluence-pages",
             "confluence_update_page_section",
-            '{"page_id": "12345678", "heading_text": "Weekly Update", '
-            '"new_content": "- Shipped v2.1\\n- Started v2.2 planning", '
-            '"version_comment": "Weekly sync"}',
+            (
+                '{"page_id": "12345678", "heading_text": "Weekly Update", '
+                '"new_content": "- Shipped v2.1\\n- Started v2.2 planning", '
+                '"version_comment": "Weekly sync"}'
+            ),
         ),
         (
             "confluence-pages",
@@ -193,9 +197,11 @@ def test_upload_attachment_examples_survive_page_regeneration(
         (
             "confluence-pages",
             "confluence_copy_page",
-            '{"source_page_id": "12345678", "destination_space_key": "DOCS", '
-            '"new_title": "Copied Runbook", "destination_parent_id": '
-            '"98765432"}',
+            (
+                '{"source_page_id": "12345678", "destination_space_key": "DOCS", '
+                '"new_title": "Copied Runbook", "destination_parent_id": '
+                '"98765432"}'
+            ),
         ),
         (
             "confluence-pages",
@@ -205,8 +211,10 @@ def test_upload_attachment_examples_survive_page_regeneration(
         (
             "confluence-permissions",
             "confluence_check_content_permissions",
-            '{"content_id": "12345678", "user_identifier": '
-            '"5b10a2844c20165700ede21g", "operation": "read"}',
+            (
+                '{"content_id": "12345678", "user_identifier": '
+                '"5b10a2844c20165700ede21g", "operation": "read"}'
+            ),
         ),
         (
             "confluence-permissions",
@@ -221,8 +229,10 @@ def test_upload_attachment_examples_survive_page_regeneration(
         (
             "jira-issues",
             "jira_get_issue",
-            '{"issue_key": "PROJ-123", "fields": "summary,status,assignee", '
-            '"comment_limit": 5, "include": "remote_links,transitions"}',
+            (
+                '{"issue_key": "PROJ-123", "fields": "summary,status,assignee", '
+                '"comment_limit": 5, "include": "remote_links,transitions"}'
+            ),
         ),
     ],
 )

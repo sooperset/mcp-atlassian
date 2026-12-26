@@ -222,8 +222,10 @@ async def test_jira_sub_object_id_is_refused_before_any_sink_request(
             {"field_id": "customfield_10001", "context_id": "10100"},
             (
                 "GET",
-                "/rest/api/3/field/customfield_10001/context/10100/option"
-                "?startAt=0&maxResults=100",
+                (
+                    "/rest/api/3/field/customfield_10001/context/10100/option"
+                    "?startAt=0&maxResults=100"
+                ),
             ),
             id="get_field_options",
         ),
@@ -369,8 +371,10 @@ _LONG_ID = "123456789012345678"
             _jira_server,
             (
                 "GET",
-                f"/rest/servicedeskapi/servicedesk/4/queue/{_LONG_ID}/issue"
-                "?start=0&limit=50",
+                (
+                    f"/rest/servicedeskapi/servicedesk/4/queue/{_LONG_ID}/issue"
+                    "?start=0&limit=50"
+                ),
             ),
             id="queue-long",
         ),

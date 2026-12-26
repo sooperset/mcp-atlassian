@@ -18,6 +18,7 @@ from mcp_atlassian.confluence import ConfluenceFetcher
 from mcp_atlassian.jira import JiraFetcher
 from mcp_atlassian.servers import main_mcp
 
+from ..helpers import get_text_content
 from .conftest import CloudInstanceInfo
 
 pytestmark = [pytest.mark.cloud_e2e, pytest.mark.anyio]
@@ -26,8 +27,10 @@ pytestmark = [pytest.mark.cloud_e2e, pytest.mark.anyio]
 async def call_tool(
     client: Client, tool_name: str, arguments: dict[str, Any]
 ) -> CallToolResult:
-    """Helper to call tools via the MCP client."""
-    return await client.call_tool(tool_name, arguments)
+    """Call tools via the MCP protocol and fail on tool errors."""
+    result = await client.call_tool_mcp(tool_name, arguments)
+    assert not result.isError, result.content
+    return result
 
 
 def _comment_visibility_role(jira_fetcher: JiraFetcher, project_key: str) -> str:
@@ -89,7 +92,7 @@ class TestMCPJiraTools:
             "jira_get_user_profile",
             {"user_identifier": "me"},
         )
-        assert not result.is_error
+        assert not result.isError
         assert result.content and isinstance(result.content[0], TextContent)
         data = json.loads(result.content[0].text)
         assert data["success"] is True
@@ -106,7 +109,7 @@ class TestMCPJiraTools:
             "jira_get_issue",
             {"issue_key": cloud_instance.test_issue_key},
         )
-        assert not result.is_error
+        assert not result.isError
         assert result.content and isinstance(result.content[0], TextContent)
         data = json.loads(result.content[0].text)
         assert data["key"] == cloud_instance.test_issue_key
@@ -126,7 +129,7 @@ class TestMCPJiraTools:
                 "use_display_names": True,
             },
         )
-        assert not result.is_error
+        assert not result.isError
         assert result.content and isinstance(result.content[0], TextContent)
         data = json.loads(result.content[0].text)
         assert data["key"] == cloud_instance.test_issue_key
@@ -152,7 +155,7 @@ class TestMCPJiraTools:
                 "limit": 5,
             },
         )
-        assert not result.is_error
+        assert not result.isError
         assert result.content and isinstance(result.content[0], TextContent)
         data = json.loads(result.content[0].text)
         assert "issues" in data
@@ -174,7 +177,7 @@ class TestMCPJiraTools:
                 "use_display_names": True,
             },
         )
-        assert not result.is_error
+        assert not result.isError
         assert result.content and isinstance(result.content[0], TextContent)
         data = json.loads(result.content[0].text)
         assert len(data["issues"]) == 1
@@ -205,7 +208,7 @@ class TestMCPJiraTools:
                 "issue_type": "Task",
             },
         )
-        assert not result.is_error
+        assert not result.isError
         assert result.content and isinstance(result.content[0], TextContent)
         data = json.loads(result.content[0].text)
         issue_key = data["issue"]["key"]
@@ -240,7 +243,7 @@ class TestMCPJiraTools:
                 "issue_type": "Task",
             },
         )
-        assert not create_result.is_error
+        assert not create_result.isError
         assert create_result.content and isinstance(
             create_result.content[0], TextContent
         )
@@ -252,8 +255,8 @@ class TestMCPJiraTools:
                 "jira_get_transitions",
                 {"issue_key": issue_key},
             )
-            assert not transitions_result.is_error
-            transitions = json.loads(transitions_result.content[0].text)
+            assert not transitions_result.isError
+            transitions = json.loads(get_text_content(transitions_result))
             assert transitions
             target = transitions[1] if len(transitions) > 1 else transitions[0]
 
@@ -271,8 +274,8 @@ class TestMCPJiraTools:
                     "worklog": "1m",
                 },
             )
-            assert not update_result.is_error
-            update_data = json.loads(update_result.content[0].text)
+            assert not update_result.isError
+            update_data = json.loads(get_text_content(update_result))
             assert update_data["operations_failed"] == []
             assert "fields_updated" in update_data["operations_performed"]
             assert any(
@@ -290,8 +293,8 @@ class TestMCPJiraTools:
                     "include": "comments,worklogs",
                 },
             )
-            assert not round_trip_result.is_error
-            round_trip = json.loads(round_trip_result.content[0].text)
+            assert not round_trip_result.isError
+            round_trip = json.loads(get_text_content(round_trip_result))
             assert round_trip["key"] == issue_key
             assert any(
                 comment["body"] == f"Cloud orchestration comment {uid}"
@@ -323,7 +326,7 @@ class TestMCPJiraTools:
                 "issue_type": "Task",
             },
         )
-        assert not result.is_error
+        assert not result.isError
         assert result.content and isinstance(result.content[0], TextContent)
         data = json.loads(result.content[0].text)
         issue_key = data["issue"]["key"]
@@ -335,9 +338,9 @@ class TestMCPJiraTools:
                 "jira_assign_issue",
                 {"issue_key": issue_key, "assignee": account_id},
             )
-            assert not assign_result.is_error
+            assert not assign_result.isError
             assert assign_result.content
-            assign_data = json.loads(assign_result.content[0].text)
+            assign_data = json.loads(get_text_content(assign_result))
             assignee = assign_data["issue"].get("assignee")
             assert isinstance(assignee, dict)
             assert assignee.get("account_id") == account_id
@@ -363,7 +366,7 @@ class TestMCPConfluenceTools:
             "confluence_get_page",
             {"page_id": cloud_instance.test_page_id},
         )
-        assert not result.is_error
+        assert not result.isError
         assert result.content and isinstance(result.content[0], TextContent)
 
     @pytest.mark.anyio
@@ -389,7 +392,7 @@ class TestMCPConfluenceTools:
             {"page_id": tiny_url},
         )
 
-        assert not result.is_error
+        assert not result.isError
         assert result.content and isinstance(result.content[0], TextContent)
         data = json.loads(result.content[0].text)
         assert str(data["metadata"]["id"]) == cloud_instance.test_page_id
@@ -405,7 +408,7 @@ class TestMCPConfluenceTools:
             "confluence_search",
             {"query": "Cloud E2E", "limit": 5},
         )
-        assert not result.is_error
+        assert not result.isError
         assert result.content and isinstance(result.content[0], TextContent)
 
     @pytest.mark.anyio
@@ -424,7 +427,7 @@ class TestMCPConfluenceTools:
                 "content": "<p>Created via MCP tool test.</p>",
             },
         )
-        assert not result.is_error
+        assert not result.isError
         assert result.content and isinstance(result.content[0], TextContent)
         data = json.loads(result.content[0].text)
         page_id = data["page"]["id"]
@@ -455,7 +458,7 @@ class TestMCPConfluenceTools:
                 "content_format": "xhtml",
             },
         )
-        assert not create_result.is_error
+        assert not create_result.isError
         assert create_result.content and isinstance(
             create_result.content[0], TextContent
         )
@@ -473,7 +476,7 @@ class TestMCPConfluenceTools:
                     "content_format": "xhtml",
                 },
             )
-            assert not update_result.is_error
+            assert not update_result.isError
         finally:
             if page_id:
                 await call_tool(
@@ -505,7 +508,7 @@ class TestMCPConfluenceTools:
                 "content_file": str(create_file),
             },
         )
-        assert not create_result.is_error
+        assert not create_result.isError
         assert create_result.content and isinstance(
             create_result.content[0], TextContent
         )
@@ -522,7 +525,7 @@ class TestMCPConfluenceTools:
                     "content_file": str(update_file),
                 },
             )
-            assert not update_result.is_error
+            assert not update_result.isError
         finally:
             if page_id:
                 await call_tool(
@@ -552,7 +555,7 @@ class TestMCPConfluenceTools:
                 ),
             },
         )
-        assert not create_result.is_error
+        assert not create_result.isError
         assert create_result.content and isinstance(
             create_result.content[0], TextContent
         )
@@ -570,14 +573,14 @@ class TestMCPConfluenceTools:
                     "version_comment": "Cloud MCP e2e section update",
                 },
             )
-            assert not update_result.is_error
+            assert not update_result.isError
 
             get_result = await call_tool(
                 mcp_client,
                 "confluence_get_page",
                 {"page_id": page_id, "include_metadata": False},
             )
-            assert not get_result.is_error
+            assert not get_result.isError
             assert get_result.content and isinstance(get_result.content[0], TextContent)
             content = json.loads(get_result.content[0].text)["content"]["value"]
             assert "New target body" in content

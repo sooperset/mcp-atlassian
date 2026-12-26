@@ -4217,21 +4217,27 @@ class TestUpdatePageSection:
         ("wrapper", "marker"),
         [
             (
-                '<ac:structured-macro ac:name="excerpt">'
-                "<ac:rich-text-body>{content}</ac:rich-text-body>"
-                "</ac:structured-macro>",
+                (
+                    '<ac:structured-macro ac:name="excerpt">'
+                    "<ac:rich-text-body>{content}</ac:rich-text-body>"
+                    "</ac:structured-macro>"
+                ),
                 'ac:name="excerpt"',
             ),
             (
-                '<ac:structured-macro ac:name="expand">'
-                "<ac:rich-text-body>{content}</ac:rich-text-body>"
-                "</ac:structured-macro>",
+                (
+                    '<ac:structured-macro ac:name="expand">'
+                    "<ac:rich-text-body>{content}</ac:rich-text-body>"
+                    "</ac:structured-macro>"
+                ),
                 'ac:name="expand"',
             ),
             (
-                '<ac:layout><ac:layout-section ac:type="single">'
-                "<ac:layout-cell>{content}</ac:layout-cell>"
-                "</ac:layout-section></ac:layout>",
+                (
+                    '<ac:layout><ac:layout-section ac:type="single">'
+                    "<ac:layout-cell>{content}</ac:layout-cell>"
+                    "</ac:layout-section></ac:layout>"
+                ),
                 "ac:layout-cell",
             ),
         ],

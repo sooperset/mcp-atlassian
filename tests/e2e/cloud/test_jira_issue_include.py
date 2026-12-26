@@ -163,7 +163,7 @@ class TestGetIssueIncludeEnrichments:
             },
         )
 
-        assert not result.is_error
+        assert not result.isError
         assert result.content and isinstance(result.content[0], TextContent)
         data = json.loads(result.content[0].text)
         assert data["key"] == issue.key

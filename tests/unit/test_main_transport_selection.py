@@ -24,10 +24,19 @@ class TestMainTransportSelection:
     @pytest.fixture
     def mock_asyncio_run(self):
         """Mock asyncio.run to capture what coroutine is executed."""
+        called_coroutines = []
+
+        def capture_coroutine(coro):
+            called_coroutines.append(coro)
+            mock_run._called_with = coro
+
         with patch("asyncio.run") as mock_run:
-            # Store the coroutine for inspection
-            mock_run.side_effect = lambda coro: setattr(mock_run, "_called_with", coro)
-            yield mock_run
+            mock_run.side_effect = capture_coroutine
+            try:
+                yield mock_run
+            finally:
+                for called_coro in called_coroutines:
+                    called_coro.close()
 
     @pytest.mark.parametrize("transport", ["sse", "streamable-http"])
     def test_http_transports_use_direct_execution(
@@ -253,7 +262,7 @@ class TestMainTransportSelection:
     def test_signal_handlers_always_setup(self, mock_server):
         """Test that signal handlers are set up regardless of transport."""
         with patch("mcp_atlassian.servers.main.AtlassianMCP", return_value=mock_server):
-            with patch("asyncio.run"):
+            with patch("asyncio.run") as mock_run:
                 # Patch where it's imported in the main module
                 with patch("mcp_atlassian.setup_signal_handlers") as mock_setup:
                     with patch.dict("os.environ", {"TRANSPORT": "stdio"}):
@@ -265,6 +274,8 @@ class TestMainTransportSelection:
 
                             # Signal handlers should always be set up
                             mock_setup.assert_called_once()
+                            if mock_run.called:
+                                mock_run.call_args[0][0].close()
 
     def test_error_handling_preserved(self, mock_server):
         """Test that error handling works correctly for all transports."""
@@ -276,10 +287,14 @@ class TestMainTransportSelection:
 
         mock_server.run_async = failing_run_async
 
+        def raise_error(coro):
+            coro.close()
+            raise error
+
         with patch("mcp_atlassian.servers.main.AtlassianMCP", return_value=mock_server):
             with patch("asyncio.run") as mock_run:
                 # Simulate the exception propagating through asyncio.run
-                mock_run.side_effect = error
+                mock_run.side_effect = raise_error
 
                 with patch.dict("os.environ", {"TRANSPORT": "stdio"}):
                     with patch("sys.argv", ["mcp-atlassian"]):
