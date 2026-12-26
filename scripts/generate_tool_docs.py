@@ -113,6 +113,8 @@ CATEGORY_TOOLS: dict[str, list[str]] = {
         "confluence_get_page",
         "confluence_create_page",
         "confluence_update_page",
+        "confluence_get_page_status",
+        "confluence_set_page_status",
         "confluence_delete_page",
         "confluence_get_page_children",
         "confluence_get_space_page_tree",
