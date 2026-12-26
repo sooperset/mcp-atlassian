@@ -1705,6 +1705,30 @@ class TestAttachmentsMixin:
             "123456", start=0, limit=50, filename=None, media_type=None
         )
 
+    def test_dc_attachment_media_filter(
+        self, attachments_mixin: AttachmentsMixin
+    ) -> None:
+        """Filter before paging and keep nested v1 and flat MIME values."""
+        attachments_mixin.config.url = "https://confluence.example.com"
+        get = attachments_mixin.confluence.get_attachments_from_content
+        matches = [
+            {"title": "a.png", "extensions": {"mediaType": "image/png"}},
+            {"title": "b.png", "metadata": {"mediaType": "image/png"}},
+            {"title": "c.png", "mediaType": "image/png"},
+        ]
+        get.return_value = {
+            "results": [*matches, {"extensions": {"mediaType": "text/plain"}}],
+            "size": 4,
+        }
+
+        result = attachments_mixin.get_content_attachments(
+            "123456", start=1, limit=4, media_type="image/png"
+        )
+
+        assert result["attachments"] == matches
+        assert result["total"] == 3
+        assert get.call_args.kwargs["media_type"] == "image/png"
+
     def test_get_content_attachments_with_pagination(
         self, attachments_mixin: AttachmentsMixin
     ):

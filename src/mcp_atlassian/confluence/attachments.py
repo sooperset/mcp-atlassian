@@ -793,6 +793,9 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                         extensions = att.get("extensions")
                         if actual is None and isinstance(extensions, dict):
                             actual = extensions.get("mediaType")
+                        metadata = att.get("metadata")
+                        if actual is None and isinstance(metadata, dict):
+                            actual = metadata.get("mediaType")
                         if actual != media_type:
                             continue
                     filtered.append(att)
