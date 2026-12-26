@@ -157,6 +157,30 @@ class TestRemoveWatcher:
         mixin.jira = jira_client.jira
         return mixin
 
+    @pytest.mark.parametrize(
+        ("url", "wrong"),
+        [
+            ("https://test.atlassian.net", {"username": "alice"}),
+            ("https://jira.example.com", {"account_id": "id123"}),
+            ("https://test.atlassian.net", {"account_id": " "}),
+            ("https://jira.example.com", {"username": " "}),
+        ],
+    )
+    def test_reject_wrong_watcher_id(
+        self, watchers_mixin: WatchersMixin, url: str, wrong: dict[str, str]
+    ) -> None:
+        watchers_mixin.config.url = url
+        with pytest.raises(ValueError):
+            watchers_mixin.remove_watcher("TEST-123", **wrong)
+        watchers_mixin.jira.issue_delete_watcher.assert_not_called()
+
+    def test_dc_watcher_reports_login(self, watchers_mixin: WatchersMixin) -> None:
+        watchers_mixin.config.url = "https://jira.example.com"
+        result = watchers_mixin.remove_watcher(
+            "TEST-123", username="alice", account_id="id123"
+        )
+        assert result["user"] == "alice"
+
     def test_remove_watcher_with_account_id(self, watchers_mixin):
         """Test removing a watcher using account ID (Cloud)."""
         watchers_mixin.jira.issue_delete_watcher.return_value = None
@@ -172,6 +196,7 @@ class TestRemoveWatcher:
 
     def test_remove_watcher_with_username(self, watchers_mixin):
         """Test removing a watcher using username (Server/DC)."""
+        watchers_mixin.config.url = "https://jira.example.com"
         watchers_mixin.jira.issue_delete_watcher.return_value = None
 
         result = watchers_mixin.remove_watcher("TEST-123", username="jdoe")
