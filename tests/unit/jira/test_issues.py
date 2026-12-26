@@ -1077,6 +1077,35 @@ class TestIssuesMixin:
 
         assert issues_mixin.jira.get_issue.call_args[1]["fields"] == "summary"
 
+    @pytest.mark.parametrize(
+        ("destination", "expected"), [("Queued", 8), ("Pause", 19)]
+    )
+    def test_update_status_accepts_action_after_checking_destinations(
+        self, jira_fetcher: JiraFetcher, destination: str, expected: int
+    ) -> None:
+        """A workflow button can be the only known name for a DC transition."""
+        jira_fetcher.config.url = "https://dc.example.org"
+        jira_fetcher.jira.get_issue_transitions_full.return_value = {
+            "transitions": [
+                {"id": "8", "name": "Pause", "to": {"name": "Waiting"}},
+                {"id": "19", "name": "Enqueue", "to": {"name": destination}},
+            ]
+        }
+        jira_fetcher.jira.get_issue.return_value = {"key": "WORK-5", "fields": {}}
+        jira_fetcher.update_issue("WORK-5", status="pause")
+        transition = jira_fetcher.jira.set_issue_status_by_transition_id
+        assert transition.call_args.kwargs["transition_id"] == expected
+
+    def test_ambiguous_action_does_not_change_status(
+        self, jira_fetcher: JiraFetcher
+    ) -> None:
+        jira_fetcher.jira.get_issue_transitions_full.return_value = {
+            "transitions": [{"name": "Wait", "id": n} for n in ("5", "6")]
+        }
+        with pytest.raises(ValueError, match="Available transitions"):
+            jira_fetcher.update_issue("WORK-5", status="Wait")
+        jira_fetcher.jira.set_issue_status_by_transition_id.assert_not_called()
+
     def test_update_issue_with_status(self, issues_mixin: IssuesMixin):
         """Test updating an issue with a status change."""
         # Mock get_issue response

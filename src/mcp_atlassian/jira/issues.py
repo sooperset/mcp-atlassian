@@ -1664,6 +1664,17 @@ class IssuesMixin(
                 logger.info(f"Using direct transition ID {transition_id}")
                 break
 
+        # A caller may use the workflow action shown in the list of options.
+        # Only fall back to an unambiguous action after checking all targets.
+        if not transition_id and isinstance(status_name, str) and status_name:
+            action_ids = [
+                action.get("id")
+                for action in transitions
+                if str(action.get("name") or "").casefold() == status_name.casefold()
+            ]
+            if len(action_ids) == 1:
+                transition_id = action_ids[0]
+
         if not transition_id:
             # Build list of available statuses from normalized transitions
             available_statuses = []
