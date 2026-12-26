@@ -501,3 +501,293 @@ class TestSsrfBackslashBypassRegression:
             "URL with backslash authority confusion must be blocked — the parsed "
             "host disagrees with the real connection target"
         )
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize(
+    ("base", "operator", "source", "location", "address", "allowlist", "allowed"),
+    [
+        (
+            "https://jira.internal",
+            "https://jira.internal",
+            "https://jira.internal/start",
+            "/login",
+            "10.0.0.42",
+            "",
+            True,
+        ),
+        (
+            "https://jira.internal:443",
+            "https://JIRA.internal",
+            "https://jira.internal/start",
+            "/login",
+            "10.0.0.42",
+            "",
+            True,
+        ),
+        (
+            "https://10.0.0.42",
+            "https://10.0.0.42",
+            "https://10.0.0.42/start",
+            "/login",
+            "10.0.0.42",
+            "",
+            True,
+        ),
+        (
+            "https://jira.internal",
+            None,
+            "https://jira.internal/start",
+            "/login",
+            "10.0.0.42",
+            "",
+            False,
+        ),
+        (
+            "https://jira.internal",
+            "https://other.internal",
+            "https://jira.internal/start",
+            "/login",
+            "10.0.0.42",
+            "",
+            False,
+        ),
+        (
+            "https://jira.internal",
+            "https://jira.internal",
+            "https://outside.example/start",
+            "https://jira.internal/login",
+            "10.0.0.42",
+            "",
+            False,
+        ),
+        (
+            "https://jira.internal",
+            "https://jira.internal",
+            "https://jira.internal/start",
+            "https://jira.internal:8443/login",
+            "10.0.0.42",
+            "",
+            False,
+        ),
+        (
+            "https://jira.internal",
+            "https://jira.internal",
+            "https://jira.internal/start",
+            "http://jira.internal/login",
+            "10.0.0.42",
+            "",
+            False,
+        ),
+        (
+            "http://jira.internal",
+            "http://jira.internal",
+            "http://jira.internal/start",
+            "https://jira.internal/login",
+            "10.0.0.42",
+            "",
+            False,
+        ),
+        (
+            "https://jira.internal",
+            "https://jira.internal",
+            "https://jira.internal/start",
+            "https://sub.jira.internal/login",
+            "10.0.0.42",
+            "",
+            False,
+        ),
+        (
+            "https://jira.internal",
+            "https://jira.internal",
+            "https://jira.internal/start",
+            "/login",
+            "127.0.0.1",
+            "",
+            False,
+        ),
+        (
+            "https://jira.internal",
+            "https://jira.internal",
+            "https://jira.internal/start",
+            "/login",
+            "169.254.169.254",
+            "",
+            False,
+        ),
+        (
+            "https://jira.internal",
+            "https://jira.internal",
+            "https://jira.internal/start",
+            "/login",
+            "fd00:ec2::254",
+            "",
+            False,
+        ),
+        (
+            "https://jira.internal",
+            "https://jira.internal",
+            "https://jira.internal/start",
+            "/login",
+            "::ffff:0:127.0.0.1",
+            "",
+            False,
+        ),
+        (
+            "https://jira.internal",
+            "https://jira.internal",
+            "https://jira.internal/start",
+            "/login",
+            "10.0.0.42",
+            "other.example",
+            False,
+        ),
+        (
+            "https://jira.internal",
+            "https://jira.internal",
+            "https://jira.internal/start",
+            "/login",
+            "169.254.169.254",
+            "jira.internal",
+            False,
+        ),
+        (
+            "https://jira.internal",
+            None,
+            "https://jira.internal/start",
+            "/login",
+            "10.0.0.42",
+            "jira.internal",
+            True,
+        ),
+    ],
+)
+def test_redirect_own_operator_origin(
+    base, operator, source, location, address, allowlist, allowed
+):
+    """Grant only the scoped private allowance, never the broader old waiver."""
+    response = requests.Response()
+    response.status_code = 302
+    response.url = source
+    response.headers["Location"] = location
+    response._content_consumed = True
+    with (
+        patch.dict(os.environ, {"MCP_ALLOWED_URL_DOMAINS": allowlist}),
+        patch(
+            "mcp_atlassian.utils.urls.socket.getaddrinfo",
+            return_value=[(2, 1, 6, "", (address, 0))],
+        ),
+        patch.object(response, "close") as close,
+    ):
+        hook = make_ssrf_redirect_hook(base, operator_url=operator)
+        if allowed:
+            assert hook(response) is response
+            close.assert_not_called()
+        else:
+            with pytest.raises(ValueError, match="Redirect blocked"):
+                hook(response)
+            close.assert_called_once()
+
+
+@pytest.mark.security_regression
+def test_operator_origin_redirect_dns_failure_is_blocked():
+    """An operator-trusted transport must not defer a failed redirect DNS check."""
+    base = "https://jira.internal"
+    response = requests.Response()
+    response.status_code = 302
+    response.url = base
+    response.headers["Location"] = "/login"
+    with (
+        patch.dict(os.environ, {"MCP_ALLOWED_URL_DOMAINS": ""}),
+        patch(
+            "mcp_atlassian.utils.urls.socket.getaddrinfo", side_effect=socket.gaierror()
+        ),
+        patch.object(response, "close") as close,
+        pytest.raises(ValueError, match="DNS resolution failed"),
+    ):
+        make_ssrf_redirect_hook(base, operator_url=base)(response)
+    close.assert_called_once()
+
+
+def test_malformed_redirect_location_closes_response():
+    response = requests.Response()
+    response.status_code = 302
+    response.url = "https://jira.example.com"
+    response.headers["Location"] = "https://[invalid"
+    with (
+        patch.object(response, "close") as close,
+        pytest.raises(ValueError, match="invalid Location"),
+    ):
+        make_ssrf_redirect_hook()(response)
+    close.assert_called_once()
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize("service", ["jira", "confluence"])
+@pytest.mark.parametrize("operator_configured", [True, False])
+def test_real_client_session_redirect_policy(service, operator_configured, monkeypatch):
+    """Verify actual Jira/Confluence clients install the scoped response hook."""
+    from mcp_atlassian.confluence.client import ConfluenceClient
+    from mcp_atlassian.confluence.config import ConfluenceConfig
+    from mcp_atlassian.jira.client import JiraClient
+    from mcp_atlassian.jira.config import JiraConfig
+
+    service_url = "https://dc.internal"
+    monkeypatch.setenv("MCP_ALLOWED_URL_DOMAINS", "")
+    if operator_configured:
+        monkeypatch.setenv(f"{service.upper()}_URL", service_url)
+    else:
+        monkeypatch.delenv(f"{service.upper()}_URL", raising=False)
+
+    client_class, config_class = (
+        (JiraClient, JiraConfig)
+        if service == "jira"
+        else (ConfluenceClient, ConfluenceConfig)
+    )
+    with (
+        patch(f"mcp_atlassian.{service}.client.{service.capitalize()}") as mock_api,
+        patch(f"mcp_atlassian.{service}.client.configure_ssl_verification"),
+        patch(
+            "mcp_atlassian.utils.urls.socket.getaddrinfo",
+            return_value=[(2, 1, 6, "", ("10.0.0.42", 0))],
+        ),
+    ):
+        mock_api.return_value._session = requests.Session()
+        client = client_class(
+            config=config_class(
+                url=service_url, auth_type="pat", personal_token="synthetic"
+            )
+        )
+        session = getattr(client, service)._session
+        assert session.hooks["response"]
+        response = requests.Response()
+        response.status_code = 302
+        response.url = service_url + "/start"
+        response.headers["Location"] = "/login"
+        with patch.object(response, "close") as close:
+            if operator_configured:
+                for hook in session.hooks["response"]:
+                    assert hook(response) is response
+                close.assert_not_called()
+            else:
+                with pytest.raises(ValueError, match="Redirect blocked"):
+                    for hook in session.hooks["response"]:
+                        hook(response)
+                close.assert_called_once()
+        session.close()
+
+
+def test_owned_origin_does_not_change_explicit_allowlist_dns_behavior():
+    """A configured proxy can still resolve an explicitly allowlisted hostname."""
+    base = "https://jira.internal"
+    response = requests.Response()
+    response.status_code = 302
+    response.url = base
+    response.headers["Location"] = "/login"
+    with (
+        patch.dict(os.environ, {"MCP_ALLOWED_URL_DOMAINS": "jira.internal"}),
+        patch(
+            "mcp_atlassian.utils.urls.socket.getaddrinfo", side_effect=socket.gaierror()
+        ),
+    ):
+        assert make_ssrf_redirect_hook(base, operator_url=base)(response) is response
