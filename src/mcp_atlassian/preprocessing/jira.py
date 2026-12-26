@@ -103,8 +103,8 @@ def _scan_sub(
     return "".join(parts)
 
 
-def _sub_mentions(text: str) -> str:
-    r"""``re.sub(r"\[~accountid:(.*?)\]", r"User:\1", text)`` in linear time."""
+def _sub_mentions(text: str, render: Callable[[str], str] | None = None) -> str:
+    """Render wiki mentions in a single pass over the original text."""
     opener = "[~accountid:"
     close = _NextIndex(text, r"[\]\n]")
 
@@ -113,7 +113,8 @@ def _sub_mentions(text: str) -> str:
         end = close(body)
         if end == len(text) or text[end] != "]":
             return None
-        return start, end + 1, f"User:{text[body:end]}"
+        account = text[body:end]
+        return start, end + 1, render(account) if render else f"User:{account}"
 
     return _scan_sub(text, opener, convert)
 
@@ -752,18 +753,45 @@ class JiraPreprocessor(BasePreprocessor):
         super().__init__(base_url=base_url, **kwargs)
         self.disable_translation = disable_translation
 
-    def clean_jira_text(self, text: str) -> str:
+    def clean_jira_text(
+        self,
+        text: str,
+        *,
+        mention_resolver: Callable[[str], str | None] | None = None,
+    ) -> str:
         """
         Clean Jira text content by:
         1. Processing user mentions and links
         2. Converting Jira markup to markdown (if translation enabled)
         3. Converting HTML/wiki markup to markdown (if translation enabled)
+
+        Args:
+            text: The original Jira content.
+            mention_resolver: Optional display name lookup for Cloud comments.
         """
         if not text:
             return ""
 
-        # Process user mentions
-        text = self._process_mentions(text)
+        # Keep names and account IDs out of wiki and HTML transformations.
+        mentions: list[str] = []
+        render_mention = None
+        if mention_resolver is None:
+            text = self._process_mentions(text)
+        else:
+
+            def render(account: str) -> str:
+                if not re.fullmatch(r"[a-zA-Z0-9:._-]+", account):
+                    return f"User:{account}"
+                name = mention_resolver(account)
+                if not name or any(ch in name for ch in "]\r\n\x00"):
+                    return f"User:{account}"
+                mentions.append(f"@[{name}](accountid:{account})")
+                return f"\x00JIRAMENTION{len(mentions) - 1}\x00"
+
+            if self.disable_translation:
+                text = _sub_mentions(text, render)
+            else:
+                render_mention = render
 
         # Process Jira smart links
         text = self._process_smart_links(text)
@@ -771,12 +799,12 @@ class JiraPreprocessor(BasePreprocessor):
         # Convert markup only if translation is enabled
         if not self.disable_translation:
             # First convert any Jira markup to Markdown
-            text = self.jira_to_markdown(text)
+            text = self.jira_to_markdown(text, render_mention=render_mention)
 
             # Then convert any remaining HTML to markdown
             text = self._convert_html_to_markdown(text)
 
-        return text.strip()
+        return _restore_blocks(text, mentions, "JIRAMENTION").strip()
 
     def _process_mentions(self, text: str, pattern: str | None = None) -> str:
         """
@@ -790,7 +818,6 @@ class JiraPreprocessor(BasePreprocessor):
         Returns:
             Text with mentions replaced with display names
         """
-        # Note: This is a placeholder - actual user fetching should be injected.
         # One substitution pass; replacing each mention separately rescanned
         # the whole text once per mention.
         if pattern is None:
@@ -824,12 +851,18 @@ class JiraPreprocessor(BasePreprocessor):
 
         return _sub_smart_links(text, _convert)
 
-    def jira_to_markdown(self, input_text: str) -> str:
+    def jira_to_markdown(
+        self,
+        input_text: str,
+        *,
+        render_mention: Callable[[str], str] | None = None,
+    ) -> str:
         """
         Convert Jira markup to Markdown format.
 
         Args:
             input_text: Text in Jira markup format
+            render_mention: Render Cloud mentions outside code examples.
 
         Returns:
             Text in Markdown format (or original text if translation disabled)
@@ -887,6 +920,8 @@ class JiraPreprocessor(BasePreprocessor):
             "CODEBLOCK",
         )
         output = _extract_inline_code(output, inline_codes)
+        if render_mention is not None:
+            output = _sub_mentions(output, render_mention)
         # Wiki emphasis and insertion markers can occur in a URL verbatim.
         urls: list[str] = []
         output = _extract_blocks(

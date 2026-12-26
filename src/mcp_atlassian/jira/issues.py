@@ -232,13 +232,14 @@ class IssuesMixin(
             if "comment" in fields_data and isinstance(fields_data["comment"], dict):
                 comments_list = fields_data["comment"].get("comments", [])
                 if isinstance(comments_list, list):
+                    clean_comment = self._comment_cleaner()
                     for comment in comments_list:
                         if isinstance(comment, dict) and "body" in comment:
                             raw_body = comment["body"]
                             # Only clean string bodies (wiki markup/HTML)
                             # Dict bodies (ADF) are handled by the model
                             if isinstance(raw_body, str) and raw_body:
-                                comment["body"] = self._clean_text(raw_body)
+                                comment["body"] = clean_comment(raw_body)
 
             # An epic outside the allowlist is neither fetched nor returned.
             self._drop_out_of_scope_epic_link(fields_data)

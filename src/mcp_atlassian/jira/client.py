@@ -2,15 +2,17 @@
 
 import logging
 import os
+from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import unquote
 
 from atlassian import Jira
+from atlassian.errors import ApiError
 from requests import Session
 from requests.exceptions import ConnectionError as RequestsConnectionError
+from requests.exceptions import RequestException
 
 from mcp_atlassian.exceptions import MCPAtlassianAuthenticationError
-from mcp_atlassian.preprocessing import JiraPreprocessor
 from mcp_atlassian.utils.http import (
     configure_circuit_breaker,
     configure_concurrency,
@@ -34,6 +36,8 @@ from mcp_atlassian.utils.urls import make_ssrf_redirect_hook, path_segment
 from mcp_atlassian.utils.user_agent import get_default_user_agent
 
 from ..models.jira.adf import markdown_to_adf
+from ..preprocessing.base import MAX_USER_LOOKUPS_PER_CALL
+from ..preprocessing.jira import JiraPreprocessor
 from .config import JiraConfig, normalize_project_key
 
 # Configure logging
@@ -320,6 +324,33 @@ class JiraClient:
         for header_name, header_value in self.config.custom_headers.items():
             self.jira._session.headers[header_name] = header_value
             logger.debug(f"Applied custom header: {header_name}")
+
+    def _lookup_mention(self, account_id: str) -> str | None:
+        """Resolve a Cloud account without failing a comment read on a miss."""
+        try:
+            profile = self.jira.user(account_id=account_id)
+        except (ApiError, RequestException, ValueError):
+            return None
+        name = profile.get("displayName") if isinstance(profile, dict) else None
+        return name if isinstance(name, str) else None
+
+    def _comment_cleaner(self) -> Callable[[str], str]:
+        """Share a bounded set of lookups across one batch of Cloud comments."""
+        if not self.config.is_cloud:
+            return self._clean_text
+        names: dict[str, str | None] = {}
+
+        def resolve(account: str) -> str | None:
+            if account not in names and len(names) < MAX_USER_LOOKUPS_PER_CALL:
+                names[account] = self._lookup_mention(account)
+            return names.get(account)
+
+        def clean(text: str) -> str:
+            if "[~accountid:" not in text:
+                return self._clean_text(text)
+            return self.preprocessor.clean_jira_text(text, mention_resolver=resolve)
+
+        return clean
 
     def _clean_text(self, text: str) -> str:
         """Clean text content by:
