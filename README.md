@@ -35,7 +35,7 @@ Add to your Claude Desktop, Cursor, or GitHub Copilot MCP configuration:
   "mcpServers": {
     "mcp-atlassian": {
       "command": "uvx",
-      "args": ["mcp-atlassian"],
+      "args": ["mcp-atlassian==0.24.11"],
       "env": {
         "JIRA_URL": "https://your-company.atlassian.net",
         "JIRA_USERNAME": "your.email@company.com",
@@ -48,6 +48,10 @@ Add to your Claude Desktop, Cursor, or GitHub Copilot MCP configuration:
   }
 }
 ```
+
+> **Security note**: `0.24.11` is an example of a reviewed release; pin the version you have reviewed. To keep API tokens out of this file, replace `JIRA_API_TOKEN` and `CONFLUENCE_API_TOKEN` with `JIRA_API_TOKEN_COMMAND` and `CONFLUENCE_API_TOKEN_COMMAND`, which fetch each token from a secret manager. Remove the inline variables, as they take precedence if both are set. See [Deferred Credentials](https://mcp-atlassian.soomiles.com/docs/configuration#deferred-credentials).
+
+> **Using Docker or an env file?** See [`.env.example`](.env.example) for the available configuration options.
 
 > **Server/Data Center users**: Use `JIRA_PERSONAL_TOKEN` instead of `JIRA_USERNAME` + `JIRA_API_TOKEN`. See [Authentication](https://mcp-atlassian.soomiles.com/docs/authentication) for details.
 
