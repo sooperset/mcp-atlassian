@@ -1070,6 +1070,37 @@ class TestSearchMixin:
         # The original query should still be present
         assert "status = Open" in jql
 
+    @pytest.mark.parametrize(
+        ("initial", "tokens"),
+        [(None, ["stuck", "stuck"]), ("a", ["a"]), ("a", ["b", "a"])],
+    )
+    def test_cloud_search_stops_before_reusing_a_token(
+        self, search_mixin: SearchMixin, initial: str | None, tokens: list[str]
+    ) -> None:
+        search_mixin.config.is_cloud = True
+        # The final response bounds the reproduction on affected versions.
+        search_mixin.jira.post.side_effect = [
+            *({"issues": [], "nextPageToken": token} for token in tokens),
+            {"issues": []},
+        ]
+        result = search_mixin.search_issues(
+            "project = TEST", limit=1, page_token=initial
+        )
+        assert search_mixin.jira.post.call_count == len(tokens)
+        assert result.next_page_token is None
+
+    def test_cloud_search_keeps_issues_but_drops_a_repeated_final_token(
+        self, search_mixin: SearchMixin, mock_issues_response: dict[str, Any]
+    ) -> None:
+        search_mixin.config.is_cloud = True
+        search_mixin.jira.post.side_effect = [
+            {"issues": [], "nextPageToken": "more"},
+            {**mock_issues_response, "nextPageToken": "more"},
+        ]
+        result = search_mixin.search_issues("project = TEST", limit=1)
+        assert [issue.key for issue in result.issues] == ["TEST-123"]
+        assert result.next_page_token is None
+
     def test_search_issues_cloud_with_page_token(
         self,
         search_mixin: SearchMixin,
