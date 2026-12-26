@@ -161,38 +161,38 @@ class TestJiraDCVersionOperations:
         self,
         jira_fetcher: JiraFetcher,
         dc_instance: DCInstanceInfo,
+        request: pytest.FixtureRequest,
     ) -> None:
         uid = uuid.uuid4().hex[:8]
         name = f"dc-e2e-version-{uid}"
-        version: dict[str, object] | None = None
+        version = jira_fetcher.create_project_version(
+            project_key=dc_instance.project_key,
+            name=name,
+            description="Auto-created for DC version endpoint testing.",
+        )
+        version_id = version.get("id")
+        assert version_id
 
-        try:
-            version = jira_fetcher.create_project_version(
-                project_key=dc_instance.project_key,
-                name=name,
-                description="Auto-created for DC version endpoint testing.",
-            )
+        def remove_version() -> None:
+            requests.post(
+                f"{dc_instance.jira_url}/rest/api/2/version/{version_id}/removeAndSwap",
+                auth=(dc_instance.admin_username, dc_instance.admin_password),
+                json={},
+                timeout=30,
+            ).raise_for_status()
 
-            assert version["name"] == name
-            assert version.get("id")
+        request.addfinalizer(remove_version)
 
-            updated_name = f"{name}-updated"
-            updated_version = jira_fetcher.update_project_version(
-                version_id=str(version["id"]),
-                name=updated_name,
-            )
+        assert version["name"] == name
 
-            assert updated_version["name"] == updated_name
-            assert str(updated_version["id"]) == str(version["id"])
-        finally:
-            if version and version.get("id"):
-                requests.post(
-                    f"{dc_instance.jira_url}/rest/api/2/version/"
-                    f"{version['id']}/removeAndSwap",
-                    auth=(dc_instance.admin_username, dc_instance.admin_password),
-                    json={},
-                    timeout=30,
-                ).raise_for_status()
+        updated_name = f"{name}-updated"
+        updated_version = jira_fetcher.update_project_version(
+            version_id=str(version_id),
+            name=updated_name,
+        )
+
+        assert updated_version["name"] == updated_name
+        assert str(updated_version["id"]) == str(version_id)
 
 
 class TestJiraDCSubtask:
