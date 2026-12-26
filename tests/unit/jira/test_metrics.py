@@ -83,8 +83,14 @@ class TestMetricsMixin:
         assert result.updated is not None
         assert result.current_status == "Done"
 
-    def test_get_issue_dates_with_changelog(self, metrics_mixin: MetricsMixin):
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net", "https://dc.example.com"]
+    )
+    def test_get_issue_dates_with_changelog(
+        self, metrics_mixin: MetricsMixin, url: str
+    ) -> None:
         """Test getting date information with changelog."""
+        metrics_mixin.config.url = url
         # Mock the API response with changelog
         metrics_mixin.jira.get_issue.return_value = {
             "id": "10001",
