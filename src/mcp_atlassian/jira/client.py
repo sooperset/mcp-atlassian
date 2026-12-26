@@ -206,7 +206,11 @@ class JiraClient:
         # Validate redirects for SSRF on every outbound call from this session
         # (covers direct _session.get() paths and global/stdio fetchers, not just
         # the per-user HTTP path).
-        self.jira._session.hooks["response"].append(make_ssrf_redirect_hook())
+        self.jira._session.hooks["response"].append(
+            make_ssrf_redirect_hook(
+                transport_url, operator_url=os.environ.get("JIRA_URL")
+            )
+        )
         # Pin DNS resolution against rebinding: resolve+validate once and connect
         # to that address, closing the validate→reconnect TOCTOU. Preserves TLS SNI.
         mount_ssrf_pinning(self.jira._session, *proxy_trusted_urls)

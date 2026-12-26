@@ -25,17 +25,75 @@ def path_segment(value: object) -> str:
     return quote(str(value).strip(), safe="")
 
 
-def make_ssrf_redirect_hook() -> Callable[..., Any]:
-    """Return a requests ``response`` hook that blocks SSRF-unsafe redirects.
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
-    Attach to any session (``session.hooks["response"].append(...)``) so that an
-    open redirect cannot steer an outbound request to an internal/metadata host.
+Origin = tuple[str, str, int]
+
+
+def url_origin(url: object) -> Origin | None:
+    """Return ``(scheme, host, effective port)`` for an http(s) URL, or None.
+
+    The host is lower-cased and a missing port becomes the scheme's default,
+    so ``https://Jira.example.com`` and ``https://jira.example.com:443`` are
+    the same origin while ``http://jira.example.com`` and
+    ``https://jira.example.com:8443`` are not.
     """
+    if not isinstance(url, str):
+        return None
+    try:
+        parsed = urlparse(url.strip())
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    hostname = (parsed.hostname or "").lower()
+    if scheme not in _DEFAULT_PORTS or not hostname:
+        return None
+    return scheme, hostname, port if port is not None else _DEFAULT_PORTS[scheme]
+
+
+def make_ssrf_redirect_hook(
+    base_url: object = None, *, operator_url: object = None
+) -> Callable[..., Any]:
+    """Block SSRF-unsafe redirects, allowing private IPs on the configured origin.
+
+    Only a redirect whose source and destination are both this session's
+    exact operator-configured origin gets the private-address allowance.
+    A request-supplied base URL alone cannot establish trust. Other schemes,
+    ports and hosts retain normal validation (including the domain allowlist).
+    Loopback, link-local and cloud-metadata addresses remain blocked.
+
+    Args:
+        base_url: Actual service URL for the session.
+        operator_url: Service URL set by the operator, not by the request.
+
+    Returns:
+        A requests response hook.
+    """
+    base_origin = url_origin(base_url)
+    trusted_origin = base_origin if base_origin == url_origin(operator_url) else None
 
     def hook(response: Any, **kwargs: Any) -> Any:
         if response.is_redirect:
-            redirect_url = urljoin(response.url, response.headers.get("Location", ""))
-            error = validate_url_for_ssrf(redirect_url)
+            try:
+                redirect_url = urljoin(
+                    response.url, response.headers.get("Location", "")
+                )
+            except (TypeError, ValueError) as exc:
+                response.close()
+                msg = "Redirect blocked (SSRF): invalid Location"
+                raise ValueError(msg) from exc
+
+            same_origin = (
+                trusted_origin is not None
+                and url_origin(response.url)
+                == url_origin(redirect_url)
+                == trusted_origin
+            )
+            if same_origin:
+                error = _validate_url_for_ssrf(redirect_url, allow_private=True)
+            else:
+                error = validate_url_for_ssrf(redirect_url)
             if error:
                 response.close()
                 raise ValueError(f"Redirect blocked (SSRF): {error}")
@@ -114,6 +172,16 @@ def validate_url_for_ssrf(url: str) -> str | None:
     Returns:
         None if safe, error message string if blocked.
     """
+    return _validate_url_for_ssrf(url)
+
+
+def _validate_url_for_ssrf(url: str, *, allow_private: bool = False) -> str | None:
+    """Validate a URL, optionally allowing private-network addresses.
+
+    The private allowance is reserved for a verified same-origin redirect
+    from the operator's configured service; the public validator does not
+    accept this argument. All other URL and restricted-IP checks still apply.
+    """
     if not url or not url.strip():
         return "Empty URL"
 
@@ -141,13 +209,17 @@ def validate_url_for_ssrf(url: str) -> str | None:
     if hostname.lower() in blocked_hostnames:
         return f"Blocked hostname: {hostname}"
 
+    # An explicit domain allowlist remains authoritative; keep its established
+    # literal-IP and DNS rules unchanged even for an operator-configured origin.
+    allowlist = _get_domain_allowlist()
+    allow_private = allow_private and allowlist is None
+
     # Check if hostname is an IP address
-    ip_error = _check_ip_address(hostname)
+    ip_error = _check_ip_address(hostname, allow_private=allow_private)
     if ip_error:
         return ip_error
 
     # Domain allowlist check
-    allowlist = _get_domain_allowlist()
     if allowlist is not None:
         if not _hostname_matches_allowlist(hostname, allowlist):
             return f"Hostname {hostname} not in allowed domains"
@@ -157,7 +229,9 @@ def validate_url_for_ssrf(url: str) -> str | None:
         return _check_dns_resolution(hostname, allow_private=True)
 
     # DNS resolution check - resolve hostname and check all IPs
-    dns_error = _check_dns_resolution(hostname)
+    dns_error = _check_dns_resolution(
+        hostname, allow_private=allow_private, allow_unresolved=False
+    )
     if dns_error:
         return dns_error
 
@@ -303,7 +377,12 @@ def _hostname_matches_allowlist(
     return False
 
 
-def _check_dns_resolution(hostname: str, *, allow_private: bool = False) -> str | None:
+def _check_dns_resolution(
+    hostname: str,
+    *,
+    allow_private: bool = False,
+    allow_unresolved: bool = True,
+) -> str | None:
     """Resolve hostname via DNS and check if any IP is non-global.
 
     Args:
@@ -311,6 +390,9 @@ def _check_dns_resolution(hostname: str, *, allow_private: bool = False) -> str 
         allow_private: Accept private-network addresses for an allowlisted
             host. A resolution failure is then not an error either, because
             the connect-time pinning adapter re-checks whatever resolves later.
+        allow_unresolved: Defer a missing DNS answer for allowlisted hosts only.
+            A configured origin must resolve now rather than deferring to the
+            operator-trusted connection path.
 
     Returns:
         None if safe, error message string if blocked.
@@ -318,11 +400,11 @@ def _check_dns_resolution(hostname: str, *, allow_private: bool = False) -> str 
     try:
         results = socket.getaddrinfo(hostname, None)
     except socket.gaierror:
-        if allow_private:
+        if allow_private and allow_unresolved:
             return None
         return f"DNS resolution failed for {hostname}"
     except (OSError, UnicodeError):
-        if allow_private:
+        if allow_private and allow_unresolved:
             return None
         return f"DNS resolution error for {hostname}"
 
