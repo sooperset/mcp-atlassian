@@ -871,6 +871,21 @@ class TestConfluenceV2AdapterPageByVersion:
         with pytest.raises(ValueError, match="Version 1 not found for page '1'"):
             v2_adapter.get_page_by_version("1", 1)
 
+    @pytest.mark.parametrize("extra", [{}, {"version": {"number": 3}}])
+    def test_historical_page_rejects_wrong_flat_version(
+        self, v2_adapter: ConfluenceV2Adapter, mock_session: MagicMock, extra: dict
+    ) -> None:
+        mock_session.get.return_value = self._response(
+            {
+                "id": "20",
+                "number": 4,
+                "body": {"storage": {"value": "<p>Wrong revision</p>"}},
+                **extra,
+            }
+        )
+        with pytest.raises(ValueError, match="Version 3 not found for page '20'"):
+            v2_adapter.get_page_by_version("20", 3)
+
     def test_http_error_is_reported(self, v2_adapter, mock_session):
         """An HTTP error becomes a ValueError naming the page and version."""
         response = Mock()
