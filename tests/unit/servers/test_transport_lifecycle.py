@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from mcp_atlassian import main
-from mcp_atlassian.utils.lifecycle import _shutdown_event
+from mcp_atlassian.utils import lifecycle
 
 
 class TestTransportLifecycleBehavior:
@@ -22,7 +22,7 @@ class TestTransportLifecycleBehavior:
 
     def setup_method(self):
         """Reset state before each test."""
-        _shutdown_event.clear()
+        lifecycle.reset_shutdown_request()
 
     def test_all_transports_use_direct_execution(self):
         """Verify all transports use direct execution without stdin monitoring.
@@ -178,13 +178,13 @@ class TestTransportLifecycleBehavior:
                         )
 
     @pytest.mark.anyio
-    async def test_shutdown_event_handling(self):
+    async def test_shutdown_event_handling(self, monkeypatch):
         """Test that shutdown events are handled correctly for all transports."""
-        # Pre-set shutdown event
-        _shutdown_event.set()
+        # Pre-set the shutdown request
+        monkeypatch.setattr(lifecycle, "_shutdown_requested", True)
 
         async def mock_server(**kwargs):
-            # Should run even with shutdown event set
+            # Should run even with a shutdown request recorded
             return "completed"
 
         # Server runs directly now

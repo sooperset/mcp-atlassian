@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 from ..models.jira.common import JiraUser
+from ..utils.urls import path_segment
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -22,7 +23,7 @@ class WatchersMixin(JiraClient):
             Dictionary with watcher count, is_watching flag,
             and list of watchers.
         """
-        result = self.jira.issue_get_watchers(issue_key)
+        result = self.jira.issue_get_watchers(path_segment(issue_key))
 
         if not isinstance(result, dict):
             logger.error(
@@ -58,7 +59,7 @@ class WatchersMixin(JiraClient):
         Returns:
             Success confirmation dictionary.
         """
-        self.jira.issue_add_watcher(issue_key, user_identifier)
+        self.jira.issue_add_watcher(path_segment(issue_key), user_identifier)
         return {
             "success": True,
             "message": (f"User '{user_identifier}' added as watcher to {issue_key}"),
@@ -89,7 +90,9 @@ class WatchersMixin(JiraClient):
             raise ValueError("Either username or account_id must be provided")
 
         user_display = account_id or username
-        self.jira.issue_delete_watcher(issue_key, user=username, account_id=account_id)
+        self.jira.issue_delete_watcher(
+            path_segment(issue_key), user=username, account_id=account_id
+        )
         return {
             "success": True,
             "message": (f"User '{user_display}' removed from watching {issue_key}"),

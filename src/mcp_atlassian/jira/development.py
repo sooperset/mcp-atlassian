@@ -5,6 +5,7 @@ from typing import Any
 
 from requests import RequestException
 
+from ..utils.urls import path_segment
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -54,7 +55,7 @@ class DevelopmentMixin(JiraClient):
         """
         try:
             # First, get the issue to obtain its numeric ID
-            issue = self.jira.get_issue(issue_key, fields="id")
+            issue = self.jira.get_issue(path_segment(issue_key), fields="id")
             if not isinstance(issue, dict):
                 msg = f"Unexpected return value type from jira.get_issue: {type(issue)}"
                 logger.error(msg)
@@ -85,6 +86,8 @@ class DevelopmentMixin(JiraClient):
                 "commits": [],
                 "repositories": [],
             }
+            succeeded = False
+            last_exception: Exception | None = None
 
             for app_type in app_types:
                 for dt in data_types:
@@ -108,14 +111,23 @@ class DevelopmentMixin(JiraClient):
                         for repo in result.get("repositories", []):
                             if repo not in merged_result["repositories"]:
                                 merged_result["repositories"].append(repo)
+                        succeeded = True
                     except Exception as e:
                         # Log but continue trying other combinations
+                        last_exception = e
                         logger.debug(
                             f"No dev info for {issue_key} "
                             f"from {app_type}/{dt}: {str(e)}"
                         )
                 if merged_result.get("error"):
                     break
+
+            # Every fetch raised: report the failure instead of an empty success
+            if not succeeded and last_exception and not merged_result.get("error"):
+                merged_result["error"] = (
+                    f"Could not retrieve development info for {issue_key}: "
+                    f"{last_exception}"
+                )
 
             return merged_result
 
@@ -159,9 +171,9 @@ class DevelopmentMixin(JiraClient):
         # path (/rest/dev-status/1.0/...) not covered by the standard Jira client
         # wrappers. No higher-level wrapper method exists for this non-standard endpoint.
         url = f"{self.config.url}/rest/dev-status/1.0/issue/detail"
-        http_response = self.jira._session.get(
-            url, params=params, verify=self.config.ssl_verify
-        )
+        # SSL verification is configured at session level (adapter/CA bundle);
+        # a per-call verify bool would override it.
+        http_response = self.jira._session.get(url, params=params)
 
         if http_response.status_code == 404:
             logger.debug(
@@ -173,6 +185,24 @@ class DevelopmentMixin(JiraClient):
                 "error": (
                     "Development info is not available — the Jira dev-status plugin"
                     " may not be installed on this instance."
+                ),
+                "detail": [],
+                "pullRequests": [],
+                "branches": [],
+                "commits": [],
+                "repositories": [],
+            }
+
+        if http_response.status_code == 401:
+            logger.debug(
+                f"Dev-status plugin returned 401 for {issue_key}/{application_type}"
+                f"/{data_type} - authentication failed"
+            )
+            return {
+                "issue_key": issue_key,
+                "error": (
+                    "Authentication failed for development info (401). The"
+                    " dev-status API did not accept the configured credentials."
                 ),
                 "detail": [],
                 "pullRequests": [],
@@ -395,9 +425,7 @@ class DevelopmentMixin(JiraClient):
         params = {"issueId": str(issue_id)}
 
         try:
-            http_response = self.jira._session.get(
-                url, params=params, verify=self.config.ssl_verify
-            )
+            http_response = self.jira._session.get(url, params=params)
             if http_response.status_code in (403, 404):
                 logger.warning(
                     "Dev-status summary returned %s for %s; falling back to "

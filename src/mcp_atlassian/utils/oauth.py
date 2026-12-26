@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -25,6 +26,37 @@ from .urls import is_atlassian_cloud_url
 # Configure logging
 logger = logging.getLogger("mcp-atlassian.oauth")
 
+_TOKEN_ERROR_FIELD_MAX_LENGTH = 200
+
+
+def _describe_token_error(response: requests.Response) -> str:
+    """Summarize a failed token endpoint response without logging its body.
+
+    A token endpoint body can carry tokens or other secrets, so only the
+    standard OAuth ``error`` and ``error_description`` fields are kept.
+
+    Args:
+        response: The failed token endpoint response.
+
+    Returns:
+        A short, log-safe description of the failure.
+    """
+    try:
+        data = response.json()
+    except ValueError:
+        return "Response body omitted."
+    if not isinstance(data, dict):
+        return "Response body omitted."
+    parts = []
+    for field_name in ("error", "error_description"):
+        value = data.get(field_name)
+        if isinstance(value, str) and value:
+            parts.append(f"{field_name}={value[:_TOKEN_ERROR_FIELD_MAX_LENGTH]!r}")
+    if not parts:
+        return "Response body omitted."
+    return "OAuth " + ", ".join(parts)
+
+
 # Cloud OAuth endpoints
 CLOUD_TOKEN_URL = "https://auth.atlassian.com/oauth/token"  # noqa: S105 - This is a public API endpoint URL, not a password
 CLOUD_AUTHORIZE_URL = "https://auth.atlassian.com/authorize"
@@ -37,6 +69,10 @@ AUTHORIZE_URL = CLOUD_AUTHORIZE_URL
 # Data Center OAuth endpoint paths (appended to base_url)
 DC_TOKEN_PATH = "/rest/oauth2/latest/token"  # noqa: S105
 DC_AUTHORIZE_PATH = "/rest/oauth2/latest/authorize"
+
+# Serializes refreshes across OAuthConfig instances in this process (Jira and
+# Confluence each build their own config from the same token store).
+_REFRESH_LOCK = threading.Lock()
 
 TOKEN_EXPIRY_MARGIN = 300  # 5 minutes in seconds
 
@@ -182,7 +218,7 @@ class OAuthConfig:
             if not response.ok:
                 logger.error(
                     f"Token exchange failed with status {response.status_code}. "
-                    f"Response: {response.text}"
+                    f"{_describe_token_error(response)}"
                 )
                 return False
 
@@ -246,10 +282,6 @@ class OAuthConfig:
                 f"Failed to decode JSON response from token endpoint: {e}",
                 exc_info=True,
             )
-            logger.error(
-                f"Response text that failed to parse: "
-                f"{response.text if 'response' in locals() else 'Response object not available'}"
-            )
             return False
         except Exception as e:
             logger.error(f"Failed to exchange code for tokens: {e}")
@@ -261,6 +293,57 @@ class OAuthConfig:
         Returns:
             True if the token was successfully refreshed, False otherwise.
         """
+        with _REFRESH_LOCK:
+            return self._refresh_access_token_locked()
+
+    def _adopt_stored_tokens(self) -> bool:
+        """Adopt tokens another instance already saved to the shared store.
+
+        Refresh tokens rotate, so after another instance (Jira/Confluence config
+        or another process) refreshes, this instance's in-memory refresh token is
+        disabled. Re-read the store and pick up the newer tokens.
+
+        Returns:
+            True if the stored access token is still valid and was adopted.
+        """
+        stored: dict[str, Any] = {}
+        try:
+            token_json = keyring.get_password(
+                KEYRING_SERVICE_NAME, self._get_keyring_username()
+            )
+            if token_json:
+                stored = json.loads(token_json)
+        except Exception as e:
+            logger.debug(f"Could not re-read OAuth tokens from keyring: {e}")
+        stored = stored or self._load_tokens_from_file(self.client_id)
+
+        # The token file and the unscoped key are shared by every site
+        if stored.get("base_url") != self.base_url or (
+            not self.is_data_center and stored.get("cloud_id") != self.cloud_id
+        ):
+            return False
+
+        # An older entry (e.g. after a failed save) holds a dead refresh token
+        stored_expires = stored.get("expires_at")
+        if not stored_expires or stored_expires <= (self.expires_at or 0):
+            return False
+
+        if stored.get("refresh_token"):
+            self.refresh_token = stored["refresh_token"]
+
+        stored_access = stored.get("access_token")
+        if stored_access and time.time() + TOKEN_EXPIRY_MARGIN < stored_expires:
+            self.access_token = stored_access
+            self.expires_at = stored_expires
+            logger.debug("Adopted OAuth tokens refreshed by another instance")
+            return True
+        return False
+
+    def _refresh_access_token_locked(self) -> bool:
+        """Refresh the access token; the caller holds ``_REFRESH_LOCK``."""
+        if self._adopt_stored_tokens():
+            return True
+
         if not self.refresh_token:
             logger.error("No refresh token available")
             return False
