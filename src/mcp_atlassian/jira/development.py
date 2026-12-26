@@ -5,6 +5,7 @@ from typing import Any
 
 from requests import RequestException
 
+from ..exceptions import MCPAtlassianAuthenticationError
 from ..utils.urls import path_segment
 from .client import JiraClient
 
@@ -12,6 +13,7 @@ logger = logging.getLogger("mcp-jira")
 
 _COMMON_APPLICATION_TYPES = ("stash", "bitbucket", "GitHub", "GitLab")
 _APPLICATION_TYPE_CASING = {"github": "GitHub", "gitlab": "GitLab"}
+_AUTH_ERROR = "Authentication failed for Jira development info (401)."
 
 
 class DevelopmentMixin(JiraClient):
@@ -31,11 +33,8 @@ class DevelopmentMixin(JiraClient):
 
         Args:
             issue_key: The issue key (e.g., PROJECT-123)
-            application_type: Filter by application type
-                (e.g., 'stash', 'GitHub', 'bitbucket').
-                Values are case-sensitive (the dev-status API
-                returns empty results or 500 errors on mismatch).
-                If None, discovers available types from Jira.
+            application_type: Match a connector key or display name, ignoring
+                case. If omitted, discover all active connectors.
             data_type: Filter by data type
                 (e.g., 'pullrequest', 'branch', 'repository').
                 If None, returns all data types.
@@ -66,18 +65,12 @@ class DevelopmentMixin(JiraClient):
                 msg = f"Could not get issue ID for {issue_key}"
                 raise ValueError(msg)
 
-            # If application_type is specified, use it directly
-            if application_type:
-                return self._fetch_dev_info_for_app_type(
-                    issue_key, issue_id, application_type, data_type
-                )
-
-            app_types = self._discover_application_types(issue_key, issue_id, data_type)
             data_types = (
                 [data_type]
                 if data_type is not None
                 else ["pullrequest", "branch", "repository"]
             )
+            last_failure: Exception | None = None
             merged_result: dict[str, Any] = {
                 "issue_key": issue_key,
                 "detail": [],
@@ -86,9 +79,16 @@ class DevelopmentMixin(JiraClient):
                 "commits": [],
                 "repositories": [],
             }
-            succeeded = False
-            last_exception: Exception | None = None
 
+            try:
+                app_types = self._discover_application_types(
+                    issue_key, issue_id, data_type, requested=application_type
+                )
+            except MCPAtlassianAuthenticationError as exc:
+                merged_result["error"] = str(exc)
+                return merged_result
+
+            received_detail = False
             for app_type in app_types:
                 for dt in data_types:
                     try:
@@ -111,24 +111,31 @@ class DevelopmentMixin(JiraClient):
                         for repo in result.get("repositories", []):
                             if repo not in merged_result["repositories"]:
                                 merged_result["repositories"].append(repo)
-                        succeeded = True
+                        # A successful lookup can legitimately return no data.
+                        received_detail = True
                     except Exception as e:
+                        last_failure = e
                         # Log but continue trying other combinations
-                        last_exception = e
                         logger.debug(
                             f"No dev info for {issue_key} "
                             f"from {app_type}/{dt}: {str(e)}"
                         )
                 if merged_result.get("error"):
                     break
+            else:
+                # Preserve explicit lookup failures unless Jira returned an error.
+                if (
+                    application_type
+                    and not received_detail
+                    and last_failure is not None
+                ):
+                    raise last_failure
 
-            # Every fetch raised: report the failure instead of an empty success
-            if not succeeded and last_exception and not merged_result.get("error"):
+            if app_types and not received_detail and "error" not in merged_result:
                 merged_result["error"] = (
                     f"Could not retrieve development info for {issue_key}: "
-                    f"{last_exception}"
+                    f"{last_failure}"
                 )
-
             return merged_result
 
         except Exception as e:
@@ -170,7 +177,7 @@ class DevelopmentMixin(JiraClient):
         # Use _session.get() directly: the dev-status endpoint is a plugin-specific
         # path (/rest/dev-status/1.0/...) not covered by the standard Jira client
         # wrappers. No higher-level wrapper method exists for this non-standard endpoint.
-        url = f"{self.config.url}/rest/dev-status/1.0/issue/detail"
+        url = f"{self.jira.url.rstrip('/')}/rest/dev-status/1.0/issue/detail"
         # SSL verification is configured at session level (adapter/CA bundle);
         # a per-call verify bool would override it.
         http_response = self.jira._session.get(url, params=params)
@@ -193,34 +200,23 @@ class DevelopmentMixin(JiraClient):
                 "repositories": [],
             }
 
-        if http_response.status_code == 401:
+        if http_response.status_code in (401, 403):
             logger.debug(
-                f"Dev-status plugin returned 401 for {issue_key}/{application_type}"
-                f"/{data_type} - authentication failed"
+                "Dev-status returned %s for %s/%s/%s",
+                http_response.status_code,
+                issue_key,
+                application_type,
+                data_type,
             )
             return {
                 "issue_key": issue_key,
                 "error": (
-                    "Authentication failed for development info (401). The"
-                    " dev-status API did not accept the configured credentials."
-                ),
-                "detail": [],
-                "pullRequests": [],
-                "branches": [],
-                "commits": [],
-                "repositories": [],
-            }
-
-        if http_response.status_code == 403:
-            logger.debug(
-                f"Dev-status plugin returned 403 for {issue_key}/{application_type}"
-                f"/{data_type} — permissions issue"
-            )
-            return {
-                "issue_key": issue_key,
-                "error": (
-                    "Access denied to development info — check Jira permissions"
-                    " or dev-status plugin configuration."
+                    _AUTH_ERROR
+                    if http_response.status_code == 401
+                    else (
+                        "Access denied to development info — check Jira permissions"
+                        " or dev-status plugin configuration."
+                    )
                 ),
                 "detail": [],
                 "pullRequests": [],
@@ -404,6 +400,8 @@ class DevelopmentMixin(JiraClient):
         issue_key: str,
         issue_id: str,
         data_type: str | None = None,
+        *,
+        requested: str | None = None,
     ) -> list[str]:
         """Discover application types with development data for an issue.
 
@@ -416,20 +414,23 @@ class DevelopmentMixin(JiraClient):
             issue_key: The issue key used for logging.
             issue_id: The numeric issue ID.
             data_type: Optional data type to limit discovery to.
+            requested: Restrict results to this name or key. Use the original
+                value for direct lookup if the summary cannot resolve it.
 
         Returns:
             A deterministic list of case-sensitive application type values.
         """
-        fallback_types = list(_COMMON_APPLICATION_TYPES)
-        url = f"{self.config.url}/rest/dev-status/1.0/issue/summary"
+        fallback_types = [requested] if requested else list(_COMMON_APPLICATION_TYPES)
+        url = f"{self.jira.url.rstrip('/')}/rest/dev-status/1.0/issue/summary"
         params = {"issueId": str(issue_id)}
 
         try:
             http_response = self.jira._session.get(url, params=params)
+            if http_response.status_code == 401:
+                raise MCPAtlassianAuthenticationError(_AUTH_ERROR)
             if http_response.status_code in (403, 404):
                 logger.warning(
-                    "Dev-status summary returned %s for %s; falling back to "
-                    "common application types",
+                    "Dev-status summary returned %s for %s, using fallback",
                     http_response.status_code,
                     issue_key,
                 )
@@ -439,8 +440,7 @@ class DevelopmentMixin(JiraClient):
             response = http_response.json()
         except RequestException as e:
             logger.warning(
-                "Could not discover application types for %s: %s; falling back "
-                "to common application types",
+                "Could not discover application types for %s: %s, using fallback",
                 issue_key,
                 e,
             )
@@ -448,8 +448,7 @@ class DevelopmentMixin(JiraClient):
 
         if not isinstance(response, dict):
             logger.warning(
-                "Unexpected dev-status summary response type for %s: %s; "
-                "falling back to common application types",
+                "Unexpected dev-status summary for %s: %s, using fallback",
                 issue_key,
                 type(response),
             )
@@ -458,8 +457,7 @@ class DevelopmentMixin(JiraClient):
         summary = response.get("summary")
         if not isinstance(summary, dict):
             logger.warning(
-                "Dev-status summary was missing for %s; falling back to common "
-                "application types",
+                "Dev-status summary was missing for %s, using fallback",
                 issue_key,
             )
             return fallback_types
@@ -469,23 +467,22 @@ class DevelopmentMixin(JiraClient):
             if data_type is not None
             else ["pullrequest", "branch", "repository"]
         )
+        wanted = requested.strip().casefold() if requested else None
+        matching: set[str] = set()
         application_types: set[str] = set()
-        for current_data_type in data_types:
-            section = summary.get(current_data_type, {})
-            if not isinstance(section, dict):
-                logger.warning(
-                    "Unexpected %s dev-status summary for %s; falling back to "
-                    "common application types",
-                    current_data_type,
-                    issue_key,
-                )
-                return fallback_types
-
-            by_instance_type = section.get("byInstanceType", {})
+        # Jira may provide a connector's display name in only one section.
+        for current_data_type, section in summary.items():
+            selected = current_data_type in data_types
+            if not selected and not requested:
+                continue
+            by_instance_type = (
+                section.get("byInstanceType", {}) if isinstance(section, dict) else None
+            )
             if not isinstance(by_instance_type, dict):
+                if not selected:
+                    continue
                 logger.warning(
-                    "Unexpected %s instance summary for %s; falling back to "
-                    "common application types",
+                    "Unexpected %s instance summary for %s, using fallback",
                     current_data_type,
                     issue_key,
                 )
@@ -496,14 +493,23 @@ class DevelopmentMixin(JiraClient):
                     instance_summary, dict
                 ):
                     continue
+                key = _APPLICATION_TYPE_CASING.get(
+                    application_type.lower(), application_type
+                )
+                if wanted is not None:
+                    name = instance_summary.get("name")
+                    if application_type.casefold() == wanted or (
+                        isinstance(name, str) and name.strip().casefold() == wanted
+                    ):
+                        matching.add(key)
+                if not selected:
+                    continue
                 count = instance_summary.get("count", 0)
                 if isinstance(count, int) and not isinstance(count, bool) and count > 0:
-                    application_types.add(
-                        _APPLICATION_TYPE_CASING.get(
-                            application_type.lower(), application_type
-                        )
-                    )
+                    application_types.add(key)
 
+        if requested:
+            return sorted(matching & application_types or matching) or fallback_types
         discovered_types = sorted(application_types)
         logger.debug(
             "Discovered application types for %s: %s", issue_key, discovered_types
