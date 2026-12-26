@@ -11,6 +11,11 @@ import pytest
 from mcp_atlassian import _TLS_LISTENER_CIPHERS, _run_stdio_with_stdin_guard, main
 
 
+@pytest.fixture(autouse=True)
+def _isolate_cli_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mcp_atlassian.setup_signal_handlers", lambda: None)
+
+
 class TestMainTransportSelection:
     """Test the main function's transport-specific execution logic."""
 
@@ -24,9 +29,7 @@ class TestMainTransportSelection:
     @pytest.fixture
     def mock_asyncio_run(self):
         """Mock asyncio.run to capture what coroutine is executed."""
-        with patch("asyncio.run") as mock_run:
-            # Store the coroutine for inspection
-            mock_run.side_effect = lambda coro: setattr(mock_run, "_called_with", coro)
+        with patch("asyncio.run", side_effect=lambda coro: coro.close()) as mock_run:
             yield mock_run
 
     @pytest.mark.parametrize("transport", ["sse", "streamable-http"])
@@ -49,7 +52,7 @@ class TestMainTransportSelection:
                     assert mock_asyncio_run.called
 
                     # Get the coroutine info
-                    called_coro = mock_asyncio_run._called_with
+                    called_coro = mock_asyncio_run.call_args.args[0]
                     coro_repr = repr(called_coro)
 
                     assert "_run_stdio_with_stdin_guard" not in coro_repr
@@ -91,7 +94,7 @@ class TestMainTransportSelection:
                         pass
 
                     assert mock_asyncio_run.called
-                    called_coro = mock_asyncio_run._called_with
+                    called_coro = mock_asyncio_run.call_args.args[0]
                     coro_repr = repr(called_coro)
                     assert "_run_stdio_with_stdin_guard" in coro_repr
 
@@ -143,7 +146,7 @@ class TestMainTransportSelection:
                     except SystemExit:
                         pass
 
-                    called_coro = mock_asyncio_run._called_with
+                    called_coro = mock_asyncio_run.call_args.args[0]
                     coro_repr = repr(called_coro)
                     assert "_run_stdio_with_stdin_guard" in coro_repr
 
@@ -214,6 +217,9 @@ class TestMainTransportSelection:
         """A stdin read that swallows the cancellation does not hang shutdown."""
         server_started = asyncio.Event()
 
+        unblock = asyncio.Event()
+        stopped = asyncio.Event()
+
         async def slow_to_stop_run_async(**kwargs):
             del kwargs
             server_started.set()
@@ -222,7 +228,8 @@ class TestMainTransportSelection:
             except asyncio.CancelledError:
                 # The real stdio server is parked in a blocking stdin read, so
                 # the cancellation does not land until that read returns.
-                await asyncio.shield(asyncio.sleep(0.3))
+                await unblock.wait()
+                stopped.set()
                 raise
 
         async def never_fires(_stop_event) -> None:
@@ -245,7 +252,13 @@ class TestMainTransportSelection:
             patch("mcp_atlassian.ensure_clean_exit") as mock_clean_exit,
             patch("os._exit") as mock_exit,
         ):
-            await _run_stdio_with_stdin_guard({"transport": "stdio"})
+            try:
+                await asyncio.wait_for(
+                    _run_stdio_with_stdin_guard({"transport": "stdio"}), timeout=2
+                )
+            finally:
+                unblock.set()
+                await asyncio.wait_for(stopped.wait(), timeout=2)
 
         mock_clean_exit.assert_called_once()
         mock_exit.assert_called_once_with(0)
@@ -253,7 +266,7 @@ class TestMainTransportSelection:
     def test_signal_handlers_always_setup(self, mock_server):
         """Test that signal handlers are set up regardless of transport."""
         with patch("mcp_atlassian.servers.main.AtlassianMCP", return_value=mock_server):
-            with patch("asyncio.run"):
+            with patch("asyncio.run", side_effect=lambda coro: coro.close()):
                 # Patch where it's imported in the main module
                 with patch("mcp_atlassian.setup_signal_handlers") as mock_setup:
                     with patch.dict("os.environ", {"TRANSPORT": "stdio"}):
@@ -286,6 +299,7 @@ class TestMainTransportSelection:
                         # The main function logs the error and exits with code 1
                         with patch("sys.exit") as mock_exit:
                             main()
+                            mock_run.call_args.args[0].close()
                             # Verify error was handled - sys.exit called with 1 for error
                             # and then with 0 in the finally block
                             assert mock_exit.call_count == 2

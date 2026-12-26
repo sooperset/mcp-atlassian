@@ -282,7 +282,7 @@ def test_init_configures_no_proxy_adapter_from_config(monkeypatch):
         "mcp_atlassian.preprocessing.confluence.ConfluencePreprocessor",
         lambda **kwargs: MagicMock(),
     )
-    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.setenv("NO_PROXY", "")
     monkeypatch.delenv("no_proxy", raising=False)
 
     config = ConfluenceConfig(

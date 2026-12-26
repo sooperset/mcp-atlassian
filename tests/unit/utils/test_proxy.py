@@ -51,6 +51,7 @@ def test_jira_client_passes_proxies_to_requests(monkeypatch):
         socks_proxy="socks5://user:pass@proxy:1080",
         no_proxy="localhost,127.0.0.1",
     )
+    monkeypatch.setenv("NO_PROXY", "")
     client = JiraClient(config=config)
     # Simulate a request
     client.jira._session.request(
@@ -89,6 +90,7 @@ def test_confluence_client_passes_proxies_to_requests(monkeypatch):
         socks_proxy="socks5://user:pass@proxy:1080",
         no_proxy="localhost,127.0.0.1",
     )
+    monkeypatch.setenv("NO_PROXY", "")
     client = ConfluenceClient(config=config)
     # Simulate a request
     client.confluence._session.request(
@@ -346,7 +348,7 @@ def test_apply_proxy_configuration_returns_same_session_for_explicit_proxies(
 ):
     """Test explicit proxy settings win over WPAD and mutate the original session."""
     session = Session()
-    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.setenv("NO_PROXY", "")
 
     config = JiraConfig(
         url="https://test.atlassian.net",

@@ -419,7 +419,7 @@ def test_init_configures_no_proxy_adapter_from_config(monkeypatch):
     mock_jira = MagicMock()
     mock_jira._session = Session()
     monkeypatch.setattr("mcp_atlassian.jira.client.Jira", lambda **kwargs: mock_jira)
-    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.setenv("NO_PROXY", "")
     monkeypatch.delenv("no_proxy", raising=False)
 
     config = JiraConfig(

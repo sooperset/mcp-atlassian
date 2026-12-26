@@ -403,13 +403,13 @@ def function_{i}():
         assert content_size > 50000  # 50KB is enough for performance testing
 
         # Test conversion performance
-        start_time = time.time()
+        start_time = time.monotonic()
         markdown = jira_preprocessor.jira_to_markdown(large_content)
-        markdown_time = time.time() - start_time
+        markdown_time = time.monotonic() - start_time
 
-        start_time = time.time()
+        start_time = time.monotonic()
         jira_result = jira_preprocessor.markdown_to_jira(markdown)
-        jira_time = time.time() - start_time
+        jira_time = time.monotonic() - start_time
 
         # Performance assertions (should complete in reasonable time)
         assert markdown_time < 10.0  # Should complete within 10 seconds
@@ -787,11 +787,11 @@ def function_{i}():
         assert content_size > 50000  # 50KB is enough for performance testing
 
         # Test processing performance
-        start_time = time.time()
+        start_time = time.monotonic()
         processed_html, processed_markdown = (
             confluence_preprocessor.process_html_content(large_content)
         )
-        processing_time = time.time() - start_time
+        processing_time = time.monotonic() - start_time
 
         # Performance assertion
         assert processing_time < 15.0  # Should complete within 15 seconds
