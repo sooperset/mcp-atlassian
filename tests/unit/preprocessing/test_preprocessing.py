@@ -925,6 +925,18 @@ def test_markdown_to_jira_word_boundary_underscore_still_italicizes(
     assert preprocessor_with_jira.markdown_to_jira("__bold text__") == "*bold text*"
 
 
+def test_literal_braces_in_mixed_markdown(
+    preprocessor_with_jira: JiraPreprocessor,
+) -> None:
+    """Quote the same braces according to each context in a single write."""
+    assert preprocessor_with_jira.markdown_to_jira(
+        'Send {"ok": 1} or `{x: {}}` to [{user}](https://host/{user})'
+    ) == (
+        r'Send \{"ok": 1\} or {{&#123;x: &#123;&#125;&#125;}}'
+        r" to [\{user\}|https://host/{user}]"
+    )
+
+
 def test_markdown_to_jira_underscore_in_inline_code_untouched(preprocessor_with_jira):
     """Underscores inside inline code spans stay inside monospace, unescaped."""
     assert (
