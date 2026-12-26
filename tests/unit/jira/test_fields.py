@@ -380,6 +380,42 @@ class TestFieldsMixin:
         assert "Epic Name" in result
         assert result["epic_name"] == "customfield_10011"
 
+    def test_epic_link_uses_instance_schema(self, fields_mixin: FieldsMixin) -> None:
+        """An unrelated text field may have a common ID or a similar name."""
+        text_field = {
+            "custom": "com.atlassian.jira.plugin.system.customfieldtypes:textfield"
+        }
+        fields_mixin._field_ids_cache = [
+            {
+                "id": "customfield_10931",
+                "name": "Parent group",
+                "schema": {"custom": "com.pyxis.greenhopper.jira:gh-epic-link"},
+            },
+            {"id": "customfield_10014", "name": "Notes"},
+            {"id": "customfield_10021", "name": "Epic Link Notes"},
+            {"id": "customfield_10022", "name": "epic_link", "schema": text_field},
+            {"id": "customfield_10023", "name": "Epic Link"},
+        ]
+        ids = fields_mixin.get_field_ids_to_epic()
+        assert ids["epic_link"] == ids["Epic Link"] == "customfield_10931"
+
+    def test_epic_link_without_schema_requires_a_unique_exact_name(
+        self, fields_mixin: FieldsMixin
+    ) -> None:
+        fields_mixin._field_ids_cache = [
+            {"id": "customfield_10023", "name": "Epic Link"},
+            {"id": "customfield_10024", "name": "Epic Link Notes"},
+        ]
+        ids = fields_mixin.get_field_ids_to_epic()
+        assert ids["epic_link"] == ids["Epic Link"] == "customfield_10023"
+
+        fields_mixin._field_ids_cache.append(
+            {"id": "customfield_10025", "name": "Epic Link"}
+        )
+        ids = fields_mixin.get_field_ids_to_epic()
+        assert "epic_link" not in ids
+        assert "Epic Link" not in ids
+
     def test_get_jira_field_ids_error(self, fields_mixin: FieldsMixin):
         """Test get_field_ids_to_epic handles errors gracefully."""
         # Ensure no cache exists

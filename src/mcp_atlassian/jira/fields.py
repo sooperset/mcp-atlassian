@@ -316,28 +316,30 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             logger.debug(f"Custom fields: {custom_fields}")
 
             # Look for Epic-related fields - use multiple strategies to identify them
+            named_links: set[str] = set()
             for field in fields:
                 field_name = field.get("name", "").lower()
                 original_name = field.get("name", "")
                 field_id = field.get("id", "")
-                field_schema = field.get("schema", {})
+                field_schema = field.get("schema") or {}
                 field_custom = field_schema.get("custom", "")
 
-                if original_name and field_id:
+                if field_id and original_name not in {"", "epic_link", "Epic Link"}:
                     field_ids[original_name] = field_id
 
-                # Epic Link field - used to link issues to epics
+                # Schema wins over display names, including on translated instances.
                 if (
-                    field_name == "epic link"
-                    or field_name == "epic"
-                    or "epic link" in field_name
-                    or field_custom == "com.pyxis.greenhopper.jira:gh-epic-link"
-                    or field_id == "customfield_10014"
-                ):  # Common in Jira Cloud
+                    field_id.startswith("customfield_")
+                    and field_custom == "com.pyxis.greenhopper.jira:gh-epic-link"
+                ):
                     field_ids["epic_link"] = field_id
-                    # For backward compatibility
-                    field_ids["Epic Link"] = field_id
                     logger.debug(f"Found Epic Link field: {field_id} ({original_name})")
+                elif (
+                    field_id.startswith("customfield_")
+                    and not field_schema
+                    and field_name in {"epic link", "epic_link"}
+                ):
+                    named_links.add(field_id)
 
                 # Epic Name field - used when creating epics
                 elif (
@@ -392,6 +394,11 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
                     logger.debug(
                         f"Found potential Epic-related field: {field_id} ({original_name})"
                     )
+
+            if len(named_links) == 1:
+                field_ids.setdefault("epic_link", named_links.pop())
+            if "epic_link" in field_ids:
+                field_ids["Epic Link"] = field_ids["epic_link"]
 
             # If we couldn't find certain key fields, try alternative approaches
             if "epic_name" not in field_ids or "epic_link" not in field_ids:

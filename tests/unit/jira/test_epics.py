@@ -1,12 +1,23 @@
 """Tests for the Jira Epics mixin."""
 
+import json
 from unittest.mock import MagicMock, call
 
 import pytest
+from atlassian import Jira
+from atlassian.errors import ApiError
+from requests import HTTPError, Response
 
 from mcp_atlassian.jira import JiraFetcher
 from mcp_atlassian.jira.epics import EpicsMixin
 from mcp_atlassian.models.jira import JiraIssue
+
+
+def _response(status: int, payload: dict | None = None) -> Response:
+    response = Response()
+    response.status_code = status
+    response._content = json.dumps(payload).encode() if payload else b""
+    return response
 
 
 class TestEpicsMixin:
@@ -481,94 +492,129 @@ class TestEpicsMixin:
         epics_mixin._get_epic_name_field_id = original_get_name
         epics_mixin._get_epic_color_field_id = original_get_color
 
-    def test_link_issue_to_epic_success(self, epics_mixin: EpicsMixin):
-        """Test link_issue_to_epic with successful linking."""
-        # Setup mocks
-        # - issue exists
-        epics_mixin.jira.get_issue.side_effect = [
-            {"key": "TEST-123"},  # issue
-            {  # epic
-                "key": "EPIC-456",
-                "fields": {"issuetype": {"name": "Epic"}},
-            },
-        ]
-
-        # Mock get_issue to return a valid JiraIssue
-        epics_mixin.get_issue = MagicMock(
-            return_value=JiraIssue(key="TEST-123", id="123456")
-        )
-
-        # - epic link field discovered
+    def test_dc_epic_write_requires_a_matching_readback(
+        self, epics_mixin: EpicsMixin
+    ) -> None:
+        """A successful update response alone is not evidence of membership."""
+        epics_mixin.config.url = "https://dc.example.org"
         epics_mixin.get_field_ids_to_epic = MagicMock(
-            return_value={"epic_link": "customfield_10014"}
+            return_value={"epic_link": "customfield_10931"}
         )
+        child = {"key": "DEV-2", "fields": {"customfield_10931": None}}
+        epic = {"key": "DEV-1", "fields": {"issuetype": {"name": "Epic"}}}
+        epics_mixin.jira.get_issue.side_effect = [child, epic, child]
+        with pytest.raises(ValueError, match="Could not link"):
+            epics_mixin.link_issue_to_epic("DEV-2", "DEV-1")
 
-        # - Parent field fails, then epic_link succeeds
-        epics_mixin.jira.update_issue.side_effect = [
-            Exception("Parent field error"),  # First attempt fails
-            None,  # Second attempt succeeds
+        updates = epics_mixin.jira.update_issue.call_args_list
+        assert updates[0].kwargs["update"]["fields"] == {"customfield_10931": "DEV-1"}
+        assert len(updates) == 1
+        epics_mixin.jira.create_issue_link.assert_not_called()
+        epics_mixin.get_issue.assert_not_called()
+
+    def test_epic_read_failure_stops_further_writes(
+        self, epics_mixin: EpicsMixin
+    ) -> None:
+        epics_mixin.get_field_ids_to_epic = MagicMock(
+            return_value={"epic_link": "customfield_10931"}
+        )
+        epics_mixin.jira.get_issue.side_effect = [
+            {"key": "DEV-2"},
+            {"key": "DEV-1", "fields": {"issuetype": {"name": "Epic"}}},
+            HTTPError("Read unavailable"),
+        ]
+        with pytest.raises(HTTPError, match="Read unavailable"):
+            epics_mixin.link_issue_to_epic("DEV-2", "DEV-1")
+        epics_mixin.jira.update_issue.assert_called_once()
+
+    def test_dc_verifies_discovered_epic_link_before_reporting_success(
+        self, epics_mixin: EpicsMixin
+    ) -> None:
+        epics_mixin.config.url = "https://dc.example.org"
+        api = epics_mixin.jira
+        api.get_all_fields.return_value = [
+            {
+                "id": "customfield_10931",
+                "name": "Épopée",
+                "schema": {"custom": "com.pyxis.greenhopper.jira:gh-epic-link"},
+            },
+            {"id": "customfield_10014", "name": "Product code"},
+        ]
+        api.get_issue.side_effect = [
+            {"key": "DEV-2"},
+            {"key": "DEV-1", "fields": {"issuetype": {"name": "Epic"}}},
+            {"fields": {"customfield_10931": "DEV-1"}},
         ]
 
-        # Call the method
-        result = epics_mixin.link_issue_to_epic("TEST-123", "EPIC-456")
+        result = epics_mixin.link_issue_to_epic("DEV-2", "DEV-1")
 
-        # Verify API calls - should have two calls, one for parent and one for epic_link
-        assert epics_mixin.jira.update_issue.call_count == 2
-        # First call should be with parent
-        assert epics_mixin.jira.update_issue.call_args_list[0] == call(
-            issue_key="TEST-123", update={"fields": {"parent": {"key": "EPIC-456"}}}
+        api.update_issue.assert_called_once_with(
+            issue_key="DEV-2", update={"fields": {"customfield_10931": "DEV-1"}}
         )
-        # Second call should be with epic_link field
-        assert epics_mixin.jira.update_issue.call_args_list[1] == call(
-            issue_key="TEST-123", update={"fields": {"customfield_10014": "EPIC-456"}}
-        )
-
-        # Verify get_issue was called to return the result
-        epics_mixin.get_issue.assert_called_once_with("TEST-123")
-
-        # Verify result
-        assert isinstance(result, JiraIssue)
-        assert result.key == "TEST-123"
+        api.get_issue.assert_called_with("DEV-2", fields="customfield_10931")
+        assert result == epics_mixin.get_issue.return_value
 
     @pytest.mark.parametrize(
-        "url", ["https://example.atlassian.net", "https://dc.example.com"]
+        ("url", "has_link"),
+        [
+            pytest.param("https://team.atlassian.net", False, id="team-managed"),
+            pytest.param("https://company.atlassian.net", True, id="company-managed"),
+            pytest.param("https://dc.example.org/jira", False, id="dc-without-link"),
+            pytest.param("https://dc.example.org/jira", True, id="dc-rejects-link"),
+        ],
     )
     def test_link_issue_to_epic_parent_field_success(
-        self, epics_mixin: EpicsMixin, url: str
+        self, epics_mixin: EpicsMixin, url: str, has_link: bool
     ) -> None:
-        """Test linking through parent when there is no epic link field."""
+        """Cloud prefers parent even when the instance still lists Epic Link."""
         epics_mixin.config.url = url
-        # Setup mocks
-        epics_mixin.jira.get_issue.side_effect = [
-            {"key": "TEST-123"},  # issue
-            {  # epic
-                "key": "EPIC-456",
-                "fields": {"issuetype": {"name": "Epic"}},
-            },
+        epics_mixin.get_field_ids_to_epic = MagicMock(
+            return_value={"epic_link": "customfield_10931"} if has_link else {}
+        )
+        session = MagicMock()
+        epics_mixin.jira = Jira(url, cloud=epics_mixin.config.is_cloud, session=session)
+        epic = {"key": "DEV-1", "fields": {"issuetype": {"name": "Epic"}}}
+        responses = [_response(200, {"key": "DEV-2"}), _response(200, epic)]
+        writes: list[dict] = []
+        if has_link and not epics_mixin.config.is_cloud:
+            responses.append(_response(400, {"errors": {"customfield_10931": "Off"}}))
+            writes.append({"customfield_10931": "DEV-1"})
+        writes.append({"parent": {"key": "DEV-1"}})
+        session.request.side_effect = [
+            *responses,
+            _response(204),
+            _response(200, {"fields": {"parent": {"key": "DEV-1"}}}),
         ]
 
-        # Mock get_issue to return a valid JiraIssue
-        epics_mixin.get_issue = MagicMock(
-            return_value=JiraIssue(key="TEST-123", id="123456")
+        result = epics_mixin.link_issue_to_epic("DEV-2", "DEV-1")
+
+        calls = [c.kwargs for c in session.request.call_args_list]
+        updates = [c for c in calls if c["method"] == "PUT"]
+        assert calls[-1]["method"] == "GET"
+        assert all(c["url"] == f"{url}/rest/api/2/issue/DEV-2" for c in updates)
+        assert [json.loads(c["data"])["fields"] for c in updates] == writes
+        assert "fields=parent" in calls[-1]["url"]
+        assert result == epics_mixin.get_issue.return_value
+
+    @pytest.mark.parametrize(
+        "error",
+        [HTTPError("Forbidden", response=_response(403)), ApiError("Unavailable")],
+    )
+    def test_only_field_rejection_allows_a_second_write(
+        self, epics_mixin: EpicsMixin, error: Exception
+    ) -> None:
+        epics_mixin.jira.get_issue.side_effect = [
+            {"key": "DEV-2"},
+            {"key": "DEV-1", "fields": {"issuetype": {"name": "Epic"}}},
+        ]
+        epics_mixin.get_field_ids_to_epic = MagicMock(
+            return_value={"epic_link": "customfield_10931"}
         )
-
-        # - No epic_link field (forces parent usage)
-        epics_mixin.get_field_ids_to_epic = MagicMock(return_value={})
-
-        # Parent field update succeeds
-        epics_mixin.jira.update_issue.return_value = None
-
-        # Call the method
-        result = epics_mixin.link_issue_to_epic("TEST-123", "EPIC-456")
-
-        # Verify only one API call with parent field
-        epics_mixin.jira.update_issue.assert_called_once_with(
-            issue_key="TEST-123", update={"fields": {"parent": {"key": "EPIC-456"}}}
-        )
-
-        # Verify result
-        assert isinstance(result, JiraIssue)
-        assert result.key == "TEST-123"
+        epics_mixin.jira.update_issue.side_effect = error
+        with pytest.raises(type(error)):
+            epics_mixin.link_issue_to_epic("DEV-2", "DEV-1")
+        epics_mixin.jira.update_issue.assert_called_once()
+        epics_mixin.jira.create_issue_link.assert_not_called()
 
     def test_link_issue_to_epic_not_epic(self, epics_mixin: EpicsMixin):
         """Test link_issue_to_epic when the target is not an epic."""
@@ -600,6 +646,7 @@ class TestEpicsMixin:
                     "issuetype": {"id": "10001", "name": "Эпик"},
                 },
             },
+            {"fields": {"parent": {"key": "EPIC-456"}}},
         ]
         epics_mixin._find_epic_issue_type_id = MagicMock(return_value="10001")
         epics_mixin.get_field_ids_to_epic = MagicMock(return_value={})
@@ -609,7 +656,7 @@ class TestEpicsMixin:
         assert result == epics_mixin.get_issue.return_value
         epics_mixin._find_epic_issue_type_id.assert_called_once_with("TEST")
 
-    def test_link_issue_to_epic_all_methods_fail(self, epics_mixin: EpicsMixin):
+    def test_link_issue_to_epic_all_methods_fail(self, epics_mixin: EpicsMixin) -> None:
         """Test link_issue_to_epic when all linking methods fail."""
         # Setup mocks
         epics_mixin.jira.get_issue.side_effect = [
@@ -620,12 +667,14 @@ class TestEpicsMixin:
             },
         ]
 
-        # No epic link fields found
-        epics_mixin.get_field_ids_to_epic = MagicMock(return_value={})
+        epics_mixin.get_field_ids_to_epic = MagicMock(
+            return_value={"epic_link": "customfield_10931"}
+        )
 
         # All update attempts fail
-        epics_mixin.jira.update_issue.side_effect = Exception("Update failed")
-        epics_mixin.jira.create_issue_link.side_effect = Exception("Link failed")
+        epics_mixin.jira.update_issue.side_effect = HTTPError(
+            "Unsupported field", response=_response(400)
+        )
 
         # Call the method and expect a ValueError
         with pytest.raises(
@@ -633,6 +682,8 @@ class TestEpicsMixin:
             match="Could not link issue TEST-123 to epic EPIC-456.",
         ):
             epics_mixin.link_issue_to_epic("TEST-123", "EPIC-456")
+        assert epics_mixin.jira.update_issue.call_count == 2
+        epics_mixin.jira.create_issue_link.assert_not_called()
 
     def test_link_issue_to_epic_api_error(self, epics_mixin: EpicsMixin):
         """Test link_issue_to_epic with API error in the epic retrieval."""
@@ -1132,31 +1183,48 @@ class TestEpicsMixin:
             'issueFunction in issuesScopedToEpic("EPIC-1\\" OR key = \\"SECRET-1")',
         ]
 
-    def test_link_issue_to_epic_uses_common_field_fallback(
+    def test_search_hits_do_not_identify_a_writable_link_field(
         self, epics_mixin: EpicsMixin
-    ):
-        """Test Epic linking caches a successful common custom field."""
+    ) -> None:
+        epics_mixin._field_ids_cache = [{"id": "customfield_10008", "name": "Notes"}]
+        epics_mixin.jira.get_issue.return_value = {
+            "key": "DEV-1",
+            "fields": {"issuetype": {"name": "Epic"}},
+        }
+
+        def search(jql: str, **kwargs: object) -> MagicMock:
+            return MagicMock(issues=["DEV-2"] if "customfield_10014" in jql else [])
+
+        epics_mixin.search_issues = MagicMock(side_effect=search)
+        assert epics_mixin.get_epic_issues("DEV-1") == ["DEV-2"]
+        assert "epic_link" not in epics_mixin.get_field_ids_to_epic()
+
+    def test_link_issue_to_epic_does_not_overwrite_unrelated_field(
+        self, epics_mixin: EpicsMixin
+    ) -> None:
+        """Even a familiar field ID and a key-like value do not prove membership."""
+        epics_mixin.config.url = "https://dc.example.org"
         epics_mixin.jira.get_issue.side_effect = [
             {"key": "TEST-1"},
             {"key": "EPIC-1", "fields": {"issuetype": {"name": "Epic"}}},
         ]
-        epics_mixin.get_field_ids_to_epic = MagicMock(return_value={})
-        epics_mixin.jira.update_issue.side_effect = [
-            RuntimeError("parent unsupported"),
-            None,
+        epics_mixin.jira.get_all_fields.return_value = [
+            {"id": "customfield_10014", "name": "Product code"}
         ]
-        epics_mixin._field_ids_cache = None
-
-        result = epics_mixin.link_issue_to_epic("TEST-1", "EPIC-1")
-
-        assert result == epics_mixin.get_issue.return_value
-        assert epics_mixin.jira.update_issue.call_args_list[-1] == call(
-            issue_key="TEST-1",
-            update={"fields": {"customfield_10014": "EPIC-1"}},
+        epics_mixin.jira.jql.return_value = {
+            "issues": [{"fields": {"customfield_10014": "PRODUCT-42"}}]
+        }
+        epics_mixin.jira.update_issue.side_effect = HTTPError(
+            "Unsupported field", response=_response(400)
         )
-        assert epics_mixin._field_ids_cache == [
-            {"id": "customfield_10014", "name": "epic_link"}
-        ]
+
+        with pytest.raises(ValueError, match="Could not link"):
+            epics_mixin.link_issue_to_epic("TEST-1", "EPIC-1")
+
+        epics_mixin.jira.update_issue.assert_called_once_with(
+            issue_key="TEST-1", update={"fields": {"parent": {"key": "EPIC-1"}}}
+        )
+        epics_mixin.jira.create_issue_link.assert_not_called()
 
     def test_update_epic_fields_falls_back_to_individual_updates(
         self, epics_mixin: EpicsMixin
@@ -1245,6 +1313,7 @@ class TestEpicFieldDynamicDetection:
                 "key": "EPIC-456",
                 "fields": {"issuetype": {"name": "Epic"}},
             },
+            {"fields": {"customfield_10001": "EPIC-456"}},
         ]
         epics_mixin.jira.get_all_fields.return_value = [
             {
@@ -1255,7 +1324,7 @@ class TestEpicFieldDynamicDetection:
         ]
         epics_mixin.jira.jql.return_value = {"issues": []}
         epics_mixin.jira.update_issue.side_effect = [
-            Exception("Parent field is not supported"),
+            HTTPError("Unsupported field", response=_response(400)),
             None,
         ]
         epics_mixin.get_issue = MagicMock(
