@@ -3,6 +3,7 @@
 import bisect
 import contextvars
 import functools
+import json
 import logging
 import re
 import urllib.parse
@@ -899,6 +900,10 @@ class BasePreprocessor:
             if "<ac:task-list" in processed_html:
                 self._process_task_lists_in_soup(soup)
 
+            # Convert roadmap macros to readable Markdown tables before
+            # markdownify strips the unknown tags and leaks the encoded JSON.
+            self._process_roadmap_macros_in_soup(soup)
+
             # Convert code-block macros before markdownify strips them
             # (markdown path only). Keep their contents out of markdownify so
             # it cannot shorten their fences or strip boundary newlines, while
@@ -937,6 +942,92 @@ class BasePreprocessor:
                 task.clear()
                 task.append("[x] " if state == "complete" else "[ ] ")
                 task.append(body)
+
+    @staticmethod
+    @_keeps_sibling_positions
+    def _process_roadmap_macros_in_soup(soup: BeautifulSoup) -> None:
+        """Replace Confluence Roadmap Planner macros with real HTML tags.
+
+        The roadmap macro stores its entire plan as URL-encoded JSON in the
+        ``source`` parameter. A bold title and a table are built as elements
+        so markdownify renders and escapes them. Plain strings would be
+        escaped as text and the Markdown would show up literally. A macro
+        whose source cannot be decoded is left for the generic macro pass.
+
+        Args:
+            soup: BeautifulSoup object containing parsed Confluence storage HTML.
+        """
+
+        def _tag(name: str, text: object = "", parent: Tag | None = None) -> Tag:
+            tag = soup.new_tag(name)
+            if text != "":
+                tag.string = str(text)
+            if parent is not None:
+                parent.append(tag)
+            return tag
+
+        def _text(value: object) -> str:
+            return str(value or "").replace("\n", " ").strip()
+
+        for macro in soup.find_all("ac:structured-macro", attrs={"ac:name": "roadmap"}):
+            source = macro.find(
+                "ac:parameter", attrs={"ac:name": "source"}, recursive=False
+            )
+            try:
+                data = json.loads(
+                    urllib.parse.unquote(source.get_text() if source else "")
+                )
+            except ValueError:
+                continue
+            if not isinstance(data, dict):
+                continue
+
+            tl = data.get("timeline") or {}
+            unit = (_text(tl.get("displayOption")) or "unit").lower()
+            start_date = _text(tl.get("startDate"))[:10]
+            end_date = _text(tl.get("endDate"))[:10]
+
+            heading = _tag("p")
+            _tag("strong", _text(data.get("title")) or "Roadmap", heading)
+            heading.append(f" ({start_date} to {end_date})")
+
+            table = _tag("table")
+            header = _tag("tr", parent=_tag("thead", parent=table))
+            for label in (
+                "Lane",
+                "Item",
+                "Start",
+                f"Duration ({unit}s)",
+                "Description",
+            ):
+                _tag("th", label, header)
+            body = _tag("tbody", parent=table)
+            for lane in data.get("lanes") or []:
+                for bar in lane.get("bars") or []:
+                    row = _tag("tr", parent=body)
+                    for cell in (
+                        lane.get("title"),
+                        bar.get("title"),
+                        _text(bar.get("startDate"))[:10],
+                        bar.get("duration"),
+                        bar.get("description"),
+                    ):
+                        _tag("td", _text(cell), row)
+
+            nodes: list[Tag] = [heading, table]
+            if markers := data.get("markers"):
+                nodes.append(_tag("p", "Markers:"))
+                marker_list = _tag("ul")
+                for marker in markers:
+                    _tag(
+                        "li",
+                        f"{_text(marker.get('markerDate'))[:10]}: "
+                        f"{_text(marker.get('title'))}",
+                        marker_list,
+                    )
+                nodes.append(marker_list)
+
+            _replace_with(macro, *nodes)
 
     @staticmethod
     def _process_code_macros_in_soup(soup: BeautifulSoup) -> dict[str, str]:
