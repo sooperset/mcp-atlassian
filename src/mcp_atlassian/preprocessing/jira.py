@@ -874,7 +874,7 @@ class JiraPreprocessor(BasePreprocessor):
         if self.disable_translation:
             return input_text
 
-        output = input_text
+        output = input_text.replace("\r\n", "\n")
 
         # Protect code/noformat/inline-code blocks from downstream
         # transformations by replacing them with placeholders.
@@ -1110,7 +1110,7 @@ class JiraPreprocessor(BasePreprocessor):
         # Extract code blocks and inline code before
         # any other transformations.
         output = _extract_blocks(
-            input_text,
+            input_text.replace("\r\n", "\n"),
             r"```([\w#+.-]*)\n([\s\S]+?)```",
             _md_code_to_jira,
             code_blocks,
