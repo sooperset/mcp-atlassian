@@ -135,14 +135,14 @@ _CASES = [
         _cloud_basic,
         lambda f, i: f.get_page_restrictions(i),
         "GET",
-        "/wiki/rest/api/content/{id}/restriction/byOperation",
+        "/wiki/api/v2/pages/{id}/permissions",
         id="get_page_restrictions",
     ),
     pytest.param(
         _cloud_basic,
         lambda f, i: f.set_page_restrictions(i, read_users=[]),
         "PUT",
-        "/wiki/rest/api/content/{id}/restriction",
+        "/wiki/api/v2/pages/{id}/permissions",
         id="set_page_restrictions",
     ),
     # pages.py (Cloud copy)

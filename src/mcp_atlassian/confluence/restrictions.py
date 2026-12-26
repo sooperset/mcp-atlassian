@@ -35,16 +35,38 @@ class RestrictionsMixin(ConfluenceClient):
             Exception: If the API call fails.
         """
         try:
+            result: dict[str, Any] = {
+                "read": {"users": [], "groups": []},
+                "update": {"users": [], "groups": []},
+            }
+
+            adapter = self._v2_adapter
+            if adapter:
+                group_names: dict[str, str] = {}
+                for entry in adapter.get_page_permissions(page_id):
+                    operation = entry["operation"]
+                    principal = entry["principal"]
+                    identifier = principal["principalId"]
+                    if principal["principalType"] == "user":
+                        result[operation]["users"].append(identifier)
+                    elif principal["principalType"] == "group":
+                        if identifier not in group_names:
+                            group = self.confluence.get(
+                                f"{self._v1_rest_base_url()}/rest/api/group/by-id",
+                                params={"id": identifier},
+                                absolute=True,
+                            )
+                            group_names[identifier] = group["name"]
+                        result[operation]["groups"].append(group_names[identifier])
+                    else:
+                        raise ValueError("Unknown Confluence permission principal")
+                return result
+
             data = self.confluence.get(
                 f"{self._v1_rest_base_url()}/rest/api/content/"
                 f"{path_segment(page_id)}/restriction/byOperation",
                 absolute=True,
             )
-
-            result: dict[str, Any] = {
-                "read": {"users": [], "groups": []},
-                "update": {"users": [], "groups": []},
-            }
 
             if not isinstance(data, dict):
                 return result
@@ -82,6 +104,23 @@ class RestrictionsMixin(ConfluenceClient):
             raise Exception(
                 f"Failed to get restrictions for page {page_id}: {str(e)}"
             ) from e
+
+    def _cloud_group_id(self, name: str) -> str:
+        """Resolve an exact group name before issuing the replacement PUT."""
+        start = 0
+        while True:
+            page = self.confluence.get(
+                f"{self._v1_rest_base_url()}/rest/api/group/picker",
+                params={"query": name, "start": start, "limit": 200},
+                absolute=True,
+            )
+            groups = page["results"]
+            for group in groups:
+                if group["name"] == name and group.get("id"):
+                    return group["id"]
+            if not groups or not page.get("_links", {}).get("next"):
+                raise ValueError(f"No exact Confluence group match for {name!r}")
+            start += len(groups)
 
     @handle_auth_errors("Confluence API")
     def set_page_restrictions(
@@ -124,32 +163,49 @@ class RestrictionsMixin(ConfluenceClient):
             edit_users = edit_users or []
             edit_groups = edit_groups or []
 
-            def _user_entry(account_id: str) -> dict[str, str]:
-                # Cloud uses accountId; Server/DC uses name/username
-                if self.config.is_cloud:
-                    return {"type": "known", "accountId": account_id}
-                return {"type": "known", "username": account_id}
-
-            def _group_entry(name: str) -> dict[str, str]:
-                return {"type": "group", "name": name}
+            result = {
+                "read": {"users": read_users, "groups": read_groups},
+                "update": {"users": edit_users, "groups": edit_groups},
+            }
+            adapter = self._v2_adapter
+            if adapter:
+                group_ids = {
+                    name: self._cloud_group_id(name)
+                    for name in dict.fromkeys(read_groups + edit_groups)
+                }
+                permissions: list[dict[str, Any]] = []
+                for operation, entries in result.items():
+                    principals = [
+                        {"principalType": "user", "principalId": user}
+                        for user in entries["users"]
+                    ]
+                    principals.extend(
+                        {"principalType": "group", "principalId": group_ids[name]}
+                        for name in entries["groups"]
+                    )
+                    if principals:
+                        permissions.append(
+                            {"operation": operation, "principals": principals}
+                        )
+                adapter.set_page_permissions(page_id, permissions)
+                return result
 
             payload = [
                 {
-                    "operation": "read",
+                    "operation": operation,
                     "restrictions": {
-                        "user": [_user_entry(u) for u in read_users],
-                        "group": [_group_entry(g) for g in read_groups],
+                        "user": [
+                            {"type": "known", "username": user}
+                            for user in entries["users"]
+                        ],
+                        "group": [
+                            {"type": "group", "name": name}
+                            for name in entries["groups"]
+                        ],
                     },
-                },
-                {
-                    "operation": "update",
-                    "restrictions": {
-                        "user": [_user_entry(u) for u in edit_users],
-                        "group": [_group_entry(g) for g in edit_groups],
-                    },
-                },
+                }
+                for operation, entries in result.items()
             ]
-
             response = self.confluence._session.put(
                 f"{self._v1_rest_base_url()}/rest/api/content/"
                 f"{path_segment(page_id)}/restriction",
@@ -161,10 +217,7 @@ class RestrictionsMixin(ConfluenceClient):
             )
             response.raise_for_status()
 
-            return {
-                "read": {"users": read_users, "groups": read_groups},
-                "update": {"users": edit_users, "groups": edit_groups},
-            }
+            return result
         except HTTPError:
             raise
         except Exception as e:

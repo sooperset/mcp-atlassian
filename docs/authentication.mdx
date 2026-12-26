@@ -175,19 +175,21 @@ authorize again so the token carries them.
 
 | Scope | Needed for |
 |---|---|
-| `read:page:confluence` | Reading pages, page history and diffs, page labels, the space page tree |
+| `read:page:confluence` | Reading pages, page history and diffs, page labels, page restrictions, the space page tree |
 | `read:space:confluence` | Listing spaces and resolving a space key |
 | `read:comment:confluence` | Reading footer and inline comments |
 | `read:attachment:confluence` | Listing and reading attachments |
 | `read:hierarchical-content:confluence` | Listing a page's children. Page summaries also use `read:page:confluence` and `read:space:confluence` |
-| `write:page:confluence` | Creating, updating and moving pages, setting the page emoji |
+| `write:page:confluence` | Creating, updating and moving pages, setting the page emoji and restrictions |
 | `delete:page:confluence` | Deleting pages |
 | `write:comment:confluence` | Adding comments and replies |
 | `delete:attachment:confluence` | Deleting attachments |
 
 Keep the classic scopes as well. Search and a few writes (adding a label,
 uploading an attachment) still use v1 endpoints that remain on the gateway.
-A read-only setup needs only the `read:` rows.
+Page restrictions that include groups also need the classic
+`read:confluence-groups` scope to translate between group names and IDs.
+A read-only setup needs only the `read:` rows and applicable classic read scopes.
 
 ### MCP OAuth Proxy (DCR + Discovery)
 
