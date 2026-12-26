@@ -124,19 +124,43 @@ class ProFormaForm(ApiModel):
         """
         # Forms API format
         # List response: {id, formTemplate, internal, submitted, lock, name, updated}
-        # Detail response: {id, updated, design: {conditions, layout}}
-
-        # Try to determine status from submitted flag
-        status = "s" if data.get("submitted", False) else "o"
+        # Detail responses include state.answers and design.questions.
+        details = data.get("state") or {}
+        status = details.get("status") or ("s" if data.get("submitted") else "o")
         state = ProFormaFormState(
             status=status, version=None, submitted_at=None, submitted_by=None
         )
 
-        # Fields are not included in list responses
-        fields: list[ProFormaFormField] = []
-
-        # Store the design data
         design = data.get("design")
+        questions = (design or {}).get("questions") or {}
+        answers = details.get("answers")
+        fields: list[ProFormaFormField] = []
+        if isinstance(answers, dict):
+            for key, answer in answers.items():
+                question = questions.get(key) or {}
+                value = answer
+                # Preserve all parts of composite answers, such as date and time.
+                if isinstance(answer, dict) and len(answer) == 1:
+                    kind, payload = next(iter(answer.items()))
+                    if kind in {
+                        "text",
+                        "number",
+                        "choices",
+                        "users",
+                        "date",
+                        "time",
+                        "adf",
+                    }:
+                        value = payload
+                fields.append(
+                    ProFormaFormField(
+                        id=key,
+                        name=question.get("label") or key,
+                        type=question.get("type") or "text",
+                        required=bool(question.get("required")),
+                        value=value,
+                    )
+                )
 
         return cls(
             id=data.get("id", ""),
