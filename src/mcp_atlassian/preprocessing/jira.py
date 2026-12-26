@@ -398,8 +398,7 @@ def _sub_html_tag(text: str, tag: str, delimiter: str) -> str:
 def _sub_markdown_images(text: str) -> str:
     r"""Convert Markdown images to Jira images in linear time.
 
-    Same as ``!\[\]\(([^)\n\s]+)\)`` -> ``!\1!`` followed by
-    ``!\[([^\]\n]+)\]\(([^)\n\s]+)\)`` -> ``!\2|alt=\1!``.
+    Plain images and images with alt text share the link destination parser.
     """
     source_end = _NextIndex(text, r"[)\s]")
 
@@ -408,6 +407,7 @@ def _sub_markdown_images(text: str) -> str:
         end = source_end(source)
         if end == source or end == len(text) or text[end] != ")":
             return None
+        end = link_target_end(text, source, end)
         return start, end + 1, f"!{text[source:end]}!"
 
     text = _scan_sub(text, "![](", convert_plain)
@@ -424,6 +424,7 @@ def _sub_markdown_images(text: str) -> str:
         end = source_end(close + 2)
         if end == close + 2 or end == len(text) or text[end] != ")":
             return None
+        end = link_target_end(text, close + 2, end)
         return start, end + 1, f"!{text[close + 2 : end]}|alt={text[alt:close]}!"
 
     return _scan_sub(text, "![", convert_alt)
