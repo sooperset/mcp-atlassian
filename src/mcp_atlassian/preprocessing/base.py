@@ -681,7 +681,9 @@ class _CodeMacroRestorer:
         if closing is None:
             return False
 
-        collapsed = code_block[opening_end : -len(fence)].strip("\n").replace("\n", " ")
+        body = code_block[opening_end : -len(fence)].strip("\r\n")
+        # Cell delimiters were escaped before the macro body was restored.
+        collapsed = re.sub(r"\r\n?|\n", " ", body).replace("|", r"\|")
         longest_backtick_run = max(
             (len(run) for run in re.findall(r"`+", collapsed)),
             default=0,
