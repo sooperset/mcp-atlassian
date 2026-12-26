@@ -1,6 +1,7 @@
 """Tests for the Jira attachments module."""
 
 import io
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,13 @@ from mcp_atlassian.jira import JiraFetcher
 from mcp_atlassian.jira.attachments import AttachmentsMixin, _attachment_id
 from mcp_atlassian.utils.media import AttachmentTooLargeError
 from mcp_atlassian.utils.urls import make_ssrf_redirect_hook
+
+# Where Jira Cloud redirects attachment content: a media URL signed with a
+# short-lived token in its query.
+_SIGNED_MEDIA_URL = (
+    "https://api.media.atlassian.com/file/abc/binary"
+    "?token=SECRET-MEDIA-JWT&client=x&dl=true"
+)
 
 # Test scenarios for AttachmentsMixin
 #
@@ -1283,6 +1291,52 @@ class TestAttachmentsMixin:
         )
         assert result is None
         mock_response.close.assert_called_once()
+
+    def test_fetch_attachment_content_error_log_omits_signed_query(
+        self, attachments_mixin: AttachmentsMixin, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """An HTTPError names the final URL after redirects; Jira Cloud sends
+        attachment content to a media URL signed with ``?token=``, which must
+        not reach the log."""
+        mock_response = MagicMock()
+        mock_response.raise_for_status.side_effect = requests.HTTPError(
+            f"403 Client Error: Forbidden for url: {_SIGNED_MEDIA_URL}"
+        )
+        attachments_mixin.jira._session.get.return_value = mock_response
+
+        with caplog.at_level(logging.ERROR):
+            result = attachments_mixin.fetch_attachment_content(
+                "https://test.url/rest/api/3/attachment/content/10001"
+            )
+
+        assert result is None
+        assert "SECRET-MEDIA-JWT" not in caplog.text
+        assert "https://api.media.atlassian.com/file/abc/binary" in caplog.text
+
+    def test_download_attachment_error_log_omits_signed_query(
+        self, attachments_mixin: AttachmentsMixin, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Same as the fetch case, for the download-to-disk path."""
+        mock_response = MagicMock()
+        mock_response.raise_for_status.side_effect = requests.HTTPError(
+            f"403 Client Error: Forbidden for url: {_SIGNED_MEDIA_URL}"
+        )
+        attachments_mixin.jira._session.get.return_value = mock_response
+
+        with (
+            patch("os.getcwd", return_value="/tmp"),
+            patch("os.makedirs"),
+            caplog.at_level(logging.ERROR),
+        ):
+            result = attachments_mixin.download_attachment(
+                "https://test.url/rest/api/3/attachment/content/10001",
+                "/tmp/downloads/test_file.txt",
+            )
+
+        assert result is False
+        assert "Error downloading attachment: " in caplog.text
+        assert "SECRET-MEDIA-JWT" not in caplog.text
+        assert "https://api.media.atlassian.com/file/abc/binary" in caplog.text
 
     # Tests for get_issue_attachment_contents method
 
