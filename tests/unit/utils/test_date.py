@@ -39,24 +39,46 @@ def test_parse_date_rfc3339():
     )
 
 
-def test_parse_date_timestamp_boundary_max_valid() -> None:
-    """Test that maximum valid timestamp (year 9999) is handled correctly.
+@pytest.mark.parametrize(
+    ("timestamp_ms", "expected"),
+    [
+        (-62135596800000, "0001-01-01T00:00:00+00:00"),
+        ("253402300799999", "9999-12-31T23:59:59.999000+00:00"),
+    ],
+    ids=["min", "max"],
+)
+def test_parse_date_timestamp_boundaries(
+    timestamp_ms: str | int, expected: str
+) -> None:
+    """Test that minimum and maximum valid timestamps are handled correctly.
 
     This is a regression test for issue #916 (Python 3.14 PyTime_t overflow).
-    The maximum valid timestamp for Python datetime is 253402300799999 (year 9999).
+    The supported timestamp range is -62135596800000 (year 1) through
+    253402300799999 (year 9999), in milliseconds since the Unix epoch.
+    Both boundaries must retain the exact milliseconds and UTC timezone,
+    independently of platform timestamp conversion limits.
     """
-    result = parse_date("253402300799999")
+    result = parse_date(timestamp_ms)
     assert result is not None
-    assert result.year == 9999
+    assert result.isoformat() == expected
 
 
-def test_parse_date_timestamp_overflow_returns_none() -> None:
-    """Test that timestamp exceeding year 9999 returns None, not crashes.
+@pytest.mark.parametrize(
+    "timestamp_ms",
+    [-62135596800001, "253402300800000"],
+    ids=["below-min", "above-max"],
+)
+def test_parse_date_timestamp_overflow_returns_none(
+    timestamp_ms: str | int,
+) -> None:
+    """Test that timestamps outside years 1-9999 return None, not crashes.
 
     This is a regression test for issue #916 (Python 3.14 PyTime_t overflow).
-    Timestamps beyond year 9999 should return None gracefully instead of raising.
+    Timestamps one millisecond before year 1 or after year 9999 should
+    return None gracefully instead of raising when datetime arithmetic
+    exceeds Python's supported range.
     """
-    result = parse_date("253402300800000")
+    result = parse_date(timestamp_ms)
     assert result is None
 
 

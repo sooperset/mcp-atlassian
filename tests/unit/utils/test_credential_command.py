@@ -51,8 +51,11 @@ def _clean_env():
 
 @pytest.fixture()
 def resolver() -> CredentialCommandResolver:
-    """Return a fresh resolver instance (not the global singleton)."""
-    return CredentialCommandResolver()
+    """Return a fresh resolver (not the global singleton) using POSIX parsing.
+
+    Pinned so results do not depend on the platform running the tests.
+    """
+    return CredentialCommandResolver(is_windows=False)
 
 
 # ---------------------------------------------------------------------------
@@ -341,23 +344,24 @@ class TestResolve:
         with pytest.raises(ValueError, match="Unsupported credential service"):
             resolver.resolve("unknown")
 
-    def test_command_cannot_consume_stdin(
-        self, resolver: CredentialCommandResolver
-    ) -> None:
+    def test_command_cannot_consume_stdin(self) -> None:
         """A helper reading stdin must not see the MCP stdio transport.
 
         Runs a real subprocess with a readable pipe on file descriptor 0. Under
         pytest's default capture fd 0 is already ``/dev/null``, so the pipe is
-        what makes this fail when the child inherits stdin.
+        what makes this fail when the child inherits stdin. It uses the
+        platform's own parsing, because the command really runs.
         """
+        resolver = CredentialCommandResolver()
         frame = b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n'
-        os.environ["JIRA_API_TOKEN_COMMAND"] = shlex.join(
-            [
-                sys.executable,
-                "-c",
-                "import sys; sys.stdout.write(sys.stdin.read() or 'ISOLATED')",
-            ]
-        )
+        args = [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.write(sys.stdin.read() or 'ISOLATED')",
+        ]
+        # Windows passes the command line to CreateProcess unsplit.
+        join = subprocess.list2cmdline if os.name == "nt" else shlex.join
+        os.environ["JIRA_API_TOKEN_COMMAND"] = join(args)
 
         read_fd, write_fd = os.pipe()
         os.write(write_fd, frame)

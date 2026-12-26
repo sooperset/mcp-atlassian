@@ -1420,8 +1420,8 @@ class TestTokenFilePermissionsRegression:
     @pytest.mark.security_regression
     def test_saved_token_file_is_not_group_or_world_readable(self, tmp_path) -> None:
         """The persisted OAuth token file must be owner-only (0o600)."""
-        import os
-        import stat
+        if sys.platform == "win32":
+            pytest.skip("Windows does not expose POSIX owner-only file modes")
 
         config = OAuthConfig(
             client_id="test-client-id",

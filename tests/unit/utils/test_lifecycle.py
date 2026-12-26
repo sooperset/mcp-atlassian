@@ -167,6 +167,7 @@ class TestSetupSignalHandlers:
         # Check the shutdown request was recorded instead of calling sys.exit
         assert is_shutdown_requested()
 
+    @pytest.mark.skipif(not hasattr(signal, "SIGPIPE"), reason="no SIGPIPE")
     @patch("signal.signal")
     def test_sigpipe_does_not_request_shutdown(self, mock_signal):
         """A broken pipe on one response must not stop the server."""

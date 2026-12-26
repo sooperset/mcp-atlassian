@@ -147,6 +147,12 @@ def _isolate_files_dir():
     io_mod.set_remote_transport(False)
 
 
+def _set_home(monkeypatch: pytest.MonkeyPatch, home: str) -> None:
+    # Path.home() reads USERPROFILE on Windows and HOME elsewhere.
+    monkeypatch.setenv("HOME", home)
+    monkeypatch.setenv("USERPROFILE", home)
+
+
 @pytest.fixture
 def reset_file_root(monkeypatch: pytest.MonkeyPatch):
     """Isolate the module-level transport flag and the files-dir env var."""
@@ -173,7 +179,7 @@ class TestFileRoot:
     def test_remote_default_is_dedicated_dir(
         self, reset_file_root, tmp_path, monkeypatch
     ):
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        _set_home(monkeypatch, str(tmp_path / "home"))
         monkeypatch.chdir(tmp_path)
         root = reset_file_root.configure_file_root_for_transport("streamable-http")
         assert root == (tmp_path / "home" / ".mcp-atlassian" / "files").resolve()
@@ -184,7 +190,7 @@ class TestFileRoot:
         self, reset_file_root, tmp_path, monkeypatch
     ):
         """cwd=/ (systemd system unit default) must not widen the boundary."""
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        _set_home(monkeypatch, str(tmp_path / "home"))
         monkeypatch.chdir("/")
         root = reset_file_root.configure_file_root_for_transport("sse")
         with pytest.raises(ValueError, match="Path traversal detected"):
@@ -199,7 +205,7 @@ class TestFileRoot:
         home = tmp_path / "home"
         home.mkdir()
         (home / ".env").write_text("SECRET=1")
-        monkeypatch.setenv("HOME", str(home))
+        _set_home(monkeypatch, str(home))
         monkeypatch.chdir(home)
         root = reset_file_root.configure_file_root_for_transport("streamable-http")
         with pytest.raises(ValueError, match="Path traversal detected"):
@@ -212,7 +218,7 @@ class TestFileRoot:
     ):
         home = tmp_path / "home"
         home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
+        _set_home(monkeypatch, str(home))
         target = "/" if wide == "root" else str(home)
         monkeypatch.setenv(reset_file_root.FILES_DIR_ENV, target)
         with pytest.raises(ValueError, match="filesystem root or home"):
@@ -222,7 +228,7 @@ class TestFileRoot:
         """Local stdio clients often start the server from / — unchanged."""
         monkeypatch.chdir("/")
         root = reset_file_root.configure_file_root_for_transport("stdio")
-        assert root == Path("/")
+        assert root == Path("/").resolve()
         # /etc is a symlink on macOS, and validate_safe_path resolves symlinks.
         assert validate_safe_path("/etc/hostname") == Path("/etc/hostname").resolve()
 
@@ -234,11 +240,11 @@ class TestFileRoot:
         """stdio keeps a wide root (no behaviour change) but says so at start."""
         home = tmp_path / "home"
         home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
+        _set_home(monkeypatch, str(home))
         monkeypatch.chdir("/" if wide == "root" else home)
         with caplog.at_level("WARNING"):
             root = reset_file_root.configure_file_root_for_transport("stdio")
-        assert root == (Path("/") if wide == "root" else home.resolve())
+        assert root == (Path("/").resolve() if wide == "root" else home.resolve())
         assert reset_file_root.FILES_DIR_ENV in caplog.text
 
     def test_stdio_narrow_root_does_not_warn(
@@ -268,6 +274,17 @@ def boundary(tmp_path: Path):
     outside.mkdir()
     (outside / "in.txt").write_text("SECRET")
     return base, outside
+
+
+@pytest.fixture
+def require_symlinks(tmp_path: Path) -> None:
+    """Skip where symlinks cannot be created (Windows without the privilege)."""
+    probe = tmp_path / "symlink-probe"
+    try:
+        probe.symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pytest.skip("creating symlinks is not permitted here")
+    probe.unlink()
 
 
 def _swap_after_validation(monkeypatch, swap):
@@ -315,6 +332,7 @@ class TestOpenConfined:
 
     @pytest.mark.security_regression
     @pytest.mark.parametrize("mode", ["rb", "wb"])
+    @pytest.mark.usefixtures("require_symlinks")
     def test_directory_swapped_to_symlink_is_refused(self, boundary, monkeypatch, mode):
         from mcp_atlassian.utils.io import open_confined
 
@@ -332,6 +350,7 @@ class TestOpenConfined:
 
     @pytest.mark.security_regression
     @pytest.mark.parametrize("mode", ["rb", "wb"])
+    @pytest.mark.usefixtures("require_symlinks")
     def test_file_swapped_to_symlink_is_refused(self, boundary, monkeypatch, mode):
         from mcp_atlassian.utils.io import open_confined
 
@@ -354,6 +373,35 @@ class TestOpenConfined:
         with pytest.raises(ValueError):
             open_confined(base / "sub", "rb", base_dir=base)
 
+    @pytest.mark.parametrize("mode", ["rb", "wb"])
+    def test_directory_is_not_a_file_where_it_cannot_be_opened(
+        self, boundary, monkeypatch, mode
+    ):
+        """Windows raises PermissionError for a directory; report it as one."""
+        base, _ = boundary
+        _cannot_open_a_directory(monkeypatch)
+        from mcp_atlassian.utils.io import open_confined
+
+        with pytest.raises(ValueError, match="Not a regular file"):
+            open_confined(base / "sub", mode, base_dir=base)
+
+    def test_permission_error_on_a_file_is_not_misreported(self, boundary, monkeypatch):
+        """Only a directory is reported as not a regular file."""
+        base, _ = boundary
+        _cannot_open_a_directory(monkeypatch)
+        real_open = os.open
+
+        def deny_file(path, flags, mode=0o777, *, dir_fd=None):
+            if str(path).endswith("in.txt"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+
+        monkeypatch.setattr(os, "open", deny_file)
+        from mcp_atlassian.utils.io import open_confined
+
+        with pytest.raises(PermissionError):
+            open_confined(base / "sub" / "in.txt", "rb", base_dir=base)
+
     def test_traversal_still_rejected(self, boundary):
         from mcp_atlassian.utils.io import open_confined
 
@@ -371,6 +419,7 @@ class TestOpenConfined:
             assert f.read() == b"inside"
 
     @pytest.mark.security_regression
+    @pytest.mark.usefixtures("require_symlinks")
     def test_symlink_is_refused_where_a_directory_cannot_be_opened(
         self, boundary, monkeypatch
     ):
