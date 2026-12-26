@@ -1895,7 +1895,7 @@ class ConfluenceV2Adapter:
             if filename:
                 params["filename"] = filename
             if media_type:
-                params["media-type"] = media_type
+                params["mediaType"] = media_type
             if sort:
                 params["sort"] = sort
 
