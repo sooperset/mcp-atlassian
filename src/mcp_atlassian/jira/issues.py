@@ -17,6 +17,7 @@ from ..models.jira.issue import restrict_changelogs
 from ..utils import parse_date
 from ..utils.truncation import merge_truncation
 from ..utils.urls import path_segment
+from .config import DescriptionFormat
 from .constants import DEFAULT_READ_JIRA_FIELDS
 from .protocols import (
     AttachmentsOperationsProto,
@@ -90,6 +91,7 @@ class IssuesMixin(
         fields: str | list[str] | tuple[str, ...] | set[str] | None = None,
         properties: str | list[str] | None = None,
         update_history: bool = True,
+        description_format: DescriptionFormat | None = None,
     ) -> JiraIssue:
         """
         Get a Jira issue by key.
@@ -101,6 +103,8 @@ class IssuesMixin(
             fields: Fields to return (comma-separated string, list, tuple, set, or "*all")
             properties: Issue properties to return (comma-separated string or list)
             update_history: Whether to update the issue view history
+            description_format: Use "wiki" for the exact Server/DC description,
+                "markdown" for conversion, or None for the configured default.
 
         Returns:
             JiraIssue model with issue data and metadata
@@ -109,6 +113,9 @@ class IssuesMixin(
             MCPAtlassianAuthenticationError: If authentication fails with the Jira API (401/403)
             Exception: If there is an error retrieving the issue
         """
+        if description_format is not None:
+            self.config.validate_description_format(description_format)
+
         try:
             # Obtain the projects filter from the config.
             # These should NOT be overridden by the request.
@@ -211,7 +218,7 @@ class IssuesMixin(
 
             # Clean description field (convert Jira wiki markup to Markdown)
             # Note: ADF format (dict) is handled in the model layer
-            if "description" in fields_data:
+            if description_format != "wiki" and "description" in fields_data:
                 raw_description = fields_data["description"]
                 # Only clean string descriptions (wiki markup)
                 # Dict descriptions (ADF) are handled by the model
@@ -1297,6 +1304,7 @@ class IssuesMixin(
         issue_key: str,
         fields: dict[str, Any] | None = None,
         return_fields: str | list[str] | tuple[str, ...] | set[str] | None = None,
+        description_format: DescriptionFormat | None = None,
         **kwargs: Any,  # noqa: ANN401 - Dynamic field types are necessary for Jira API
     ) -> JiraIssue:
         """
@@ -1309,6 +1317,8 @@ class IssuesMixin(
                 update (comma-separated string, collection, or ``"*all"``).
                 None lets the API return its default field set. Narrowing this
                 reduces the size of the returned issue.
+            description_format: Use "wiki" to send Server/DC markup verbatim,
+                "markdown" for conversion, or None for the configured default.
             **kwargs: Additional fields to update. Special fields include:
                 - attachments: List of file paths to upload as attachments
                 - attachments_base64: List of dicts with 'filename' and
@@ -1326,6 +1336,9 @@ class IssuesMixin(
             Exception: If there is an error updating the issue, or a field is
                 unknown or has an unusable value (then no field is updated)
         """
+        if description_format is not None:
+            self.config.validate_description_format(description_format)
+
         try:
             # Validate required fields
             if not issue_key:
@@ -1335,9 +1348,14 @@ class IssuesMixin(
             update_fields = dict(fields or {})
             attachments_result = None
             preserve_description_media = False
+            kwargs_mutable = dict(kwargs)
 
-            # Convert description from Markdown to Jira format if present
-            if "description" in update_fields and isinstance(
+            if description_format == "wiki":
+                # Keep the raw field out of keyword conversion, even if a
+                # status change dispatches the update before other keywords.
+                if "description" in kwargs_mutable:
+                    update_fields["description"] = kwargs_mutable.pop("description")
+            elif "description" in update_fields and isinstance(
                 update_fields["description"], str
             ):
                 preserve_description_media = bool(update_fields["description"].strip())
@@ -1346,7 +1364,6 @@ class IssuesMixin(
                 )
 
             # Resolve epic link aliases before processing kwargs
-            kwargs_mutable = dict(kwargs)
             self._prepare_epic_link_fields(update_fields, kwargs_mutable)
 
             # Jira Server/Data Center rejects the Cloud parent-clearing

@@ -12,6 +12,7 @@ from pydantic import AliasChoices, Field
 from requests.exceptions import HTTPError
 
 from mcp_atlassian.exceptions import MCPAtlassianAuthenticationError
+from mcp_atlassian.jira.config import DescriptionFormat
 from mcp_atlassian.jira.constants import (
     DEFAULT_READ_JIRA_FIELDS,
     markup_translation_disabled,
@@ -71,6 +72,13 @@ async def _scope_fetcher(ctx: Context) -> Any:
 # was then stored as literal text (#1594). Read once at import time, like the key
 # patterns above, so it must be set in the environment (or .env) before start.
 _MARKUP_TRANSLATION_DISABLED = markup_translation_disabled()
+
+_DESCRIPTION_FORMAT_HELP = (
+    "Format of the issue description only. Omit to use the server default. "
+    "On Server/DC, use 'wiki' on both get_issue and update_issue to preserve "
+    "Jira wiki markup verbatim, including `*bold*` and `+underline+`. "
+    "Use 'markdown' for conversion when enabled. Cloud supports only 'markdown'."
+)
 
 
 def _body_format(markdown: str, subject: str, *, brief: bool = False) -> str:
@@ -286,7 +294,7 @@ def _merge_named_create_fields(
 # Parameter names of JiraFetcher.update_issue, which receives the update
 # fields as **kwargs; a field with one of these names cannot be passed on.
 _RESERVED_ISSUE_UPDATE_KEYS = frozenset(
-    {"self", "issue_key", "fields", "return_fields"}
+    {"self", "issue_key", "fields", "return_fields", "description_format"}
 )
 
 
@@ -928,6 +936,9 @@ async def get_issue(
             default=False,
         ),
     ] = False,
+    description_format: Annotated[
+        DescriptionFormat | None, Field(description=_DESCRIPTION_FORMAT_HELP)
+    ] = None,
 ) -> str:
     """Get details of a specific Jira issue.
 
@@ -953,6 +964,7 @@ async def get_issue(
             ``epic_summary`` (aggregate-only by default).
         max_epic_children: Cap on children aggregated for ``epic_summary``.
         use_display_names: Opt into human-readable custom field keys.
+        description_format: Optional format for the returned description.
 
     Returns:
         JSON string representing the Jira issue object.
@@ -980,6 +992,9 @@ async def get_issue(
     expand = _merge_expand(expand, expand_additions)
 
     # Fetch the issue (with augmented expand) without blocking the event loop.
+    format_kwargs = {}
+    if description_format is not None:
+        format_kwargs["description_format"] = description_format
     issue = await run_fetcher_call(
         jira.get_issue,
         issue_key=issue_key,
@@ -988,6 +1003,7 @@ async def get_issue(
         comment_limit=comment_limit,
         properties=properties.split(",") if properties else None,
         update_history=update_history,
+        **format_kwargs,
     )
     if use_display_names:
         include_output_keys = {
@@ -2387,8 +2403,9 @@ async def update_issue(
             description=(
                 "JSON string of fields to update. For 'assignee', provide a string identifier (email, name, or accountId). "
                 + _body_format(
-                    "For 'description', provide text in Markdown format; on Jira Cloud, ",
-                    "For 'description': provide text",
+                    "By default, provide 'description' in Markdown format. "
+                    "On Jira Cloud, ",
+                    "By default, provide 'description' as text",
                 )
                 + ("" if not _MARKUP_TRANSLATION_DISABLED else " On Jira Cloud, ")
                 + "use '{expand:Title}...{expand}' for a collapsible section "
@@ -2519,6 +2536,9 @@ async def update_issue(
             default="*all",
         ),
     ] = "*all",
+    description_format: Annotated[
+        DescriptionFormat | None, Field(description=_DESCRIPTION_FORMAT_HELP)
+    ] = None,
 ) -> str:
     """Update an issue and optionally transition, comment, and log work.
 
@@ -2541,6 +2561,7 @@ async def update_issue(
         comment_visibility: Optional JSON string restricting comment visibility.
         worklog: Optional time spent to log.
         worklog_started: Optional ISO datetime when the worklog started.
+        description_format: Format for both the supplied and returned description.
         return_fields: Fields to include in the returned issue. Comma-separated list to trim the response and save tokens, or '*all' (default) for the full issue.
 
     Returns:
@@ -2550,6 +2571,11 @@ async def update_issue(
         ValueError: If in read-only mode or Jira client unavailable, or invalid input.
     """
     jira = await get_jira_fetcher(ctx)
+    # Reject incompatible formats before any part of a multi-operation write.
+    format_kwargs = {}
+    if description_format is not None:
+        jira.config.validate_description_format(description_format)
+        format_kwargs["description_format"] = description_format
     update_fields = _parse_additional_fields(fields, param_name="fields")
 
     return_fields_list: str | list[str] | None = return_fields
@@ -2623,6 +2649,7 @@ async def update_issue(
                 jira.update_issue,
                 issue_key=issue_key,
                 return_fields=return_fields_list,
+                **format_kwargs,
                 **all_updates,
             )
             if any(
@@ -2698,7 +2725,10 @@ async def update_issue(
 
     try:
         issue = await run_fetcher_call(
-            jira.get_issue, issue_key, fields=return_fields_list
+            jira.get_issue,
+            issue_key,
+            fields=return_fields_list,
+            **format_kwargs,
         )
     except Exception as e:  # noqa: BLE001 - preserve the latest issue result
         logger.error(f"Error re-fetching issue {issue_key}: {str(e)}", exc_info=True)

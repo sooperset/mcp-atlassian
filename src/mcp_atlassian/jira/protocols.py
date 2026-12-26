@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from ..models.jira import JiraIssue, ProFormaForm
 from ..models.jira.search import JiraSearchResult
+from .config import DescriptionFormat
 
 if TYPE_CHECKING:
     from ..models.jira.metrics import IssueDatesResponse
@@ -89,6 +90,7 @@ class IssueOperationsProto(Protocol):
         | None = "summary,description,status,assignee,reporter,labels,priority,created,updated,issuetype",
         properties: str | list[str] | None = None,
         update_history: bool = True,
+        description_format: DescriptionFormat | None = None,
     ) -> JiraIssue:
         """Get a Jira issue by key."""
 
