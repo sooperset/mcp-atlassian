@@ -357,7 +357,7 @@ _LONG_ID = "123456789012345678"
             "get_field_options",
             {"field_id": fid},
             _jira,
-            ("GET", f"/rest/api/3/field/{fid}/context?maxResults=100"),
+            ("GET", f"/rest/api/3/field/{fid}/context?startAt=0&maxResults=100"),
             id=f"field-{fid}",
         )
         for fid in ("customfield_10001", "priority", "statusCategory")
