@@ -4,7 +4,6 @@ import base64
 import binascii
 import json
 import logging
-import mimetypes
 import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -34,6 +33,7 @@ from mcp_atlassian.utils.media import (
     AttachmentBudget,
     AttachmentTooLargeError,
     fetch_and_encode_attachment,
+    guess_attachment_type,
     is_image_attachment,
 )
 from mcp_atlassian.utils.truncation import is_truncated, more_certainly_exist
@@ -2405,11 +2405,9 @@ async def download_attachment(
         )
 
         filename = attachment_data.get("title") or attachment_id
-        mime_type = (
-            attachment_data.get("extensions", {}).get("mediaType")
-            or mimetypes.guess_type(filename)[0]
-            or "application/octet-stream"
-        )
+        mime_type = attachment_data.get("extensions", {}).get(
+            "mediaType"
+        ) or guess_attachment_type(filename)
         file_size = attachment_data.get("extensions", {}).get("fileSize")
 
         if file_size is not None and file_size > ATTACHMENT_MAX_BYTES:

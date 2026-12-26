@@ -1,7 +1,6 @@
 """Attachment operations for Jira API."""
 
 import logging
-import mimetypes
 import os
 import re
 from pathlib import Path
@@ -22,6 +21,7 @@ from ..utils.media import (
     ATTACHMENT_MAX_BYTES,
     AttachmentBudget,
     AttachmentTooLargeError,
+    guess_attachment_type,
     read_capped,
 )
 from ..utils.ssrf_adapter import (
@@ -172,7 +172,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         """
         # Jira stores the Content-Type of the file part as the attachment's
         # mimeType; without one the attachment has no MIME type at all.
-        mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        mime_type = guess_attachment_type(filename)
         base_url = self.jira.resource_url("issue")
         return self.jira.post(
             f"{base_url}/{path_segment(issue_key)}/attachments",
@@ -584,10 +584,8 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 continue
             if data is not None:
                 budget.spend(len(data))
-                content_type = (
-                    attachment.content_type
-                    or mimetypes.guess_type(attachment.filename)[0]
-                    or "application/octet-stream"
+                content_type = attachment.content_type or guess_attachment_type(
+                    attachment.filename
                 )
                 fetched.append(
                     {

@@ -401,7 +401,9 @@ def open_confined(
             if os.path.islink(real_parent / name):
                 msg = f"Refusing to follow a symlink: {path}"
                 raise ValueError(msg) from e
-            if isinstance(e, IsADirectoryError):
+            if isinstance(e, IsADirectoryError) or (
+                isinstance(e, PermissionError) and (real_parent / name).is_dir()
+            ):
                 msg = f"Not a regular file: {path}"
                 raise ValueError(msg) from e
             raise

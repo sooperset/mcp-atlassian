@@ -231,6 +231,16 @@ class TestFetchAndEncodeAttachment:
         assert mime == expected_mime
         assert size == 4
 
+    @pytest.mark.parametrize("explicit", [None, "application/custom"])
+    def test_windows_zip_registry_type(self, monkeypatch, explicit) -> None:
+        monkeypatch.setattr(
+            "mimetypes.guess_type", lambda _: ("application/x-zip-compressed", None)
+        )
+        _, mime, _ = fetch_and_encode_attachment(
+            lambda _: b"data", "https://example.com/file", "archive.ZIP", explicit
+        )
+        assert mime == (explicit or "application/zip")
+
     def test_fetched_size_at_limit_passes(self) -> None:
         """Fetched size exactly at the limit is allowed."""
         raw = b"x" * 100

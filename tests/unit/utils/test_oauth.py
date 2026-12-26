@@ -1406,48 +1406,110 @@ class TestDataCenterOAuth:
 
 
 class TestTokenFilePermissionsRegression:
-    """Regression (GHSA-g5xv, GHSA-76pr, GHSA-4596) — the OAuth token file must
-    not be world/group-readable.
-
-    ``_save_tokens_to_file`` used to create ``~/.mcp-atlassian`` with
-    ``mkdir(exist_ok=True)`` (no mode) and write ``oauth-<client>.json`` with
-    ``open(..., "w")`` (no chmod), so the refresh and access tokens landed with the
-    process umask's default permissions (commonly 0o644, i.e. group/world-readable).
-    This test forces a permissive umask so the result is deterministic regardless
-    of the runner, then asserts the file is owner-only (0o600).
-    """
+    """Only the account saving the fallback file may read it."""
 
     @pytest.mark.security_regression
     def test_saved_token_file_is_not_group_or_world_readable(self, tmp_path) -> None:
-        """The persisted OAuth token file must be owner-only (0o600)."""
-        import os
-        import stat
-
-        config = OAuthConfig(
-            client_id="test-client-id",
-            client_secret="test-client-secret",
-            redirect_uri="https://example.com/callback",
-            scope="read:jira-work",
-            cloud_id="test-cloud-id",
-            refresh_token="secret-refresh-token",
-            access_token="secret-access-token",
-            expires_at=1234567890,
-        )
-
-        old_umask = os.umask(0o022)  # permissive -> pre-fix file would be 0o644
-        try:
-            with patch("mcp_atlassian.utils.oauth.Path.home", return_value=tmp_path):
+        config = TestTokenFileAtomicWrite._config("refresh-token")
+        with patch("mcp_atlassian.utils.oauth.Path.home", return_value=tmp_path):
+            old_umask = os.umask(0o022)
+            try:
                 config._save_tokens_to_file()
-        finally:
-            os.umask(old_umask)
+            finally:
+                os.umask(old_umask)
 
-        token_path = tmp_path / ".mcp-atlassian" / "oauth-test-client-id.json"
-        assert token_path.exists(), "token file was not written"
-        mode = stat.S_IMODE(token_path.stat().st_mode)
-        assert mode & 0o077 == 0, (
-            "OAuth token file must not be group/world-readable (expected 0o600); "
-            f"got {oct(mode)}"
+        path = tmp_path / ".mcp-atlassian" / "oauth-test-client-id.json"
+        assert path.is_file()
+        if os.name != "nt":
+            assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+            return
+
+        import win32api
+        import win32security as security
+
+        token = security.OpenProcessToken(
+            win32api.GetCurrentProcess(), security.TOKEN_QUERY
         )
+        try:
+            user, _ = security.GetTokenInformation(token, security.TokenUser)
+        finally:
+            token.Close()
+        descriptor = security.GetNamedSecurityInfo(
+            str(path), security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION
+        )
+        assert descriptor.GetSecurityDescriptorControl()[0] & security.SE_DACL_PROTECTED
+        acl = descriptor.GetSecurityDescriptorDacl()
+        assert acl.GetAceCount() == 1
+        (kind, flags), _, trustee = acl.GetAce(0)
+        assert kind == security.ACCESS_ALLOWED_ACE_TYPE
+        assert flags == 0
+        assert trustee == user
+
+    @pytest.mark.security_regression
+    @pytest.mark.parametrize(
+        "problem", [None, "unprotected", "missing", "extra", "wrong_user"]
+    )
+    def test_windows_checks_acl_before_write(self, tmp_path, problem):
+        """A filesystem ignoring the DACL must never receive token bytes."""
+        from mcp_atlassian.utils import oauth
+
+        modules = {
+            name: MagicMock()
+            for name in ("msvcrt", "win32api", "win32con", "win32file", "win32security")
+        }
+        security = modules["win32security"]
+        security.GetTokenInformation.return_value = ("user", 0)
+        security.ConvertSidToStringSid.return_value = "S-1-5-21-123"
+        security.SE_DACL_PROTECTED = 0x1000
+        security.ACCESS_ALLOWED_ACE_TYPE = 0
+        descriptor = security.GetSecurityInfo.return_value
+        descriptor.GetSecurityDescriptorControl.return_value = (
+            0 if problem == "unprotected" else security.SE_DACL_PROTECTED,
+            1,
+        )
+        if problem == "missing":
+            descriptor.GetSecurityDescriptorDacl.return_value = None
+        else:
+            acl = descriptor.GetSecurityDescriptorDacl.return_value
+            acl.GetAceCount.return_value = 2 if problem == "extra" else 1
+            trustee = "other" if problem == "wrong_user" else "user"
+            acl.GetAce.return_value = ((0, 0), 0, trustee)
+
+        directory = tmp_path / ".mcp-atlassian"
+        directory.mkdir()
+        previous = directory / "oauth-test-client-id.json"
+        previous.write_text("previous")
+        config = TestTokenFileAtomicWrite._config("new")
+        handle = modules["win32file"].CreateFile.return_value
+        if problem is None:
+
+            def open_verified_file(*args):
+                path = modules["win32file"].CreateFile.call_args.args[0]
+                return os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+
+            modules["msvcrt"].open_osfhandle.side_effect = open_verified_file
+        with (
+            patch.dict(sys.modules, modules),
+            patch.object(oauth.Path, "home", return_value=tmp_path),
+            patch.object(oauth, "os", wraps=os) as windows,
+            patch.object(oauth.json, "dump", wraps=json.dump) as dump,
+        ):
+            windows.name = "nt"
+            windows.O_BINARY = 0
+            config._save_tokens_to_file()
+        security.ConvertStringSecurityDescriptorToSecurityDescriptor.assert_called_once_with(
+            "O:S-1-5-21-123D:P(A;;FA;;;S-1-5-21-123)", security.SDDL_REVISION_1
+        )
+        if problem is None:
+            handle.Detach.assert_called_once()
+            assert json.loads(previous.read_text())["refresh_token"] == "new"
+        else:
+            handle.Close.assert_called_once()
+            modules["msvcrt"].open_osfhandle.assert_not_called()
+            dump.assert_not_called()
+            assert previous.read_text() == "previous"
+        assert list(directory.iterdir()) == [previous]
 
 
 class TestTokenFileAtomicWrite:

@@ -354,6 +354,15 @@ class TestOpenConfined:
         with pytest.raises(ValueError):
             open_confined(base / "sub", "rb", base_dir=base)
 
+    @pytest.mark.parametrize("mode", ["rb", "wb"])
+    def test_directory_access_denied_is_not_a_file(self, boundary, monkeypatch, mode):
+        from mcp_atlassian.utils.io import open_confined
+
+        base, _ = boundary
+        _cannot_open_a_directory(monkeypatch)
+        with pytest.raises(ValueError, match="Not a regular file"):
+            open_confined(base / "sub", mode, base_dir=base)
+
     def test_traversal_still_rejected(self, boundary):
         from mcp_atlassian.utils.io import open_confined
 
