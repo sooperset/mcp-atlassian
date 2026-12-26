@@ -18,6 +18,7 @@ from requests.exceptions import HTTPError
 from ..exceptions import ScopeViolationError
 from ..utils.urls import path_segment
 from .client import ConfluenceClient
+from .page_reference import resolve_page_id
 
 logger = logging.getLogger("mcp-atlassian")
 
@@ -150,6 +151,20 @@ class ScopeMixin(ConfluenceClient):
             raise _denied("content", content_id) from e
         with _denied_as("content", content_id):
             self.ensure_space_allowed(space_key)
+
+    def ensure_page_reference_allowed(self, page_reference: object) -> None:
+        """Check the page that a page ID, page URL or tiny link resolves to.
+
+        The reference is resolved with the function ``get_page`` uses, so the
+        space check and the fetch address the same ID. A reference that does
+        not resolve to an ID is checked as given and is denied.
+        """
+        if self.allowed_spaces() is None:
+            return
+        if not isinstance(page_reference, str):
+            raise _denied("content", page_reference)
+        with _denied_as("content", page_reference):
+            self.ensure_content_allowed(resolve_page_id(page_reference))
 
     def ensure_space_id_allowed(self, space_id: object) -> None:
         """Resolve a numeric space ID (Cloud v2) and check its key."""

@@ -19,7 +19,7 @@ import json
 import logging
 import os
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from mcp_atlassian.exceptions import ScopeViolationError
@@ -64,6 +64,10 @@ class ScopePolicy:
         env_var: Environment variable holding the operator allowlist, read
             when the server has no global config for the service.
         checks: Argument name to check, called as ``check(fetcher, value)``.
+        tool_checks: Checks that replace ``checks`` for one argument of one
+            tool, keyed by ``(tool name, argument name)``. Used where a tool
+            accepts a wider reference than the argument's usual ID, so the
+            check sees the value the tool will actually use.
         unscoped_params: Argument names that do not identify a project/space
             object, or whose object is already checked through another
             argument of the same tool.
@@ -75,6 +79,7 @@ class ScopePolicy:
     env_var: str
     checks: Mapping[str, ScopeCheck]
     unscoped_params: frozenset[str]
+    tool_checks: Mapping[tuple[str, str], ScopeCheck] = field(default_factory=dict)
 
     def classify(self, param: str) -> str | None:
         """Return ``"scoped"``, ``"unscoped"`` or None for an unknown name."""
@@ -231,6 +236,8 @@ CONFLUENCE_SCOPE_POLICY = ScopePolicy(
         "space_id": _method("ensure_space_id_allowed"),
         "template_id": _method("ensure_template_allowed"),
     },
+    # get_page also accepts a page URL or tiny link, which it resolves itself.
+    tool_checks={("get_page", "page_id"): _method("ensure_page_reference_allowed")},
     unscoped_params=_COMMON_UNSCOPED
     | frozenset(
         {
@@ -403,4 +410,7 @@ class ToolScopeGuard:
             )
 
         for name, value in targets:
-            await run_fetcher_call(self.policy.checks[name], fetcher, value)
+            check = self.policy.tool_checks.get(
+                (tool_name, name), self.policy.checks[name]
+            )
+            await run_fetcher_call(check, fetcher, value)

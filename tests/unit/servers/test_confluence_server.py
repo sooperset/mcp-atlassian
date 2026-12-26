@@ -17,6 +17,7 @@ from starlette.requests import Request
 from mcp_atlassian.utils.media import AttachmentTooLargeError
 from src.mcp_atlassian.confluence import ConfluenceFetcher
 from src.mcp_atlassian.confluence.config import ConfluenceConfig
+from src.mcp_atlassian.confluence.page_reference import decode_confluence_tiny_id
 from src.mcp_atlassian.models.confluence.page import ConfluencePage
 from src.mcp_atlassian.servers import confluence as confluence_server
 from src.mcp_atlassian.servers.context import MainAppContext
@@ -467,7 +468,7 @@ async def no_fetcher_client_fixture(no_fetcher_test_confluence_mcp, mock_request
 )
 def test_decode_confluence_tiny_id(encoded: str, expected: int) -> None:
     """Test tiny-link decoding, including URL-safe and 64-bit IDs."""
-    assert confluence_server._decode_confluence_tiny_id(encoded) == expected
+    assert decode_confluence_tiny_id(encoded) == expected
 
 
 @pytest.mark.parametrize(
@@ -483,7 +484,7 @@ def test_decode_confluence_tiny_id(encoded: str, expected: int) -> None:
 )
 def test_decode_confluence_tiny_id_rejects_invalid_values(encoded: str) -> None:
     """Test malformed, non-canonical, zero, and signed-overflow IDs."""
-    assert confluence_server._decode_confluence_tiny_id(encoded) is None
+    assert decode_confluence_tiny_id(encoded) is None
 
 
 @pytest.mark.parametrize(

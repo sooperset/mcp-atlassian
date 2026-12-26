@@ -17,6 +17,8 @@ import pytest
 from fastmcp import Client
 from fastmcp.client import FastMCPTransport
 from fastmcp.exceptions import ToolError
+from requests import Response
+from requests.exceptions import HTTPError
 
 from mcp_atlassian.confluence import ConfluenceConfig, ConfluenceFetcher
 from mcp_atlassian.exceptions import ScopeViolationError
@@ -112,6 +114,25 @@ def test_scope_checks_name_real_fetcher_methods(
         method = getattr(check, "__name__", "")
         if method.startswith("ensure_"):
             assert callable(getattr(fetcher_cls, method, None)), (name, method)
+
+
+@pytest.mark.parametrize(
+    ("server", "policy", "fetcher_cls"),
+    [
+        pytest.param(jira_mcp, JIRA_SCOPE_POLICY, JiraFetcher, id="jira"),
+        pytest.param(
+            confluence_mcp, CONFLUENCE_SCOPE_POLICY, ConfluenceFetcher, id="confluence"
+        ),
+    ],
+)
+def test_tool_checks_name_real_tools_arguments_and_methods(
+    server: Any, policy: ScopePolicy, fetcher_cls: type
+) -> None:
+    params = {tool.name: _params(tool) for tool in _tools(server)}
+    for (tool_name, arg), check in policy.tool_checks.items():
+        assert arg in params[tool_name], (tool_name, arg)
+        assert arg in policy.checks, (tool_name, arg)
+        assert callable(getattr(fetcher_cls, check.__name__, None)), check.__name__
 
 
 # --- every scoped tool rejects an out-of-allowlist target -------------------
@@ -630,3 +651,154 @@ async def test_update_issue_additional_fields_drop_project() -> None:
                 pass
     sent = _sent_update_fields(fetcher)
     assert sent == [{"summary": "t"}]
+
+
+# --- Confluence page references (URL / tiny link) in get_page -----------------
+
+_WIKI = "https://example.atlassian.net/wiki"
+_PAGE_URL = f"{_WIKI}/spaces/TEAM/pages/123456789/Some+Title"
+_PAGE_URL_NO_TITLE = f"{_WIKI}/spaces/TEAM/pages/123456789"
+_PAGE_ID_URL = f"{_WIKI}/pages/viewpage.action?pageId=123456789"
+_TINY_URL = f"{_WIKI}/x/sWjeOg"  # tiny link of page 987654321
+
+
+def _routed_confluence_fetcher(
+    spaces_filter: str | None, space_by_page: dict[str, str]
+) -> ConfluenceFetcher:
+    """A basic-auth Cloud fetcher whose v1 content lookups answer from a dict.
+
+    ``get_page_content`` is stubbed so a test can see which ID the tool fetched.
+    """
+    fetcher = ConfluenceFetcher(
+        config=ConfluenceConfig(
+            url=_WIKI,
+            auth_type="basic",
+            username="u",
+            api_token="t",
+            spaces_filter=spaces_filter,
+        )
+    )
+    backend = MagicMock(spec_set=["url", "_session"])
+    backend.url = _WIKI
+
+    def session_get(url: str, *args: Any, **kwargs: Any) -> Any:
+        page_id = url.rsplit("/", 1)[-1]
+        if url != f"{_WIKI}/rest/api/content/{page_id}" or page_id not in space_by_page:
+            response = Response()
+            response.status_code = 404
+            raise HTTPError(response=response)
+        payload = {"space": {"key": space_by_page[page_id]}}
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: payload)
+
+    backend._session.get.side_effect = session_get
+    fetcher.confluence = backend
+    page = MagicMock()
+    page.content = "body"
+    page.to_simplified_dict.return_value = {"title": "T"}
+    fetcher.get_page_content = MagicMock(return_value=page)  # type: ignore[method-assign]
+    return fetcher
+
+
+async def _call_confluence_tool(
+    fetcher: ConfluenceFetcher, tool_name: str, arguments: dict[str, Any]
+) -> Any:
+    with patch(
+        "mcp_atlassian.servers.confluence.get_confluence_fetcher",
+        AsyncMock(return_value=fetcher),
+    ):
+        async with Client(transport=FastMCPTransport(confluence_mcp)) as client:
+            return await client.call_tool(tool_name, arguments)
+
+
+def _scope_lookups(fetcher: ConfluenceFetcher) -> list[str]:
+    return [c.args[0] for c in fetcher.confluence._session.get.call_args_list]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("reference", "page_id"),
+    [
+        pytest.param("123456789", "123456789", id="numeric-id"),
+        pytest.param(_PAGE_URL, "123456789", id="page-url"),
+        pytest.param(_PAGE_URL_NO_TITLE, "123456789", id="page-url-without-title"),
+        pytest.param(_PAGE_ID_URL, "123456789", id="viewpage-pageId-url"),
+        pytest.param(_TINY_URL, "987654321", id="tiny-link"),
+    ],
+)
+async def test_get_page_allows_reference_to_page_in_allowed_space(
+    reference: str, page_id: str
+) -> None:
+    fetcher = _routed_confluence_fetcher("TEAM", {page_id: "TEAM"})
+    await _call_confluence_tool(fetcher, "get_page", {"page_id": reference})
+    # The space check and the fetch address the same page.
+    assert _scope_lookups(fetcher) == [f"{_WIKI}/rest/api/content/{page_id}"]
+    fetcher.get_page_content.assert_called_once_with(page_id, convert_to_markdown=True)
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+@pytest.mark.parametrize(
+    ("reference", "page_id"),
+    [
+        pytest.param("123456789", "123456789", id="numeric-id"),
+        pytest.param(_PAGE_URL, "123456789", id="page-url"),
+        pytest.param(_PAGE_ID_URL, "123456789", id="viewpage-pageId-url"),
+        pytest.param(_TINY_URL, "987654321", id="tiny-link"),
+    ],
+)
+async def test_get_page_denies_reference_to_page_in_other_space(
+    reference: str, page_id: str
+) -> None:
+    # The URL names an allowed space, but the page it resolves to is not in it.
+    fetcher = _routed_confluence_fetcher("TEAM", {page_id: "SECRET"})
+    with pytest.raises(ToolError, match="outside the configured"):
+        await _call_confluence_tool(fetcher, "get_page", {"page_id": reference})
+    fetcher.get_page_content.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+@pytest.mark.parametrize(
+    "reference",
+    [
+        pytest.param(f"{_WIKI}/spaces/TEAM/overview", id="space-url-without-page"),
+        pytest.param(f"{_WIKI}/spaces/TEAM/pages/abc", id="non-numeric-page"),
+        pytest.param(f"{_WIKI}/x/N4CIOA", id="undecodable-tiny-link"),
+        pytest.param("not a page reference", id="garbage"),
+        pytest.param(f"{_WIKI}/spaces/TEAM/pages/999", id="unknown-page"),
+    ],
+)
+async def test_get_page_denies_unresolvable_reference(reference: str) -> None:
+    fetcher = _routed_confluence_fetcher("TEAM", {"123456789": "TEAM"})
+    with pytest.raises(ToolError, match="outside the configured"):
+        await _call_confluence_tool(fetcher, "get_page", {"page_id": reference})
+    fetcher.get_page_content.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    [
+        pytest.param("get_comments", {"page_id": _PAGE_URL}, id="get_comments"),
+        pytest.param("get_page_children", {"parent_id": _PAGE_URL}, id="children"),
+    ],
+)
+async def test_other_tools_do_not_resolve_page_urls(
+    tool_name: str, arguments: dict[str, Any]
+) -> None:
+    """Only get_page documents URLs; elsewhere the raw value is what is used."""
+    fetcher = _routed_confluence_fetcher("TEAM", {"123456789": "TEAM"})
+    with pytest.raises(ToolError, match="outside the configured"):
+        await _call_confluence_tool(fetcher, tool_name, arguments)
+    assert f"{_WIKI}/rest/api/content/123456789" not in _scope_lookups(fetcher)
+
+
+@pytest.mark.anyio
+async def test_get_page_reference_without_filter_makes_no_scope_calls() -> None:
+    fetcher = _routed_confluence_fetcher(None, {})
+    await _call_confluence_tool(fetcher, "get_page", {"page_id": _PAGE_URL})
+    assert _scope_lookups(fetcher) == []
+    fetcher.get_page_content.assert_called_once_with(
+        "123456789", convert_to_markdown=True
+    )
