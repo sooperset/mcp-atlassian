@@ -94,6 +94,66 @@ _TOKEN_REPLACE_ATTEMPTS = 10
 _TOKEN_REPLACE_RETRY_DELAY = 0.05
 
 
+def _create_windows_token_file(directory: Path) -> tuple[int, str]:
+    """Create an exclusive file with a protected DACL before writing any tokens."""
+    import msvcrt
+    import secrets
+
+    import win32api
+    import win32con
+    import win32file
+    import win32security as security
+
+    token = security.OpenProcessToken(
+        win32api.GetCurrentProcess(), security.TOKEN_QUERY
+    )
+    try:
+        user, _ = security.GetTokenInformation(token, security.TokenUser)
+    finally:
+        token.Close()
+    sid = security.ConvertSidToStringSid(user)
+    attributes = security.SECURITY_ATTRIBUTES()
+    attributes.bInheritHandle = False
+    # Set the owner and grant only the current user full access, without inheritance.
+    attributes.SECURITY_DESCRIPTOR = (
+        security.ConvertStringSecurityDescriptorToSecurityDescriptor(
+            f"O:{sid}D:P(A;;FA;;;{sid})", security.SDDL_REVISION_1
+        )
+    )
+    name = str(directory / f".oauth-{secrets.token_hex(16)}.tmp")
+    handle = win32file.CreateFile(
+        name,
+        win32con.GENERIC_WRITE | win32con.GENERIC_READ,
+        0,
+        attributes,
+        win32con.CREATE_NEW,
+        win32con.FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
+    try:
+        # Some filesystems silently discard security descriptors.
+        descriptor = security.GetSecurityInfo(
+            handle, security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION
+        )
+        control, _ = descriptor.GetSecurityDescriptorControl()
+        acl = descriptor.GetSecurityDescriptorDacl()
+        if (
+            not control & security.SE_DACL_PROTECTED
+            or acl is None
+            or acl.GetAceCount() != 1
+            or acl.GetAce(0)[0] != (security.ACCESS_ALLOWED_ACE_TYPE, 0)
+            or acl.GetAce(0)[2] != user
+        ):
+            raise PermissionError("Cannot enforce a private Windows OAuth token file")
+        fd = msvcrt.open_osfhandle(int(handle), os.O_WRONLY | os.O_BINARY)  # type: ignore[attr-defined]
+        handle.Detach()  # The file descriptor owns the handle now.
+        return fd, name
+    except BaseException:
+        handle.Close()
+        Path(name).unlink(missing_ok=True)
+        raise
+
+
 def _replace_token_file(src: str, dst: Path) -> None:
     """Move src over dst, retrying while Windows reports dst as in use.
 
@@ -507,10 +567,10 @@ class OAuthConfig:
                         will use the current object attributes.
         """
         try:
-            # Create the directory if it doesn't exist (owner-only)
             token_dir = Path.home() / ".mcp-atlassian"
-            token_dir.mkdir(exist_ok=True)
-            os.chmod(token_dir, 0o700)
+            token_dir.mkdir(mode=0o700, exist_ok=True)
+            if os.name != "nt":
+                os.chmod(token_dir, 0o700)
 
             # Save the tokens to a file
             token_path = token_dir / f"oauth-{self.client_id}.json"
@@ -528,14 +588,17 @@ class OAuthConfig:
             # see either the old tokens or the new ones, and a failed or
             # interrupted write keeps the old ones. Atlassian rotates refresh
             # tokens, so the stored one may be the only one that still works.
-            # mkstemp asks for 0o600, but the umask still applies, so set the
-            # mode explicitly: owner-only, and readable by the owner.
-            fd, tmp_name = tempfile.mkstemp(
-                prefix=f".oauth-{self.client_id}.", suffix=".tmp", dir=token_dir
-            )
+            if os.name == "nt":
+                fd, tmp_name = _create_windows_token_file(token_dir)
+            else:
+                fd, tmp_name = tempfile.mkstemp(
+                    prefix=f".oauth-{self.client_id}.", suffix=".tmp", dir=token_dir
+                )
             try:
                 with os.fdopen(fd, "w") as f:
-                    os.chmod(tmp_name, 0o600)
+                    if os.name != "nt":
+                        # Restore owner access even with a restrictive umask.
+                        os.fchmod(fd, 0o600)
                     json.dump(token_data, f)
                     f.flush()
                     os.fsync(f.fileno())

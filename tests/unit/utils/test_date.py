@@ -47,7 +47,14 @@ def test_parse_date_timestamp_boundary_max_valid() -> None:
     """
     result = parse_date("253402300799999")
     assert result is not None
-    assert result.year == 9999
+    assert result.isoformat() == "9999-12-31T23:59:59.999000+00:00"
+
+
+def test_parse_date_timestamp_before_1970() -> None:
+    """Dates before the Windows CRT epoch still have millisecond precision."""
+    result = parse_date(-1)
+    assert result is not None
+    assert result.isoformat() == "1969-12-31T23:59:59.999000+00:00"
 
 
 def test_parse_date_timestamp_overflow_returns_none() -> None:

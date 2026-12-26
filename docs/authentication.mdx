@@ -161,6 +161,20 @@ ATLASSIAN_OAUTH_SCOPE=read:jira-work write:jira-work read:confluence-content.all
 Include `offline_access` in your scope to allow automatic token refresh.
 </Warning>
 
+#### OAuth token storage
+
+Cloud and Data Center OAuth use the system keyring and a fallback file in
+`~/.mcp-atlassian`. On POSIX the directory mode is `0700` and the file mode
+is `0600`. On native Windows, including uvx, the server creates the file with
+a protected access list for the current Windows account. It checks that list
+before writing. If the filesystem cannot enforce it, the server logs an error
+and leaves any previous file intact. Without a working keyring or private file,
+a restart can require authorization again. Use a private profile on NTFS.
+
+Docker Desktop runs the Linux code in the container. A bind mount can expose
+the file through Windows host permissions even when the container reports
+`0600`. Use a private Docker volume or restrict access to the host directory.
+
 #### Confluence Cloud granular scopes
 
 On Cloud, OAuth requests go through the `api.atlassian.com` gateway. Atlassian

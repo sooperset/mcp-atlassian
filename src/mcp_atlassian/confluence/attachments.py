@@ -1,7 +1,6 @@
 """Attachment operations for Confluence API."""
 
 import logging
-import mimetypes
 import os
 import re
 import urllib.parse
@@ -23,6 +22,7 @@ from ..utils.io import (
 from ..utils.media import (
     ATTACHMENT_MAX_BYTES,
     AttachmentTooLargeError,
+    guess_attachment_type,
     read_capped,
 )
 from ..utils.ssrf_adapter import (
@@ -140,7 +140,7 @@ def _guess_attachment_content_type(filename: str, file_obj: Any) -> str:
     """
     if filename.lower().endswith(".drawio") or _is_drawio_diagram(_read_head(file_obj)):
         return DRAWIO_MEDIA_TYPE
-    return mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    return guess_attachment_type(filename)
 
 
 #: Key under which ``_send_attachment_request`` reports, on the attachment it
