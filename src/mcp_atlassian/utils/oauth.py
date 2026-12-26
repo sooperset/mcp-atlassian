@@ -69,9 +69,15 @@ TOKEN_URL = CLOUD_TOKEN_URL  # noqa: S105
 AUTHORIZE_URL = CLOUD_AUTHORIZE_URL
 
 # Data Center OAuth endpoint paths (appended to base_url)
-DC_TOKEN_PATH = "/rest/oauth2/latest/token"  # noqa: S105
-DC_AUTHORIZE_PATH = "/rest/oauth2/latest/authorize"
+DC_TOKEN_PATH = os.getenv(
+    "DC_TOKEN_PATH",
+    "/rest/oauth2/latest/token",
+)
 
+DC_AUTHORIZE_PATH = os.getenv(
+    "DC_AUTHORIZE_PATH",
+    "/rest/oauth2/latest/authorize",
+)
 # Serializes refreshes across OAuthConfig instances in this process (Jira and
 # Confluence each build their own config from the same token store).
 _REFRESH_LOCK = threading.Lock()
