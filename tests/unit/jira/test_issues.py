@@ -1308,6 +1308,47 @@ class TestIssuesMixin:
         with pytest.raises(ValueError, match="Failed to assign issue TEST-123"):
             issues_mixin.assign_issue(issue_key="TEST-123", assignee="user@example.com")
 
+    def test_transition_failure_reports_accepted_fields(
+        self, issues_mixin: IssuesMixin
+    ) -> None:
+        transition = issues_mixin.jira.set_issue_status_by_transition_id
+        transition.side_effect = HTTPError("workflow validation")
+        with pytest.raises(ValueError, match="accepted the field update.*validation"):
+            issues_mixin.update_issue("WORK-5", status="10", components=["UI"])
+        issues_mixin.jira.update_issue.assert_called_once()
+        transition.assert_called_once()
+
+    def test_components_retry_after_field_lookup_failure(
+        self, issues_mixin: IssuesMixin
+    ) -> None:
+        """Do not acknowledge an unsent change or cache the outage."""
+        issues_mixin._field_ids_cache = None
+        issues_mixin._field_name_to_id_map = None
+        issues_mixin.jira.get_all_fields.side_effect = [
+            RequestsConnectionError("offline"),
+            [{"id": "components", "name": "Components"}],
+        ]
+        values = [{"name": "Catalog"}]
+        issues_mixin.jira.get_issue.return_value = {"key": "LAB-3", "fields": {}}
+        with pytest.raises(ValueError, match="components.*field definitions"):
+            issues_mixin.update_issue("LAB-3", components=values)
+        issues_mixin.jira.update_issue.assert_not_called()
+        issues_mixin.jira.get_issue.assert_not_called()
+
+        issues_mixin.update_issue("LAB-3", components=values)
+        assert issues_mixin.jira.get_all_fields.call_count == 2
+        issues_mixin.jira.update_issue.assert_called_once_with(
+            issue_key="LAB-3", update={"fields": {"components": values}}
+        )
+
+    @pytest.mark.parametrize("components", ["UI", [{"typo": "UI"}]])
+    def test_malformed_components_never_clear_existing_values(
+        self, issues_mixin: IssuesMixin, components: object
+    ) -> None:
+        with pytest.raises(ValueError, match="components"):
+            issues_mixin.update_issue("LAB-3", components=components)
+        issues_mixin.jira.update_issue.assert_not_called()
+
     def test_update_issue_components(self, issues_mixin: IssuesMixin):
         """Test updating an issue's components field."""
         issue_data = {
