@@ -1,7 +1,8 @@
 # Migrating to v1 outcome-oriented tools
 
 See [#1104](https://github.com/sooperset/mcp-atlassian/issues/1104) for the
-direction of the v1 tool restructuring.
+direction of the v1 tool restructuring. Before proposing a tool, read
+[how we handle community tool PRs](../CONTRIBUTING.md#community-tool-proposals).
 
 | Old tool | New outcome tool |
 | --- | --- |

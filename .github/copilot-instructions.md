@@ -9,9 +9,12 @@ Model Context Protocol (MCP) server for Atlassian products (Jira & Confluence). 
 uv sync --frozen --all-extras --dev  # Install all dependencies
 ```
 
-**Code Quality** (required before commit):
+Follow [the contribution guide](../CONTRIBUTING.md) for the merge policy
+and the checks that apply to your change. For prose, check the diff and links.
+For code, run the affected tests and hooks on the files you changed.
+
 ```bash
-pre-commit run --all-files           # Run ruff, mypy, and standard file checks
+uv run --frozen pre-commit run --files tests/unit/preprocessing/test_preprocessing.py
 ```
 
 **Testing**:
@@ -95,7 +98,7 @@ MCP tools follow the pattern: `{service}_{action}`
 - Collections: `list[str]`, `dict[str, Any]`
 
 ### Code Style
-- **Line length**: 88 characters maximum (enforced by ruff)
+- **Line length**: Aim for 88 characters.
 - **Imports**: Absolute imports, sorted by ruff
 - **Naming**: `snake_case` for functions/variables, `PascalCase` for classes
 - **Docstrings**: Google-style format for all public APIs
@@ -131,4 +134,4 @@ Pre-commit runs:
 - **mypy**: Type checking (currently lenient, see TODO comments in .pre-commit-config.yaml)
 - **Standard checks**: trailing whitespace, file endings, YAML/TOML validity
 
-Tests are **not** run by pre-commit hooks—run them manually with `uv run pytest`.
+Run tests separately with `uv run --frozen pytest`.
