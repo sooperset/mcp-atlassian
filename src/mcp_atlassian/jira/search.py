@@ -230,11 +230,64 @@ class SearchMixin(JiraClient, IssueOperationsProto):
             logger.error(f"Error searching issues with JQL '{jql}': {str(e)}")
             raise Exception(f"Error searching issues: {str(e)}") from e
 
+    def _cloud_board_issues(
+        self,
+        board_id: str,
+        jql: str,
+        fields: str | list[str],
+        start: int,
+        limit: int,
+        expand: str | None,
+    ) -> dict[str, Any]:
+        """Map token pages to the tool's offset window and exact total."""
+        path = f"rest/software/1.0/board/{path_segment(board_id)}/issue"
+        params: dict[str, Any] = {
+            "jql": jql,
+            "fields": ",".join(fields) if isinstance(fields, list) else fields,
+            "maxResults": 100,
+        }
+        if expand:
+            params["expand"] = expand
+
+        # The enhanced endpoint omits total. Count through the last page
+        # while retaining only the requested slice and its field metadata.
+        total = 0
+        issues: list[dict[str, Any]] = []
+        names: dict[str, str] = {}
+        seen: set[str] = set()
+        while True:
+            page = self.jira.get(path, params=params)
+            if not isinstance(page, dict) or not isinstance(page.get("issues"), list):
+                raise TypeError("Invalid Jira Cloud board issue response")
+            batch = page["issues"]
+            if total < start + limit and total + len(batch) > start:
+                issues.extend(batch[max(0, start - total) : start + limit - total])
+                if isinstance(page.get("names"), dict):
+                    names.update(page["names"])
+            total += len(batch)
+            token = page.get("nextPageToken")
+            if not token:
+                if page.get("isLast") is False:
+                    raise ValueError("Jira board response missing nextPageToken")
+                break
+            if token in seen:
+                raise ValueError("Jira board returned a repeated nextPageToken")
+            seen.add(token)
+            params = {**params, "nextPageToken": token}
+
+        return {
+            "issues": issues,
+            "names": names,
+            "total": total,
+            "startAt": start,
+            "maxResults": limit,
+        }
+
     def get_board_issues(
         self,
         board_id: str,
         jql: str,
-        fields: str | None = None,
+        fields: str | list[str] | None = None,
         start: int = 0,
         limit: int = 50,
         expand: str | None = None,
@@ -270,14 +323,19 @@ class SearchMixin(JiraClient, IssueOperationsProto):
             if fields_param is None:
                 fields_param = ",".join(sorted(DEFAULT_READ_JIRA_FIELDS))
 
-            response = self.jira.get_issues_for_board(
-                board_id=path_segment(board_id),
-                jql=jql,
-                fields=fields_param,
-                start=start,
-                limit=limit,
-                expand=expand,
-            )
+            if self.config.is_cloud:
+                response = self._cloud_board_issues(
+                    board_id, jql, fields_param, start, limit, expand
+                )
+            else:
+                response = self.jira.get_issues_for_board(
+                    board_id=path_segment(board_id),
+                    jql=jql,
+                    fields=fields_param,
+                    start=start,
+                    limit=limit,
+                    expand=expand,
+                )
             if not isinstance(response, dict):
                 msg = f"Unexpected return value type from `jira.get_issues_for_board`: {type(response)}"
                 logger.error(msg)
