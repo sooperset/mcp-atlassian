@@ -200,6 +200,14 @@ class PagesMixin(ConfluenceClient):
         if "body" in expand:
             return self._enrich_v2_child_pages_with_content(v2_adapter, child_items)
 
+        try:
+            v2_adapter.enrich_child_summaries(child_items)
+        except (HTTPError, requests.Timeout, requests.ConnectionError) as exc:
+            if isinstance(exc, HTTPError) and (
+                exc.response is None or exc.response.status_code < 500
+            ):
+                raise
+            logger.warning("Returning child listing without extra metadata: %s", exc)
         return child_items
 
     def _enrich_v2_child_pages_with_content(

@@ -697,6 +697,34 @@ async def test_raw_storage_survives_mcp_serialization(
 
 
 @pytest.mark.anyio
+async def test_child_metadata_failure(
+    client: Client, mock_confluence_fetcher: MagicMock
+) -> None:
+    """Keep listed children on a temporary outage."""
+    backend = object.__new__(confluence_server.ConfluenceFetcher)
+    backend.config = ConfluenceConfig(
+        url="https://site.atlassian.net", auth_type="basic"
+    )
+    backend.confluence = MagicMock()
+    listing = {
+        "results": [{"id": "42", "title": "Notes"}, {"id": "5", "type": "folder"}]
+    }
+    error = requests.Response()
+    error.status_code = 503
+    error._content = b"{}"
+    get = backend.confluence._session.get
+    get.side_effect = [MagicMock(json=lambda: listing), error]
+    mock_confluence_fetcher.get_page_children.side_effect = backend.get_page_children
+    request = client.call_tool("confluence_get_page_children", {"parent_id": "12"})
+    response = await request
+    assert response.content[0].type == "text"
+    data = json.loads(response.content[0].text)
+    assert [item["id"] for item in data["results"]] == ["42", "5"]
+    assert get.call_count == 2
+    assert get.call_args.kwargs["params"]["id"] == ["42"]
+
+
+@pytest.mark.anyio
 async def test_get_page_children(client, mock_confluence_fetcher):
     """Test the get_page_children tool."""
     response = await client.call_tool(
