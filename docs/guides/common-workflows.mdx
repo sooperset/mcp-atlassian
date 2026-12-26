@@ -41,6 +41,37 @@ Service Management request, also set `public` to `false`.
 {"issue_key": "PROJ-123", "body": "Please check the deployment logs before the next release."}
 ```
 
+## Comment with screenshots
+
+On Jira Cloud, `jira_add_comment` can upload images and place them between
+paragraphs. The `media` value is a JSON string. Mark each position in `body`
+with Markdown image syntax and the image's index or filename. Use the index if
+the filename has spaces. Images the body doesn't mention go at the end.
+
+```json
+{
+  "issue_key": "PROJ-123",
+  "body": "Before the fix:\n\n![before](media:0)\n\nAfter:\n\n![after](media:1)",
+  "media": "[{\"file_path\":\"screens/before.png\"},{\"file_path\":\"screens/after.png\"}]"
+}
+```
+
+Paths must be inside the server's file directory, set with
+[`MCP_ATLASSIAN_FILES_DIR`](/docs/configuration). If the server can't read the
+file, send its content as base64 with a filename.
+
+```json
+{
+  "issue_key": "PROJ-123",
+  "body": "Stack trace:\n\n![trace](media:0)",
+  "media": "[{\"filename\":\"trace.png\",\"content_base64\":\"iVBORw0KGgo...\"}]"
+}
+```
+
+`jira_edit_comment` takes the same `media` value and keeps the images already in
+the comment. Images can't be combined with `public`. If the comment can't be
+posted, the uploaded images are deleted again.
+
 ## Plan a sprint
 
 Use the IDs returned by each call in the next one. These tools belong to
