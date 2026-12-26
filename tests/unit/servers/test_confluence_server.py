@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import mcp.types
 import pytest
 import requests
 from fastmcp import Client, FastMCP
@@ -235,6 +236,7 @@ def confluence_sub_mcp() -> FastMCP:
         add_inline_comment,
         add_label,
         check_content_permissions,
+        copy_page,
         create_page,
         create_page_from_template,
         delete_attachment,
@@ -250,7 +252,9 @@ def confluence_sub_mcp() -> FastMCP:
         get_page_diff,
         get_page_history,
         get_page_images,
+        get_page_restrictions,
         get_page_template,
+        get_page_views,
         get_space_page_tree,
         get_space_permissions,
         list_page_templates,
@@ -258,6 +262,7 @@ def confluence_sub_mcp() -> FastMCP:
         reply_to_comment,
         search,
         search_user,
+        set_page_restrictions,
         update_page,
         update_page_section,
         upload_attachment,
@@ -284,6 +289,7 @@ def confluence_sub_mcp() -> FastMCP:
     confluence_sub_mcp.add_tool(delete_page)
     confluence_sub_mcp.add_tool(move_page)
     confluence_sub_mcp.add_tool(search_user)
+    confluence_sub_mcp.add_tool(set_page_restrictions)
     confluence_sub_mcp.add_tool(upload_attachment)
     confluence_sub_mcp.add_tool(upload_attachments)
     confluence_sub_mcp.add_tool(get_attachments)
@@ -291,10 +297,13 @@ def confluence_sub_mcp() -> FastMCP:
     confluence_sub_mcp.add_tool(download_content_attachments)
     confluence_sub_mcp.add_tool(delete_attachment)
     confluence_sub_mcp.add_tool(get_page_images)
+    confluence_sub_mcp.add_tool(get_page_restrictions)
     confluence_sub_mcp.add_tool(check_content_permissions)
+    confluence_sub_mcp.add_tool(copy_page)
     confluence_sub_mcp.add_tool(get_space_permissions)
     confluence_sub_mcp.add_tool(list_page_templates)
     confluence_sub_mcp.add_tool(get_page_template)
+    confluence_sub_mcp.add_tool(get_page_views)
     confluence_sub_mcp.add_tool(create_page_from_template)
     return confluence_sub_mcp
 
@@ -2259,3 +2268,73 @@ async def test_comment_tools_declare_content_format():
         assert prop["default"] == "markdown"
         assert "'storage'" in prop["description"]
         assert "content_format" not in schema.get("required", [])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("identifier", ["712020:abc", "alice"])
+async def test_restriction_identifiers(
+    client: Client, mock_confluence_fetcher: MagicMock, identifier: str
+) -> None:
+    fetcher = mock_confluence_fetcher
+    fetcher.config.is_cloud = ":" in identifier
+    restrictions = {"read": {"users": [identifier], "groups": []}}
+    fetcher.set_page_restrictions.return_value = restrictions
+    fetcher.get_page_restrictions.return_value = restrictions
+    await client.call_tool(
+        "confluence_set_page_restrictions", {"page_id": "1", "read_users": [identifier]}
+    )
+    assert fetcher.set_page_restrictions.call_args.kwargs["read_users"] == [identifier]
+    response = await client.call_tool(
+        "confluence_get_page_restrictions", {"page_id": "1"}
+    )
+    fetcher.get_page_restrictions.assert_called_once_with(page_id="1")
+    assert isinstance(response.content[0], mcp.types.TextContent)
+    assert json.loads(response.content[0].text) == restrictions
+
+
+@pytest.mark.anyio
+async def test_attachment_window_and_filter(
+    client: Client, mock_confluence_fetcher: MagicMock
+) -> None:
+    args = {
+        "content_id": "123",
+        "start": 5,
+        "limit": 2,
+        "filename": "a.png",
+        "media_type": "image/png",
+    }
+    await client.call_tool("confluence_get_attachments", args)
+    mock_confluence_fetcher.get_content_attachments.assert_called_once_with(**args)
+
+
+@pytest.mark.anyio
+async def test_view_error_preserves_page_id(
+    client: Client, mock_confluence_fetcher: MagicMock
+) -> None:
+    mock_confluence_fetcher.get_page_views.side_effect = ValueError(
+        "Missing page view count"
+    )
+    result = await client.call_tool("confluence_get_page_views", {"page_id": "123"})
+    assert isinstance(result.content[0], mcp.types.TextContent)
+    assert json.loads(result.content[0].text) == {
+        "page_id": "123",
+        "error": "Missing page view count",
+    }
+
+
+@pytest.mark.anyio
+async def test_copy_destination(
+    client: Client, mock_confluence_fetcher: MagicMock
+) -> None:
+    copy = mock_confluence_fetcher.copy_page
+    copy.return_value.to_simplified_dict.return_value = {"id": "321"}
+    args = {
+        "source_page_id": "123",
+        "destination_space_key": "DOC",
+        "new_title": "Copy",
+        "destination_parent_id": "456",
+    }
+    result = await client.call_tool("confluence_copy_page", args)
+    assert args.items() <= copy.call_args.kwargs.items()
+    assert isinstance(result.content[0], mcp.types.TextContent)
+    assert json.loads(result.content[0].text)["page"]["id"] == "321"
