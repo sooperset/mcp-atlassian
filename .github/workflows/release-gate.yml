@@ -42,7 +42,8 @@ jobs:
         python: ['3.10', '3.11', '3.12', '3.13']
         os: [ubuntu-latest]
         include:
-          - {python: '3.13', os: macos-latest}
+          # The first run never acquired an arm64 runner. Use the Intel pool.
+          - {python: '3.13', os: macos-26-intel}
           - {python: '3.13', os: windows-latest}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -111,4 +112,58 @@ jobs:
         with:
           version: '0.13.10'
           enable-cache: false
-      - run: uv audit --frozen --no-dev
+      - name: Compare the complete runtime audit with reviewed exceptions
+        run: python3 scripts/check_release_audit.py
+        env:
+          # Reviewed 2026-12-26. Each row pins package, advisory and known fixes.
+          # Python 3.10 resolves dnspython 2.8 and filelock 3.32.
+          # Soup Sieve 3+ needs Python 3.11.5. See RELEASING.md before editing.
+          REVIEWED_ADVISORIES: |
+            dnspython==2.8.0 GHSA-45c3-73f7-pv4m 2.9.0  # Pydantic disables email deliverability checks, so no DNS wire parsing.
+            dnspython==2.8.0 GHSA-vvf4-9x63-8xvv 2.9.2  # Pydantic skips DNS lookups. The fix needs Python 3.11.
+            filelock==3.32.7 GHSA-22wc-j8c9-7gxg 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-386w-3w6q-9c53 4.2.12  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-567q-5qvw-pf92 4.2.1  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-57mc-wxv7-332q 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-5qxg-3g64-7g62 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-6627-m3xw-93mp 4.2.1  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-69hj-f68j-2879 4.2.1  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-6hxh-7x44-pwfg 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-6w8w-m5rc-xhvp 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-7mx6-8qvh-pvc4 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-8f2v-28m2-26xx 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-8gxc-gmm5-cjc4 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-8mx5-7m5m-r77g 4.2.1  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-9c4x-gm8v-wgc4 4.2.1  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-9j6q-wvj5-jgjg 4.2.1  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-9vhv-jxww-xfm5 4.2.1  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-c7vg-7rqj-fjhq 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-cwqr-hh33-gh44 4.2.1  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-cx2x-xp53-fq3w 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-f37p-fqrx-f498 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-f65c-c2qh-wf3m 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-fff3-xpx8-wvvv 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-fmp2-7mgr-gp5h 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-fq56-3cx3-fjxp 4.2.1  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-gqj6-5294-r46r 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-h4mc-mqxc-5vrm 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-hjx8-83j4-9x3q 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-j77v-qg7h-37qr 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-j8f7-rjxc-mr56 4.0.9  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-jcqr-c9r9-vgjh 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-jw9g-h6rh-jp8v 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-m462-7rxw-wvpg 4.2.1  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-q5j8-xrw5-8mhf 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-qg3h-xpfc-449f 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-qhq2-c99f-cqjv 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-rfpc-qcw5-3pc4 4.2.1  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-v4x8-3wr5-3wq8 4.2.1  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-v72p-9mx4-gh3c 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-vggp-mrgc-7g8j 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            filelock==3.32.7 GHSA-x3f4-g3q6-f985 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
+            orjson==3.11.9 PYSEC-2026-4403 none  # No fix. Conversion does not decode JSON keys with orjson.
+            orjson==3.11.9 PYSEC-2026-4405 none  # No fix. Conversion passes no released memoryviews to orjson.
+            orjson==3.11.9 PYSEC-2026-4406 none  # No fix. Conversion does not use the md2conf API payload serializer.
+            soupsieve==2.10 GHSA-6655-6qjp-jx7x 3.0.2  # Server HTML conversion does not compile caller CSS selectors.
+            soupsieve==2.10 GHSA-7g44-g9rc-x53w 3.0.2  # Server HTML conversion accepts no CSS pseudo-class expressions.
+            soupsieve==2.10 GHSA-mmhr-3c5m-f64f 4.0.0  # Server HTML conversion does not run CSS descendant selectors.
