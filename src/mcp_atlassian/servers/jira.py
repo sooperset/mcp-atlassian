@@ -5011,10 +5011,10 @@ async def get_issue_development_info(
         str | None,
         Field(
             description=(
-                "(Optional) Filter by application type (case-sensitive). "
-                "Examples: 'stash' (Bitbucket Server), 'bitbucket', 'GitHub', "
-                "'githube' (GitHub Enterprise Server), 'GitLab'. If omitted, "
-                "types are discovered automatically."
+                "(Optional) Omit to discover active integrations. "
+                "Filter by instance key or display name, such as 'GitHub', "
+                "'stash' or 'GitLab'. Matches in the Jira summary ignore "
+                "case. If no match is found, the exact value is queried."
             )
         ),
     ] = None,
@@ -5079,10 +5079,10 @@ async def get_issues_development_info(
         str | None,
         Field(
             description=(
-                "(Optional) Filter by application type (case-sensitive). "
-                "Examples: 'stash' (Bitbucket Server), 'bitbucket', 'GitHub', "
-                "'githube' (GitHub Enterprise Server), 'GitLab'. If omitted, "
-                "types are discovered automatically."
+                "(Optional) Omit to discover active integrations. "
+                "Filter by instance key or display name, such as 'GitHub', "
+                "'stash' or 'GitLab'. Matches in the Jira summary ignore "
+                "case. If no match is found, the exact value is queried."
             )
         ),
     ] = None,
