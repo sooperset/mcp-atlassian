@@ -174,36 +174,60 @@ class TestJiraCloudVersionOperations:
         self,
         jira_fetcher: JiraFetcher,
         cloud_instance: CloudInstanceInfo,
+        request: pytest.FixtureRequest,
     ) -> None:
         uid = uuid.uuid4().hex[:8]
         name = f"cloud-e2e-version-{uid}"
-        version: dict[str, object] | None = None
+        version = jira_fetcher.create_project_version(
+            project_key=cloud_instance.project_key,
+            name=name,
+            description="Auto-created for Cloud version endpoint testing.",
+        )
+        version_id = version.get("id")
+        assert version_id
 
+        def remove_version() -> None:
+            requests.delete(
+                f"{cloud_instance.jira_url}/rest/api/3/version/{version_id}",
+                auth=(cloud_instance.username, cloud_instance.api_token),
+                timeout=30,
+            ).raise_for_status()
+
+        request.addfinalizer(remove_version)
+
+        assert version["name"] == name
+
+        updated_name = f"{name}-updated"
+        updated_version = jira_fetcher.update_project_version(
+            version_id=str(version_id),
+            name=updated_name,
+        )
+
+        assert updated_version["name"] == updated_name
+        assert str(updated_version["id"]) == str(version_id)
+
+
+def _rejected_subtask_type(error: HTTPError | ValueError) -> bool:
+    """Retry a different spelling only when Jira rejected the issue type."""
+    if isinstance(error, HTTPError):
+        if error.response is None or error.response.status_code not in (400, 422):
+            return False
         try:
-            version = jira_fetcher.create_project_version(
-                project_key=cloud_instance.project_key,
-                name=name,
-                description="Auto-created for Cloud version endpoint testing.",
-            )
+            body = error.response.json()
+        except ValueError:
+            return False
+        if not isinstance(body, dict) or body.get("errorMessages"):
+            return False
+        errors = body.get("errors")
+        return isinstance(errors, dict) and set(errors) == {"issuetype"}
 
-            assert version["name"] == name
-            assert version.get("id")
-
-            updated_name = f"{name}-updated"
-            updated_version = jira_fetcher.update_project_version(
-                version_id=str(version["id"]),
-                name=updated_name,
-            )
-
-            assert updated_version["name"] == updated_name
-            assert str(updated_version["id"]) == str(version["id"])
-        finally:
-            if version and version.get("id"):
-                requests.delete(
-                    f"{cloud_instance.jira_url}/rest/api/3/version/{version['id']}",
-                    auth=(cloud_instance.username, cloud_instance.api_token),
-                    timeout=30,
-                ).raise_for_status()
+    return str(error).strip().casefold().removesuffix(".") in {
+        "invalid issue type",
+        "unknown issue type",
+        "issue type is invalid",
+        "issue type is not valid",
+        "specify a valid issue type",
+    }
 
 
 class TestJiraCloudSubtask:
@@ -234,11 +258,14 @@ class TestJiraCloudSubtask:
                     description="Subtask for Cloud testing.",
                     parent=parent.key,
                 )
-                resource_tracker.add_jira_issue(subtask.key)
-                assert subtask.key.startswith(cloud_instance.project_key)
-                return
-            except (HTTPError, Exception):  # noqa: BLE001
+            except (HTTPError, ValueError) as exc:
+                if not _rejected_subtask_type(exc):
+                    raise
                 continue
+
+            resource_tracker.add_jira_issue(subtask.key)
+            assert subtask.key.startswith(cloud_instance.project_key)
+            return
 
         pytest.skip("No subtask issue type available")
 
