@@ -793,6 +793,22 @@ class TestConfluenceCommentModel:
         comment = ConfluenceComment.from_api_response(data)
         assert comment.parent_comment_id is None
 
+    @pytest.mark.parametrize("fields", [{}, {"id": None}, {"id": ""}])
+    def test_incomplete_parent_allows_ancestor_lookup(
+        self, fields: dict[str, Any]
+    ) -> None:
+        payload: dict[str, Any] = {"container": {"type": "comment", **fields}}
+        orphan = ConfluenceComment.from_api_response(payload)
+        assert orphan.parent_comment_id is None
+        assert "parent_comment_id" not in orphan.to_simplified_dict()
+
+        payload["ancestors"] = [
+            {"type": "comment", "id": 29},
+            {"type": "comment", **fields},
+        ]
+        reply = ConfluenceComment.from_api_response(payload)
+        assert reply.parent_comment_id == "29"
+
     def test_parent_from_v2_parent_comment_id(self):
         """T8: Extract parent_comment_id from v2 parentCommentId field."""
         comment = ConfluenceComment.from_api_response(MOCK_COMMENT_REPLY_V2_RESPONSE)
