@@ -109,6 +109,17 @@ class TestHasDeferredCredentials:
         os.environ.update(env)
         assert resolver.has_deferred_credentials("jira") is False
 
+    def test_cloud_id_replaces_url_for_api_token_only(
+        self, resolver: CredentialCommandResolver
+    ) -> None:
+        """Without a site URL, a Cloud ID only routes username and API token."""
+        os.environ["ATLASSIAN_CLOUD_ID"] = "cloud-1"
+        os.environ["JIRA_USERNAME"] = "bot@example.com"
+        os.environ["JIRA_API_TOKEN_COMMAND"] = "echo secret"
+        os.environ["CONFLUENCE_PERSONAL_TOKEN_COMMAND"] = "echo secret"
+        assert resolver.has_deferred_credentials("jira") is True
+        assert resolver.has_deferred_credentials("confluence") is False
+
     def test_unknown_service(self, resolver: CredentialCommandResolver) -> None:
         assert resolver.has_deferred_credentials("unknown") is False
 

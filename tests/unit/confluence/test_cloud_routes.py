@@ -14,12 +14,12 @@ from mcp_atlassian.exceptions import (
     ScopeViolationError,
 )
 
-Auth = Literal["basic", "pat", "oauth"]
+Auth = Literal["basic", "pat", "oauth", "scoped"]
 SITE = "https://example.atlassian.net"
 GATEWAY = "https://api.atlassian.com/ex/confluence/test"
 
 
-@pytest.fixture(params=["basic", "pat", "oauth"])
+@pytest.fixture(params=["basic", "pat", "oauth", "scoped"])
 def auth(request: pytest.FixtureRequest) -> Auth:
     return request.param
 
@@ -28,7 +28,8 @@ def client(auth: Auth, url: str) -> ConfluenceFetcher:
     cloud = url.startswith(SITE)
     config = ConfluenceConfig(
         url=url,
-        auth_type=auth,
+        auth_type="basic" if auth == "scoped" else auth,
+        cloud_id="test" if auth == "scoped" else None,
         username="u",
         api_token="t",
         personal_token="p",
@@ -51,7 +52,7 @@ def test_cloud_routes(
     auth: Auth, suffix: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     fetcher = client(auth, SITE + suffix)
-    base = GATEWAY if auth == "oauth" else SITE + "/wiki"
+    base = {"oauth": GATEWAY, "scoped": GATEWAY + "/wiki"}.get(auth, SITE + "/wiki")
     assert fetcher.config.url == SITE + suffix
     assert fetcher.confluence.url.rstrip("/") == base
     seen: list[tuple[str, str]] = []
@@ -180,8 +181,22 @@ def test_cloud_routes(
     } <= set(seen)
 
 
+def test_scoped_token_v2_without_site_url() -> None:
+    """The v2 adapter needs only the Cloud ID, and no link names the gateway."""
+    fetcher = client("scoped", "")
+    page = {"id": "1", "title": "Title", "spaceId": "5", "version": {"number": 1}}
+    with patch.object(fetcher.confluence._session, "get") as get:
+        get.return_value.json.return_value = {**page, "key": "DOC", "results": []}
+        result = fetcher.get_page_content("1", convert_to_markdown=False)
+    assert get.call_args_list
+    for call in get.call_args_list:
+        assert call.args[0].startswith(GATEWAY + "/wiki/api/v2/")
+    assert "api.atlassian.com" not in (result.url or "")
+
+
 def test_server_routes(auth: Auth) -> None:
     fetcher = client(auth, "https://example.test/confluence")
+    assert fetcher.confluence.url == "https://example.test/confluence"
     assert fetcher._v2_adapter is None
     with patch.object(fetcher.confluence._session, "get") as get:
         get.return_value.json.return_value = {"space": {"key": "DOC"}}

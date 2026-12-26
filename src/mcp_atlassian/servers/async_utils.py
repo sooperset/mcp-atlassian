@@ -32,6 +32,7 @@ from anyio.lowlevel import RunVar
 
 from mcp_atlassian.confluence.config import ConfluenceConfig
 from mcp_atlassian.jira.config import JiraConfig
+from mcp_atlassian.utils.env import get_cloud_id_from_env
 from mcp_atlassian.utils.http import CallBudget
 from mcp_atlassian.utils.ssrf_adapter import (
     _configured_service_urls,
@@ -105,9 +106,9 @@ def get_fetcher_max_workers() -> int:
 def config_api_url(config: Any) -> str | None:
     """Return the URL a Jira or Confluence config actually sends requests to.
 
-    Cloud OAuth requests go to ``api.atlassian.com/ex/<service>/<cloud id>``,
-    not to ``config.url``, so two OAuth configs with the same ``url`` but
-    different Cloud IDs are different upstreams.
+    Cloud OAuth and scoped API token requests go to
+    ``api.atlassian.com/ex/<service>/<cloud id>``, not to ``config.url``, so two
+    configs with the same ``url`` but different Cloud IDs are different upstreams.
     """
     oauth = getattr(config, "oauth_config", None)
     if (
@@ -119,6 +120,8 @@ def config_api_url(config: Any) -> str | None:
         if isinstance(cloud_id, str) and cloud_id:
             service = "confluence" if isinstance(config, ConfluenceConfig) else "jira"
             return f"https://api.atlassian.com/ex/{service}/{cloud_id}"
+    if getattr(config, "uses_cloud_gateway", False) is True:
+        return str(config.api_url)
     url = getattr(config, "url", None)
     return url if isinstance(url, str) and url else None
 
@@ -185,16 +188,18 @@ def is_trusted_upstream(url: str) -> bool:
 def _operator_upstreams() -> set[str]:
     """Return the upstream keys of the service sites the operator configured.
 
-    These are the ``JIRA_URL`` and ``CONFLUENCE_URL`` sites, and for Cloud
-    OAuth the ``api.atlassian.com`` paths of ``ATLASSIAN_OAUTH_CLOUD_ID``.
+    These are the ``JIRA_URL`` and ``CONFLUENCE_URL`` sites, and the
+    ``api.atlassian.com`` paths of ``ATLASSIAN_OAUTH_CLOUD_ID`` (Cloud OAuth)
+    and of the service's Cloud ID (scoped API tokens).
     """
     keys = {upstream_key(url) for url in _configured_service_urls()}
-    cloud_id = os.getenv("ATLASSIAN_OAUTH_CLOUD_ID", "").strip()
-    if cloud_id:
-        keys.update(
-            upstream_key(f"https://api.atlassian.com/ex/{service}/{cloud_id}")
-            for service in ("jira", "confluence")
-        )
+    oauth_cloud_id = os.getenv("ATLASSIAN_OAUTH_CLOUD_ID", "").strip()
+    for service in ("jira", "confluence"):
+        for cloud_id in (oauth_cloud_id, get_cloud_id_from_env(service)):
+            if cloud_id:
+                keys.add(
+                    upstream_key(f"https://api.atlassian.com/ex/{service}/{cloud_id}")
+                )
     keys.discard("")
     return keys
 

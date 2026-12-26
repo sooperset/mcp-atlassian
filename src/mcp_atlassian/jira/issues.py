@@ -314,7 +314,7 @@ class IssuesMixin(
                 raise
         except RequestsConnectionError as e:
             error_msg = (
-                f"Could not connect to Jira at {self.config.url}. "
+                f"Could not connect to Jira at {self.config.api_url}. "
                 "Check that JIRA_URL is correct and the instance is reachable."
             )
             logger.error(error_msg)

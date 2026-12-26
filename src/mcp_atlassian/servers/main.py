@@ -277,7 +277,8 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
         """Require a service on stdio, where clients cannot send HTTP auth headers."""
         if not any(get_available_services().values()):
             raise MissingServiceConfigurationError(
-                "Set JIRA_URL or CONFLUENCE_URL and the corresponding credentials."
+                "Set JIRA_URL or CONFLUENCE_URL (or ATLASSIAN_CLOUD_ID for a scoped "
+                "API token) and the corresponding credentials."
             )
         await super().run_stdio_async(show_banner, log_level, stateless)
 

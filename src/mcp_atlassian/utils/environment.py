@@ -3,7 +3,7 @@
 import logging
 import os
 
-from .env import is_env_truthy
+from .env import get_cloud_id_from_env, is_env_truthy
 from .urls import is_atlassian_cloud_url
 
 logger = logging.getLogger("mcp-atlassian.utils.environment")
@@ -11,7 +11,7 @@ logger = logging.getLogger("mcp-atlassian.utils.environment")
 
 def _check_service_auth(
     service_name: str,
-    service_url: str,
+    service_url: str | None,
     client_id_envs: tuple[str, str],
     client_secret_envs: tuple[str, str],
     access_token_envs: tuple[str, str],
@@ -24,7 +24,8 @@ def _check_service_auth(
 
     Args:
         service_name: Human-readable service name (e.g. ``"Confluence"``).
-        service_url: URL of the service instance.
+        service_url: URL of the service instance. None means Cloud, reached by
+            its Cloud ID.
         client_id_envs: ``(shared_env, service_env)`` pair for OAuth client ID.
         client_secret_envs: ``(shared_env, service_env)`` pair for OAuth client secret.
         access_token_envs: ``(shared_env, service_env)`` pair for OAuth access token.
@@ -37,7 +38,7 @@ def _check_service_auth(
     Returns:
         ``True`` when a valid auth configuration is detected, ``False`` otherwise.
     """
-    is_cloud = is_atlassian_cloud_url(service_url)
+    is_cloud = is_atlassian_cloud_url(service_url) if service_url else True
 
     client_id = os.getenv(client_id_envs[0]) or os.getenv(client_id_envs[1])
     client_secret = os.getenv(client_secret_envs[0]) or os.getenv(client_secret_envs[1])
@@ -98,7 +99,7 @@ def get_available_services(
 
     confluence_url = os.getenv("CONFLUENCE_URL")
     confluence_is_setup = False
-    if confluence_url:
+    if confluence_url or get_cloud_id_from_env("confluence"):
         confluence_is_setup = _check_service_auth(
             service_name="Confluence",
             service_url=confluence_url,
@@ -155,7 +156,7 @@ def get_available_services(
 
     jira_url = os.getenv("JIRA_URL")
     jira_is_setup = False
-    if jira_url:
+    if jira_url or get_cloud_id_from_env("jira"):
         jira_is_setup = _check_service_auth(
             service_name="Jira",
             service_url=jira_url,

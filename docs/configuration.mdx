@@ -140,7 +140,7 @@ For mTLS, replace the personal token variables with client certificate variables
 
 | Variable | Description |
 |----------|-------------|
-| `JIRA_URL` | Jira instance URL |
+| `JIRA_URL` | Jira instance URL. Optional with a Cloud ID, but needed for browser links |
 | `JIRA_USERNAME` | Jira username (email for Cloud) |
 | `JIRA_API_TOKEN` | Jira API token (Cloud) |
 | `JIRA_PERSONAL_TOKEN` | Jira Personal Access Token (Server/DC) |
@@ -148,7 +148,7 @@ For mTLS, replace the personal token variables with client certificate variables
 | `JIRA_CLIENT_KEY` | Jira mTLS private key PEM path when the certificate is separate (Server/DC) |
 | `JIRA_CLIENT_KEY_PASSWORD` | Not supported for encrypted private keys; decrypt the key before use |
 | `JIRA_SSL_VERIFY` | SSL verification (`true`/`false`) |
-| `CONFLUENCE_URL` | Confluence instance URL |
+| `CONFLUENCE_URL` | Confluence instance URL. Optional with a Cloud ID, but needed for browser links |
 | `CONFLUENCE_USERNAME` | Confluence username (email for Cloud) |
 | `CONFLUENCE_API_TOKEN` | Confluence API token (Cloud) |
 | `CONFLUENCE_PERSONAL_TOKEN` | Confluence Personal Access Token (Server/DC) |
@@ -156,6 +156,8 @@ For mTLS, replace the personal token variables with client certificate variables
 | `CONFLUENCE_CLIENT_KEY` | Confluence mTLS private key PEM path when the certificate is separate (Server/DC) |
 | `CONFLUENCE_CLIENT_KEY_PASSWORD` | Not supported for encrypted private keys; decrypt the key before use |
 | `CONFLUENCE_SSL_VERIFY` | SSL verification (`true`/`false`) |
+| `ATLASSIAN_CLOUD_ID` | Cloud ID for scoped API tokens. Sends Cloud Basic auth requests through `api.atlassian.com`. See [Service Account](/docs/authentication#service-account-cloud) |
+| `JIRA_CLOUD_ID`, `CONFLUENCE_CLOUD_ID` | Per-service Cloud ID. Takes precedence over `ATLASSIAN_CLOUD_ID` |
 | `MCP_ATLASSIAN_USE_SYSTEM_TRUSTSTORE` | Use OS native trust store (`true`/`false`, default: `true`) |
 | `REQUESTS_CA_BUNDLE` | Path to a PEM CA bundle file (or OpenSSL hashed CA directory) used to verify Jira and Confluence certificates. Applies to every auth mode, including PAT and OAuth sessions. See [Private CA bundle](#private-ca-bundle) |
 | `CURL_CA_BUNDLE` | Fallback for `REQUESTS_CA_BUNDLE`; used only when `REQUESTS_CA_BUNDLE` is unset or empty |
