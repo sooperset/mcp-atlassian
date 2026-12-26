@@ -143,6 +143,7 @@ class SearchMixin(JiraClient, IssueOperationsProto):
                 all_issues: list[dict[str, Any]] = []
                 field_names: dict[str, Any] = {}
                 next_page_token: str | None = page_token
+                requested_tokens: set[str] = set()
 
                 while len(all_issues) < limit:
                     # Only request the remaining count to avoid over-fetching.
@@ -152,6 +153,7 @@ class SearchMixin(JiraClient, IssueOperationsProto):
                     request_body["maxResults"] = min(remaining, 100)
 
                     if next_page_token:
+                        requested_tokens.add(next_page_token)
                         request_body["nextPageToken"] = next_page_token
 
                     response = self.jira.post(
@@ -173,6 +175,11 @@ class SearchMixin(JiraClient, IssueOperationsProto):
                     # Check for more pages
                     next_page_token = response.get("nextPageToken")
                     if not next_page_token:
+                        break
+                    if next_page_token in requested_tokens:
+                        # Do not hand a looping cursor back to the caller either.
+                        logger.warning("Stopping Jira search on a repeated page token")
+                        next_page_token = None
                         break
 
                 # Build response dict for model
