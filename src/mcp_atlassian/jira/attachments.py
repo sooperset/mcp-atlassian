@@ -37,6 +37,16 @@ from .protocols import AttachmentsOperationsProto
 # Configure logging
 logger = logging.getLogger("mcp-jira")
 
+# Jira Cloud's attachment-content endpoint redirects to the Media Services
+# download URL (e.g. ``https://api.media.atlassian.com/file/{uuid}/binary``).
+# The media file UUID is the path segment after ``/file/``. Match on that
+# fragment only — the host varies (api.media.atlassian.com, api-private.*, and
+# outbound proxies all appear), so anchoring on the host is fragile.
+_MEDIA_FILE_UUID_RE = re.compile(
+    r"/file/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+)
+
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 _MAX_HOPS = 5
 _LOGIN_ERROR = (
@@ -960,3 +970,80 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             "uploaded": uploaded,
             "failed": failed,
         }
+
+    @staticmethod
+    def _extract_media_file_uuid(text: str | None) -> str | None:
+        """Return the media file UUID from a media-download URL, if present."""
+        if not text:
+            return None
+        match = _MEDIA_FILE_UUID_RE.search(text)
+        return match.group(1) if match else None
+
+    def get_attachment_media_id(self, attachment_id: str) -> str | None:
+        """
+        Resolve the Media Services file UUID for an uploaded attachment.
+
+        Inline ADF ``media`` nodes require the Media Services UUID, which
+        differs from the REST attachment id. Jira Cloud exposes it only
+        indirectly: the ``attachment/content/{id}`` endpoint redirects to the
+        media download URL (``.../file/{uuid}/binary``), and the UUID is the
+        ``/file/`` path segment.
+
+        Redirects are walked one hop at a time (a gateway or proxy may add
+        hops), and only the ``Location`` headers are read: the media file itself
+        is never requested. As for downloads, credentials are dropped once a hop
+        leaves the Jira origin, and another host cannot redirect back to Jira.
+
+        Args:
+            attachment_id: The REST attachment id returned when uploading
+
+        Returns:
+            The media UUID string, or None if it cannot be resolved
+        """
+        if not attachment_id:
+            return None
+
+        # resource_url may return a path RELATIVE to the API base depending on
+        # the atlassian-python-api version, and ``_session.get`` needs an
+        # absolute URL or requests raises ``MissingSchema``. Join against the
+        # base the library itself uses (``self.jira.url``) so the OAuth gateway
+        # host (``api.atlassian.com/ex/jira/{cloudId}``) is honoured too.
+        resource = self.jira.resource_url(
+            f"attachment/content/{path_segment(attachment_id)}", api_version="3"
+        )
+        if resource.startswith(("http://", "https://")):
+            url = resource
+        else:
+            url = f"{self.jira.url.rstrip('/')}/{resource.lstrip('/')}"
+
+        own = self._own_origins()
+        headers: dict[str, str | None] | None = None
+        status: int | None = None
+        for _ in range(_MAX_HOPS):
+            response = self._session_get(url, headers)
+            status = _status(response)
+            location = _header(response, "Location").strip()
+            response.close()
+            media_id = self._extract_media_file_uuid(location)
+            if media_id:
+                return media_id
+            if status not in _REDIRECTS or not location:
+                break
+            target = urljoin(url, location)
+            if url_origin(target) not in own:
+                headers = _STRIP_AUTH
+            elif headers is not None:
+                # Another host must not aim an authenticated request at Jira.
+                break
+            url = target
+
+        logger.error(
+            "Could not resolve the media id for attachment %s: no redirect exposed "
+            "a '/file/{uuid}' media URL (stopped at %s with HTTP %s). The instance "
+            "may route attachment content through a gateway or proxy that hides "
+            "the media URL.",
+            attachment_id,
+            loggable_url(url),
+            status,
+        )
+        return None

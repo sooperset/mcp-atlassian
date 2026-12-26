@@ -2,9 +2,9 @@
 
 Internal-only guard (JIRA_INTERNAL_ONLY_PROJECTS) coverage map:
 
-- Guarded routes: add_comment (here), edit_comment (here),
-  transition_issue's comment argument (transitions.py), and
-  create_issue_link's comment payload (links.py).
+- Guarded routes: add_comment (here), add_comment_with_media (here),
+  edit_comment (here), transition_issue's comment argument
+  (transitions.py), and create_issue_link's comment payload (links.py).
 - Known non-covered route: add_worklog's comment (worklog.py) is left
   unguarded by design — worklog entries are not portal-visible to JSM
   customers by default, so a worklog comment does not carry the
@@ -30,16 +30,19 @@ Internal-only guard (JIRA_INTERNAL_ONLY_PROJECTS) coverage map:
 
 import logging
 import re
-from typing import Any
+from typing import Any, cast
 
 from requests.exceptions import HTTPError
 
-from ..models.jira.adf import merge_adf_with_preserved_media
+from ..models.jira.adf import build_media_comment_adf, merge_adf_with_preserved_media
 from ..models.jira.comment import adf_comment_body, parse_comment_visibility
 from ..utils import parse_date
+from ..utils.io import open_confined, validate_safe_path
+from ..utils.media import ATTACHMENT_MAX_BYTES, get_image_dimensions
 from ..utils.urls import path_segment
 from .client import JiraClient
 from .config import normalize_project_key
+from .protocols import AttachmentMediaOperationsProto
 from .scope import allowed_project_keys
 
 logger = logging.getLogger("mcp-jira")
@@ -49,6 +52,23 @@ _CANONICAL_ISSUE_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-\d+$")
 # The comment property JSM reads to mark a comment internal. Accepted on
 # create by the platform comment API, v2 and v3 alike.
 _INTERNAL_NOTE_PROPERTY = {"key": "sd.public.comment", "value": {"internal": True}}
+
+# Markdown image syntax used to position an inline attachment inside a comment
+# body: ``![alt](media:0)`` (index into the media list) or ``![alt](shot.png)``
+# (matching a media entry's filename), with an optional title. Fenced and inline
+# code are matched first, without a target, so placeholders in code stay text.
+# The lengths are bounded so that unclosed image syntax cannot slow the scan.
+_MEDIA_PLACEHOLDER_RE = re.compile(
+    r"^```.*?(?:^```|\Z)"
+    r"|(?<!`)(?P<ticks>`+)(?!`)[^\n]*?(?<!`)(?P=ticks)(?!`)"
+    r"|!\[[^\]]{0,1000}\]\(\s{0,20}(?P<target>[^)\s]{1,255})"
+    r"(?:\s{1,20}\"[^\"\n]{0,1000}\")?\s{0,20}\)",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+class _CommentWrittenError(Exception):
+    """Jira stored the comment, but its response could not be read."""
 
 
 def _http_status(exc: BaseException) -> int | None:
@@ -784,3 +804,409 @@ class CommentsMixin(JiraClient):
             )
             msg = f"Error editing comment: {str(e)}"
             raise Exception(msg) from e
+
+    def add_comment_adf(
+        self,
+        issue_key: str,
+        adf_body: dict[str, Any],
+        visibility: dict[str, str] | None = None,
+        comment_id: str | None = None,
+        *,
+        internal_note: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Add a comment from a pre-built ADF document, or replace one's body.
+
+        Used for rich comments that Markdown cannot express, such as inline
+        media (screenshots embedded in the body). Cloud only, since the v3 API
+        is what accepts ADF.
+
+        Args:
+            issue_key: The issue key (e.g. 'PROJ-123')
+            adf_body: A complete ADF document (``version``/``type``/``content``)
+            visibility: (optional) Restrict comment visibility
+            comment_id: (optional) Replace this existing comment's body instead
+                of adding a new comment. Media the comment already carries is
+                kept. The caller is responsible for the edit guards.
+            internal_note: Mark a new comment internal with the
+                ``sd.public.comment`` property
+
+        Returns:
+            The created (or updated) comment details
+
+        Raises:
+            ValueError: If the Jira instance is not Cloud
+            _CommentWrittenError: If Jira stored the comment but its response
+                could not be read
+            Exception: If there is an error adding the comment
+        """
+        if not self.config.is_cloud:
+            raise ValueError(
+                "ADF comments (inline media) are supported on Jira Cloud only."
+            )
+
+        try:
+            data: dict[str, Any] = {"body": adf_body}
+            if visibility:
+                data["visibility"] = visibility
+            resource = f"issue/{path_segment(issue_key)}/comment"
+            if comment_id:
+                # Jira deletes the attachment behind a media node an edit
+                # drops, so carry the existing media over as edit_comment does.
+                data["body"] = self._preserve_cloud_comment_media(
+                    issue_key, comment_id, adf_body
+                )
+                result = self._put_api3(f"{resource}/{path_segment(comment_id)}", data)
+            else:
+                # No retry without the property if this post fails: that would
+                # publish an intended-internal comment.
+                if internal_note:
+                    data["properties"] = [_INTERNAL_NOTE_PROPERTY]
+                result = self._post_api3(resource, data)
+        except Exception as e:
+            verb = "editing" if comment_id else "adding"
+            logger.error(f"Error {verb} ADF comment on issue {issue_key}: {str(e)}")
+            msg = f"Error {verb} ADF comment: {str(e)}"
+            raise Exception(msg) from e
+
+        try:
+            if not isinstance(result, dict):
+                msg = f"Unexpected return value type from the v3 API: {type(result)}"
+                raise TypeError(msg)
+
+            # Mirror add_comment / edit_comment, which report created / updated.
+            date_key = "updated" if comment_id else "created"
+            written_comment = {
+                "id": result.get("id"),
+                "body": self._comment_body(result.get("body")),
+                date_key: str(parse_date(result.get(date_key))),
+                "author": result.get("author", {}).get("displayName", "Unknown"),
+            }
+            if restriction := parse_comment_visibility(result.get("visibility")):
+                written_comment["visibility"] = restriction
+            return written_comment
+        except Exception as e:
+            msg = (
+                f"The comment on issue {issue_key} was saved, but Jira's response "
+                f"could not be read: {str(e)}"
+            )
+            logger.error(msg)
+            raise _CommentWrittenError(msg) from e
+
+    @staticmethod
+    def _resolve_media_sources(media: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Turn caller-supplied media entries into filename/content pairs.
+
+        Each entry supplies exactly one source: ``file_path`` (read from disk)
+        or ``content`` (raw bytes the caller already holds, such as decoded
+        base64). File reads are confined to the server workspace by
+        :func:`validate_safe_path`, so a caller cannot use a comment to
+        exfiltrate an arbitrary file from the host.
+
+        Args:
+            media: Ordered list of media entries.
+
+        Returns:
+            An ordered list of ``{"filename": str, "content": bytes}`` dicts.
+
+        Raises:
+            ValueError: If an entry names no source, names both, is missing a
+                filename for inline content, escapes the workspace, does not
+                exist, or exceeds the attachment size limit.
+        """
+        resolved: list[dict[str, Any]] = []
+
+        for index, entry in enumerate(media):
+            if not isinstance(entry, dict):
+                raise ValueError(f"media[{index}] must be a JSON object.")
+
+            file_path = entry.get("file_path")
+            content = entry.get("content")
+            filename = entry.get("filename")
+
+            if file_path and content is not None:
+                raise ValueError(
+                    f"media[{index}]: provide 'file_path' OR inline content, not both."
+                )
+
+            if file_path:
+                # Confine the read to the workspace before it happens: an
+                # absolute or traversing path would otherwise let a caller
+                # attach any file the server process can read.
+                safe_path = validate_safe_path(file_path)
+                if not safe_path.is_file():
+                    raise ValueError(f"media[{index}]: file not found: {file_path}")
+                # Read from the verified descriptor so a symlink swapped in
+                # after the check cannot redirect the read.
+                # One byte past the limit is enough to refuse a larger file.
+                with open_confined(safe_path, "rb") as fh:
+                    content = fh.read(ATTACHMENT_MAX_BYTES + 1)
+                filename = filename or safe_path.name
+            elif content is None:
+                raise ValueError(f"media[{index}]: needs 'file_path' or content.")
+            elif not filename:
+                raise ValueError(
+                    f"media[{index}]: 'filename' is required with inline content."
+                )
+
+            if not isinstance(content, bytes):
+                raise ValueError(f"media[{index}]: content must be bytes.")
+            if not content:
+                raise ValueError(f"media[{index}]: content is empty.")
+            if len(content) > ATTACHMENT_MAX_BYTES:
+                raise ValueError(
+                    f"media[{index}]: '{filename}' exceeds the "
+                    f"{ATTACHMENT_MAX_BYTES} byte limit."
+                )
+
+            resolved.append({"filename": str(filename), "content": content})
+
+        return resolved
+
+    @staticmethod
+    def _plan_media_comment(body: str, filenames: list[str]) -> list[dict[str, Any]]:
+        """Split a Markdown body into ordered text and media placeholders.
+
+        A placeholder is Markdown image syntax whose target is either
+        ``media:<index>`` or the filename of a media entry. Image syntax that
+        matches neither is left in the text, where ``markdown_to_adf`` handles
+        it as ordinary Markdown, and so are placeholders in code. A filename with
+        spaces cannot be a target; use its index. Media the body never references is appended
+        after the text, in the order supplied.
+
+        Args:
+            body: The comment body in Markdown.
+            filenames: Filenames of the resolved media entries, in order.
+
+        Returns:
+            An ordered list of ``{"type": "text", "text": ...}`` and
+            ``{"type": "media", "index": ...}`` segments.
+
+        Raises:
+            ValueError: If a ``media:<index>`` placeholder is malformed or out
+                of range.
+        """
+        by_name: dict[str, int] = {}
+        for position, name in enumerate(filenames):
+            # First occurrence wins, so duplicate filenames stay deterministic.
+            by_name.setdefault(name, position)
+
+        segments: list[dict[str, Any]] = []
+        referenced: set[int] = set()
+        cursor = 0
+
+        for match in _MEDIA_PLACEHOLDER_RE.finditer(body):
+            target = match.group("target")
+            if target is None:
+                # Code: leave it as it is.
+                continue
+            if target.startswith("media:"):
+                raw_index = target[len("media:") :]
+                if not raw_index.isdigit():
+                    raise ValueError(
+                        f"Invalid media placeholder '{target}': "
+                        "expected 'media:<index>'."
+                    )
+                index = int(raw_index)
+                if index >= len(filenames):
+                    raise ValueError(
+                        f"Media placeholder '{target}' refers to media[{index}], "
+                        f"but only {len(filenames)} media entries were given."
+                    )
+            elif target in by_name:
+                index = by_name[target]
+            else:
+                # Not one of ours, so leave it in the surrounding text.
+                continue
+
+            segments.append({"type": "text", "text": body[cursor : match.start()]})
+            segments.append({"type": "media", "index": index})
+            referenced.add(index)
+            cursor = match.end()
+
+        segments.append({"type": "text", "text": body[cursor:]})
+        segments.extend(
+            {"type": "media", "index": position}
+            for position in range(len(filenames))
+            if position not in referenced
+        )
+        return segments
+
+    def add_comment_with_media(
+        self,
+        issue_key: str,
+        body: str,
+        media: list[dict[str, Any]],
+        visibility: dict[str, str] | None = None,
+        comment_id: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Add (or edit) a Jira Cloud comment whose body embeds images inline.
+
+        Each media entry is uploaded as an issue attachment, its Media Services
+        file UUID is resolved, and the image is embedded in the comment body at
+        the position of its placeholder, giving the text -> screenshot -> text
+        -> screenshot layout that a plain-text comment cannot express.
+
+        If any step fails, every attachment uploaded during this call is
+        deleted again, so a failed comment leaves no orphans behind. Once Jira
+        has stored the comment, its images are kept.
+
+        Args:
+            issue_key: The issue key (e.g. 'PROJ-123')
+            body: Comment body in Markdown, optionally containing
+                ``![alt](media:0)`` or ``![alt](filename)`` placeholders
+            media: Ordered media entries, each with ``file_path`` or raw
+                ``content`` bytes (plus ``filename`` for inline content)
+            visibility: (optional) Restrict comment visibility
+            comment_id: (optional) Replace this existing comment's body
+                instead of adding a new comment. Images the comment already
+                embedded are kept, after the new body.
+
+        Returns:
+            A dict with the created (or updated) ``comment`` and the
+            ``embedded`` attachments (filename, attachment id, media id)
+
+        Raises:
+            ValueError: If the instance is not Cloud, the media entries or
+                placeholders are invalid, the comment to edit is on another
+                issue, or issue_key's project is listed in
+                JIRA_INTERNAL_ONLY_PROJECTS and the guard rejects the write (a
+                new inline-media comment on a JSM request is always
+                customer-visible; an edit is rejected when the target comment
+                is public)
+            Exception: If an upload, media-id resolution, or the comment write
+                fails
+        """
+        if not self.config.is_cloud:
+            raise ValueError("Inline media comments are supported on Jira Cloud only.")
+        if not media:
+            raise ValueError("At least one media entry is required.")
+
+        internal_note = False
+        if comment_id:
+            # Same guards as edit_comment, checked before anything is uploaded.
+            self._ensure_comment_on_issue(issue_key, comment_id)
+            self._enforce_internal_only_edit(issue_key, comment_id)
+        else:
+            # Same rules as add_comment with public omitted: refused on a JSM
+            # request in an internal-only project, and marked internal on any
+            # other issue there.
+            guarded_key = self._internal_only_issue_key(issue_key)
+            if guarded_key is not None:
+                issue_key = self._require_canonical_guarded_issue_key(guarded_key)
+                if self._is_servicedesk_request(issue_key):
+                    msg = (
+                        f"Issue {issue_key} is a JSM request in a project "
+                        "configured as internal-only (JIRA_INTERNAL_ONLY_PROJECTS). "
+                        "Inline images cannot be posted as an internal note, so "
+                        "post the text with public=False and without media."
+                    )
+                    raise ValueError(msg)
+                internal_note = True
+
+        # Validate and read every source before anything is uploaded, so bad
+        # input never leaves a partial upload behind.
+        resolved = self._resolve_media_sources(media)
+        plan = self._plan_media_comment(body, [item["filename"] for item in resolved])
+
+        uploaded_ids: list[str] = []
+        embedded: list[dict[str, Any]] = []
+        media_nodes: dict[int, dict[str, Any]] = {}
+
+        # The attachment methods live on AttachmentsMixin, which JiraFetcher
+        # composes alongside this mixin. Declaring the dependency by cast keeps
+        # CommentsMixin instantiable on its own, which inheriting the Protocol
+        # (whose members are abstract) would not.
+        attachments = cast(AttachmentMediaOperationsProto, self)
+
+        try:
+            for index, item in enumerate(resolved):
+                filename = item["filename"]
+                content = item["content"]
+                upload = attachments.upload_attachment_from_content(
+                    issue_key, filename, content
+                )
+                if not upload.get("success"):
+                    raise ValueError(
+                        f"media[{index}]: attachment upload failed: "
+                        f"{upload.get('error')}"
+                    )
+
+                attachment_id = upload.get("id")
+                if not attachment_id:
+                    raise ValueError(
+                        f"media[{index}]: could not determine the attachment id "
+                        "after upload."
+                    )
+                # Track immediately, so a later resolve/post failure rolls this
+                # upload back too.
+                uploaded_ids.append(str(attachment_id))
+
+                media_id = attachments.get_attachment_media_id(str(attachment_id))
+                if not media_id:
+                    raise ValueError(
+                        f"media[{index}]: could not resolve the Media Services "
+                        f"id for attachment {attachment_id}. Jira Cloud's "
+                        "attachment-content endpoint returned no parseable "
+                        "media redirect (this happens behind some OAuth "
+                        "gateways and proxies; the server log records the HTTP "
+                        "status and redirect target)."
+                    )
+
+                node: dict[str, Any] = {"type": "media", "media_id": media_id}
+                dimensions = get_image_dimensions(content)
+                if dimensions is not None:
+                    node["width"], node["height"] = dimensions
+                media_nodes[index] = node
+                embedded.append(
+                    {
+                        "filename": filename,
+                        "attachment_id": str(attachment_id),
+                        "media_id": media_id,
+                    }
+                )
+
+            segments = [
+                media_nodes[segment["index"]] if segment["type"] == "media" else segment
+                for segment in plan
+            ]
+            adf_body = build_media_comment_adf(segments, self.config.url or "")
+            comment = self.add_comment_adf(
+                issue_key,
+                adf_body,
+                visibility,
+                comment_id=comment_id,
+                internal_note=internal_note,
+            )
+        except _CommentWrittenError:
+            # The comment refers to these images: do not remove them.
+            raise
+        except Exception:
+            self._rollback_attachments(issue_key, uploaded_ids)
+            raise
+
+        return {"comment": comment, "embedded": embedded}
+
+    def _rollback_attachments(self, issue_key: str, attachment_ids: list[str]) -> None:
+        """Best-effort deletion of attachments uploaded by a failed operation."""
+        if not attachment_ids:
+            return
+        removed: list[str] = []
+        for attachment_id in attachment_ids:
+            try:
+                self.jira.remove_attachment(path_segment(attachment_id))
+                removed.append(attachment_id)
+            except Exception as exc:  # noqa: BLE001 - cleanup must not mask the cause
+                logger.warning(
+                    "Failed to roll back attachment %s on %s: %s",
+                    attachment_id,
+                    issue_key,
+                    exc,
+                )
+        logger.info(
+            "Rolled back %d attachment(s) on %s after a failed media comment: %s",
+            len(removed),
+            issue_key,
+            removed,
+        )
