@@ -1059,6 +1059,35 @@ async def test_create_issue(jira_client, mock_jira_fetcher):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
+    "visibility",
+    [
+        '{"type":"group"}',
+        '{"value":"team"}',
+        "{}",
+        '{"type":"role","value":" "}',
+        '{"type":null,"value":"team"}',
+    ],
+)
+async def test_invalid_link_is_rejected_before_submission(
+    jira_client: Client, mock_jira_fetcher: MagicMock, visibility: str
+) -> None:
+    mock_jira_fetcher.create_issue_link.return_value = {"success": True}
+    with pytest.raises(ToolError, match="comment_visibility"):
+        await jira_client.call_tool(
+            "jira_create_issue_link",
+            {
+                "link_type": "Blocks",
+                "inward_issue_key": "TEST-1",
+                "outward_issue_key": "TEST-2",
+                "comment": "Ready",
+                "comment_visibility": visibility,
+            },
+        )
+    mock_jira_fetcher.create_issue_link.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
     ("tool_arguments", "expected_link_data"),
     [
         pytest.param(

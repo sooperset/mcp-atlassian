@@ -3290,11 +3290,13 @@ async def create_issue_link(
 
     if comment:
         comment_obj: dict[str, Any] = {"body": comment}
-        if visibility_dict:
-            if "type" in visibility_dict and "value" in visibility_dict:
-                comment_obj["visibility"] = visibility_dict
-            else:
-                logger.warning("Invalid comment_visibility dictionary structure.")
+        if visibility_dict is not None:
+            for key in ("type", "value"):
+                value = visibility_dict.get(key)
+                if not isinstance(value, str) or not value.strip():
+                    msg = f"comment_visibility requires a non-empty string for '{key}'."
+                    raise ValueError(msg)
+            comment_obj["visibility"] = visibility_dict
         link_data["comment"] = comment_obj
 
     result = await run_fetcher_call(jira.create_issue_link, link_data)
