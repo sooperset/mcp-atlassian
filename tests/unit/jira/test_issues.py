@@ -1108,6 +1108,7 @@ class TestIssuesMixin:
 
     def test_update_issue_with_status(self, issues_mixin: IssuesMixin):
         """Test updating an issue with a status change."""
+        issues_mixin.config.url = "https://dc.example.com"
         # Mock get_issue response
         issues_mixin.get_issue = MagicMock(
             return_value=JiraIssue(key="TEST-123", description="")
@@ -2055,8 +2056,14 @@ class TestIssuesMixin:
             update_history=False,
         )
 
-    def test_batch_create_issues_basic(self, issues_mixin: IssuesMixin):
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net", "https://dc.example.com"]
+    )
+    def test_batch_create_issues_basic(
+        self, issues_mixin: IssuesMixin, url: str
+    ) -> None:
         """Test basic functionality of batch_create_issues."""
+        issues_mixin.config.url = url
         # Setup test data
         issues = [
             {
@@ -2111,6 +2118,8 @@ class TestIssuesMixin:
         call_args = issues_mixin.jira.create_issues.call_args[0][0]
         assert len(call_args) == 2
         assert call_args[0]["fields"]["summary"] == "Test Issue 1"
+        assignee_key = "accountId" if issues_mixin.config.is_cloud else "name"
+        assert call_args[1]["fields"]["assignee"] == {assignee_key: "user123"}
         assert call_args[1]["fields"]["summary"] == "Test Issue 2"
 
     def test_batch_create_issues_textarea_custom_field_uses_cloud_v3(

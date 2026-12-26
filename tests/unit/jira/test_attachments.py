@@ -553,6 +553,7 @@ class TestAttachmentsMixin:
 
     def test_upload_attachment_success(self, attachments_mixin: AttachmentsMixin):
         """Test successful attachment upload."""
+        attachments_mixin.config.url = "https://dc.example.com"
         # Mock the Jira API response
         mock_attachment_response = {
             "id": "12345",

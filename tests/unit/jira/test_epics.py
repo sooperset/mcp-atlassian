@@ -530,8 +530,14 @@ class TestEpicsMixin:
         assert isinstance(result, JiraIssue)
         assert result.key == "TEST-123"
 
-    def test_link_issue_to_epic_parent_field_success(self, epics_mixin: EpicsMixin):
-        """Test link_issue_to_epic succeeding with parent field."""
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net", "https://dc.example.com"]
+    )
+    def test_link_issue_to_epic_parent_field_success(
+        self, epics_mixin: EpicsMixin, url: str
+    ) -> None:
+        """Test linking through parent when there is no epic link field."""
+        epics_mixin.config.url = url
         # Setup mocks
         epics_mixin.jira.get_issue.side_effect = [
             {"key": "TEST-123"},  # issue
@@ -642,6 +648,7 @@ class TestEpicsMixin:
 
     def test_get_epic_issues_success(self, epics_mixin):
         """Test get_epic_issues with successful retrieval."""
+        epics_mixin.config.url = "https://dc.example.com"
         # Setup mocks
         epics_mixin.jira.get_issue.return_value = {
             "key": "EPIC-123",
@@ -1039,6 +1046,7 @@ class TestEpicsMixin:
 
     def test_find_epic_link_field_from_schema(self, epics_mixin: EpicsMixin):
         """Test Epic Link field lookup falls back to field schema inspection."""
+        epics_mixin.config.url = "https://dc.example.com"
         epics_mixin._find_sample_epic = MagicMock(return_value=[])
         epics_mixin.jira.get_all_fields.return_value = [
             {
@@ -1071,14 +1079,25 @@ class TestEpicsMixin:
             ([], []),
         ],
     )
-    def test_find_sample_epic(self, epics_mixin: EpicsMixin, response, expected):
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net", "https://dc.example.com"]
+    )
+    def test_find_sample_epic(
+        self,
+        epics_mixin: EpicsMixin,
+        response: object,
+        expected: list[dict[str, str]],
+        url: str,
+    ) -> None:
         """Test sample Epic discovery handles success, empty, and malformed responses."""
+        epics_mixin.config.url = url
         epics_mixin.jira.jql.return_value = response
 
         assert epics_mixin._find_sample_epic() == expected
 
     def test_find_issues_linked_to_epic_tries_queries(self, epics_mixin: EpicsMixin):
         """Test linked issue discovery retries alternate JQL forms."""
+        epics_mixin.config.url = "https://dc.example.com"
         epics_mixin.jira.jql.side_effect = [
             RuntimeError("unsupported JQL"),
             {"issues": []},
@@ -1178,6 +1197,7 @@ class TestEpicsMixin:
 
     def test_update_epic_fields_uses_primary_update(self, epics_mixin: EpicsMixin):
         """Test Epic field updates use one request when the bulk update succeeds."""
+        epics_mixin.config.url = "https://dc.example.com"
         kwargs = {
             "__epic_name_field": "customfield_1",
             "__epic_name_value": "Epic name",

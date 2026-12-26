@@ -54,6 +54,7 @@ class TestUsersMixin:
 
     def test_get_current_user_profile_from_api(self, users_mixin):
         """get_current_user_profile returns simplified fields from /myself."""
+        users_mixin.config.url = "https://dc.example.com"
         users_mixin.jira.resource_url = MagicMock(return_value="rest/api/2/myself")
         users_mixin.jira.get = MagicMock(
             return_value={

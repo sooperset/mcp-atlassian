@@ -211,6 +211,7 @@ class TestFieldsMixin:
 
     def test_get_required_fields(self, fields_mixin: FieldsMixin):
         """Test get_required_fields retrieves required fields correctly."""
+        fields_mixin.config.url = "https://dc.example.com"
         # Mock the response for get_project_issue_types
         mock_issue_types = [
             {"id": "10001", "name": "Bug"},
@@ -505,8 +506,14 @@ class TestFieldsMixin:
         assert len(result) == 3
         assert result == mock_fields[:3]
 
-    def test_search_fields_exact_match(self, fields_mixin: FieldsMixin, mock_fields):
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net", "https://dc.example.com"]
+    )
+    def test_search_fields_exact_match(
+        self, fields_mixin: FieldsMixin, mock_fields: list[dict[str, Any]], url: str
+    ) -> None:
         """Test search_fields finds exact matches with high relevance."""
+        fields_mixin.config.url = url
         # Set up the fields
         fields_mixin.get_fields = MagicMock(return_value=mock_fields)
 
