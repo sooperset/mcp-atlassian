@@ -852,37 +852,31 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
         Returns:
             List of matching field definitions, sorted by relevance
         """
-        try:
-            # Get all fields
-            fields = self.get_fields(refresh=refresh)
+        fields = self.get_fields(refresh=refresh, raise_errors=True)
 
-            # if keyword is empty, return `limit` fields
-            if not keyword:
-                return fields[:limit]
+        # if keyword is empty, return `limit` fields
+        if not keyword:
+            return fields[:limit]
 
-            def similarity(keyword: str, field: dict) -> int:
-                """Calculate similarity score between keyword and field."""
-                name_candidates = [
-                    field.get("id", ""),
-                    field.get("key", ""),
-                    field.get("name", ""),
-                    *field.get("clauseNames", []),
-                ]
+        def similarity(keyword: str, field: dict) -> int:
+            """Calculate similarity score between keyword and field."""
+            name_candidates = [
+                field.get("id", ""),
+                field.get("key", ""),
+                field.get("name", ""),
+                *field.get("clauseNames", []),
+            ]
 
-                # Calculate the fuzzy match score
-                return max(
-                    fuzz.partial_ratio(keyword.lower(), name.lower())
-                    for name in name_candidates
-                )
-
-            # Sort by similarity
-            sorted_fields = sorted(
-                fields, key=lambda x: similarity(keyword, x), reverse=True
+            # Calculate the fuzzy match score
+            return max(
+                fuzz.partial_ratio(keyword.lower(), name.lower())
+                for name in name_candidates
             )
 
-            # Return the top limit results
-            return sorted_fields[:limit]
+        # Sort by similarity
+        sorted_fields = sorted(
+            fields, key=lambda x: similarity(keyword, x), reverse=True
+        )
 
-        except Exception as e:
-            logger.error(f"Error searching fields: {str(e)}")
-            return []
+        # Return the top limit results
+        return sorted_fields[:limit]
