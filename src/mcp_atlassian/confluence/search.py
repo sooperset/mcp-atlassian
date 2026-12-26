@@ -137,7 +137,9 @@ class SearchMixin(ConfluenceClient):
                 if get_search_result_identifier(result_item) == page.id:
                     excerpt = result_item.get("excerpt", "")
                     if excerpt:
-                        # Process the excerpt as HTML content
+                        # A truncated excerpt can contain half of a UTF-16
+                        # pair. Remove surrogate code points before HTML parsing.
+                        excerpt = re.sub(r"[\ud800-\udfff]", "", excerpt)
                         space_key = page.space.key if page.space else ""
                         _, processed_markdown = self.preprocessor.process_html_content(
                             excerpt,
