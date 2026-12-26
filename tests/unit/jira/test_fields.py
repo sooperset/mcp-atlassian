@@ -4,6 +4,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from mcp_atlassian.jira import JiraFetcher
 from mcp_atlassian.jira.fields import FieldsMixin
@@ -560,18 +561,20 @@ class TestFieldsMixin:
         # Verify only 2 results are returned
         assert len(result) == 2
 
-    def test_search_fields_error(self, fields_mixin: FieldsMixin):
-        """Test search_fields handles errors gracefully."""
-        # Make get_fields raise an exception
-        fields_mixin.get_fields = MagicMock(
-            side_effect=Exception("Error getting fields")
-        )
-
-        # Call the method
-        result = fields_mixin.search_fields("test")
-
-        # Verify empty list is returned on error
-        assert result == []
+    def test_search_distinguishes_outage_from_empty_catalog(
+        self, fields_mixin: FieldsMixin
+    ) -> None:
+        """A failed request must not be cached as a successful empty search."""
+        fields_mixin.jira.get_all_fields.side_effect = [
+            RequestsConnectionError("offline"),
+            [],
+            {"invalid": True},
+        ]
+        with pytest.raises(RequestsConnectionError, match="offline"):
+            fields_mixin.search_fields("floor")
+        assert fields_mixin.search_fields("floor") == []
+        with pytest.raises(TypeError, match="get_all_fields"):
+            fields_mixin.search_fields("floor", refresh=True)
 
 
 class TestFormatFieldValueForWrite:
