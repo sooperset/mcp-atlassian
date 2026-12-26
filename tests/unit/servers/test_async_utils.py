@@ -96,7 +96,12 @@ async def test_run_fetcher_call_respects_single_worker_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Configured single-worker limit serializes offloaded blocking calls."""
+    from src.mcp_atlassian.servers import async_utils
+
     monkeypatch.setenv(FETCHER_MAX_WORKERS_ENV, "1")
+    pool = async_utils._site_pool(None, "", trusted=True)
+    started = threading.Event()
+    release = threading.Event()
     active = 0
     max_active = 0
     lock = Lock()
@@ -106,14 +111,21 @@ async def test_run_fetcher_call_respects_single_worker_limit(
         with lock:
             active += 1
             max_active = max(max_active, active)
-        time.sleep(0.02)
+        started.set()
+        assert release.wait(budget(5))
         with lock:
             active -= 1
         return value
 
     async with anyio.create_task_group() as task_group:
-        for value in range(3):
-            task_group.start_soon(run_fetcher_call, blocking_call, value)
+        try:
+            for value in range(3):
+                task_group.start_soon(run_fetcher_call, blocking_call, value)
+            assert await anyio.to_thread.run_sync(started.wait, budget(5))
+            await anyio.wait_all_tasks_blocked()
+            assert pool.sites[""].limiter.statistics().tasks_waiting == 2
+        finally:
+            release.set()
 
     assert max_active == 1
 
@@ -168,22 +180,30 @@ async def test_slow_upstream_does_not_hold_other_upstreams_slots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A site using all of its worker slots does not delay another site."""
+    from src.mcp_atlassian.servers import async_utils
+
     monkeypatch.setenv(FETCHER_MAX_WORKERS_ENV, "2")
     release = threading.Event()
     slow = _SiteFetcher("https://slow.example.test", release)
     fast = _SiteFetcher("https://fast.example.test", release)
     results: list[str] = []
+    key = async_utils.call_upstream(slow.quick_call, (), {})
+    url = slow.config.url
+    pool = async_utils._site_pool(url, key, async_utils.is_trusted_upstream(url))
+
+    async def cancel_queued(scope: anyio.CancelScope) -> None:
+        await anyio.wait_all_tasks_blocked()
+        assert limiter.statistics().tasks_waiting == 1
+        scope.cancel()
 
     async with anyio.create_task_group() as task_group:
-        for _ in range(2):
-            task_group.start_soon(run_fetcher_call, slow.slow_call)
-        for _ in range(2):
-            await anyio.to_thread.run_sync(slow.entered.acquire)
         try:
+            await _fill(task_group, slow, 2, 2)
+            limiter = pool.sites[key].limiter
             with anyio.fail_after(budget(5)):
                 results.append(await run_fetcher_call(fast.quick_call))
-            # Same-site calls still queue behind the site's own slots.
-            with anyio.move_on_after(0.2) as same_site:
+            with anyio.CancelScope() as same_site:
+                task_group.start_soon(cancel_queued, same_site)
                 await run_fetcher_call(slow.quick_call)
         finally:
             release.set()
@@ -212,8 +232,10 @@ async def test_untrusted_call_deadline_includes_waiting_for_a_slot(
 
     async with anyio.create_task_group() as task_group:
         task_group.start_soon(stuck_call)
-        await anyio.to_thread.run_sync(stuck.entered.acquire)
         try:
+            assert await anyio.to_thread.run_sync(
+                partial(stuck.entered.acquire, timeout=budget(5))
+            )
             start = time.monotonic()
             with anyio.move_on_after(budget(3)):
                 try:
@@ -293,8 +315,10 @@ class _DripServer:
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._sock.bind(("127.0.0.1", 0))
         self._sock.listen(8)
+        self._sock.settimeout(0.05)
         self.url = f"http://127.0.0.1:{self._sock.getsockname()[1]}/"
         self._stop = threading.Event()
+        self.first_byte = threading.Event()
         self.requests = 0
         #: Released each time the server is done with a connection.
         self.closed = threading.Semaphore(0)
@@ -305,9 +329,11 @@ class _DripServer:
         while not self._stop.is_set():
             try:
                 conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 return
-            threading.Thread(target=self._drip, args=(conn,), daemon=True).start()
+            self._drip(conn)
 
     def _drip(self, conn: object) -> None:
         import socket
@@ -326,6 +352,7 @@ class _DripServer:
                     if self._stop.wait(0.1):
                         return
                     conn.sendall(b"x")
+                    self.first_byte.set()
         except OSError:
             return
         finally:
@@ -334,6 +361,8 @@ class _DripServer:
     def close(self) -> None:
         self._stop.set()
         self._sock.close()
+        self._thread.join(budget(5))
+        assert not self._thread.is_alive()
 
 
 @pytest.fixture
@@ -354,6 +383,7 @@ class _HttpFetcher:
 
         self.config = type("Config", (), {"url": site})()
         self.session = requests.Session()
+        self.session.trust_env = False
         if pinned:
             mount_ssrf_pinning(self.session)
         configure_default_timeout(self.session, 30)
@@ -377,6 +407,7 @@ async def test_untrusted_upstreams_share_a_small_fixed_thread_budget(
     monkeypatch.setenv(FETCHER_MAX_WORKERS_ENV, "1")
     monkeypatch.setenv("JIRA_URL", "https://jira.corp.example")
     monkeypatch.setattr(async_utils, "UNTRUSTED_UPSTREAM_WORKERS", 2, raising=False)
+    pool = async_utils._site_pool(None, "", trusted=False)
     release = threading.Event()
     entered = threading.Semaphore(0)
     running = 0
@@ -409,10 +440,9 @@ async def test_untrusted_upstreams_share_a_small_fixed_thread_budget(
                 assert await anyio.to_thread.run_sync(
                     partial(entered.acquire, timeout=budget(5))
                 )
-            # A third call that gets past the shared budget shows up here.
-            assert not await anyio.to_thread.run_sync(
-                partial(entered.acquire, timeout=0.3)
-            )
+            await anyio.wait_all_tasks_blocked()
+            assert pool.threads.statistics().tasks_waiting == 3
+            assert not entered.acquire(blocking=False)
             with anyio.fail_after(budget(2)):
                 assert await run_fetcher_call(operator_site.quick_call)
                 assert await run_fetcher_call(cloud_site.quick_call)
@@ -432,8 +462,10 @@ async def test_cancelled_call_gives_its_thread_back_quickly(
     monkeypatch.setenv("JIRA_URL", "https://jira.corp.example")
     fetcher = _HttpFetcher(site, drip_server.url)
     start = time.monotonic()
-    with anyio.move_on_after(0.5):
-        await run_fetcher_call(fetcher.read)
+    async with anyio.create_task_group() as group:
+        group.start_soon(run_fetcher_call, fetcher.read)
+        assert await anyio.to_thread.run_sync(drip_server.first_byte.wait, budget(2))
+        group.cancel_scope.cancel()
     assert await anyio.to_thread.run_sync(fetcher.returned.wait, budget(10))
     assert time.monotonic() - start < budget(2.5)
 
@@ -574,19 +606,17 @@ async def test_fetcher_calls_do_not_draw_on_anyio_default_threads(
     release = threading.Event()
     trusted = _SiteFetcher("https://jira.corp.example", release)
     untrusted = _SiteFetcher("https://attacker.example:8441", release)
-    holding = threading.Event()
+    holding = anyio.Event()
 
     def hold_default_thread() -> None:
-        holding.set()
+        anyio.from_thread.run_sync(holding.set)
         release.wait(budget(5))
 
     async with anyio.create_task_group() as task_group:
         task_group.start_soon(anyio.to_thread.run_sync, hold_default_thread)
         try:
-            # The only default token is taken, so poll instead of a thread wait.
             with anyio.fail_after(budget(5)):
-                while not holding.is_set():
-                    await anyio.sleep(0.01)
+                await holding.wait()
             assert default.borrowed_tokens == 1
             with anyio.fail_after(budget(2)):
                 assert await run_fetcher_call(trusted.quick_call)

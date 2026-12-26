@@ -1,6 +1,7 @@
 """Unit tests for transport stdin monitoring behavior."""
 
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -124,10 +125,14 @@ if __name__ == "__main__":
             setup_signal_handlers,
         )
 
-        # These should work without issues for HTTP transports
+        signals = [signal.SIGINT, signal.SIGTERM]
+        if hasattr(signal, "SIGPIPE"):
+            signals.append(signal.SIGPIPE)
+        previous = {sig: signal.getsignal(sig) for sig in signals}
         try:
             setup_signal_handlers()
             ensure_clean_exit()
             print("Lifecycle module works correctly for HTTP transports")
-        except Exception as e:
-            pytest.fail(f"Lifecycle module failed: {e}")
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)

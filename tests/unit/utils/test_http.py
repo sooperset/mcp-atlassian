@@ -5,7 +5,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -15,6 +15,7 @@ import requests
 from requests import Response
 from requests.adapters import HTTPAdapter
 from requests.sessions import Session
+from urllib3.response import GzipDecoder
 from urllib3.util.retry import Retry
 from urllib3.util.ssltransport import SSLTransport
 
@@ -44,7 +45,13 @@ pytestmark = pytest.mark.usefixtures("loopback_server")
 
 
 @pytest.fixture(autouse=True)
-def _reset_state():
+def _reset_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    for name in (
+        "ATLASSIAN_MAX_CONCURRENT_REQUESTS",
+        "ATLASSIAN_REQUESTS_PER_SECOND",
+        "ATLASSIAN_CIRCUIT_BREAKER_THRESHOLD",
+    ):
+        monkeypatch.delenv(name, raising=False)
     _reset_concurrency_semaphore_for_tests()
     _reset_rate_limit_bucket_for_tests()
     _reset_circuit_breaker_for_tests()
@@ -57,6 +64,7 @@ def _reset_state():
 def _new_session() -> Session:
     """Fresh Session with default adapters mounted."""
     s = Session()
+    s.trust_env = False
     assert s.adapters
     return s
 
@@ -263,12 +271,14 @@ class _ScriptedServer:
                 pass
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = False
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/rest/api/2/x"
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
 
     def close(self) -> None:
         self.httpd.shutdown()
+        self.thread.join()
         self.httpd.server_close()
 
 
@@ -309,7 +319,6 @@ def _clear_retry_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _retrying_session() -> Session:
     session = _new_session()
-    session.trust_env = False  # ignore any proxy env in the test runner
     configure_retry(session, service="Test")
     return session
 
@@ -1031,6 +1040,23 @@ def test_concurrency_cap_is_per_upstream(monkeypatch: pytest.MonkeyPatch):
         holder.join(5)
 
 
+def _watch_for_permit(monkeypatch: pytest.MonkeyPatch, url: str) -> threading.Event:
+    """Signal when the second call reaches the first call's held permit."""
+    sem = http_module._concurrency_semaphores.get(http_module.upstream_key(url))
+    assert sem is not None
+    acquire = sem.acquire
+    waiting = threading.Event()
+
+    def observe(*, timeout: float | None = None) -> bool:
+        if acquire(blocking=False):
+            return True
+        waiting.set()
+        return acquire(timeout=timeout)
+
+    monkeypatch.setattr(sem, "acquire", observe)
+    return waiting
+
+
 def test_concurrency_cap_still_applies_within_one_upstream(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -1043,11 +1069,14 @@ def test_concurrency_cap_still_applies_within_one_upstream(
     holder.start()
     try:
         assert entered.wait(5)
+        waiting = _watch_for_permit(monkeypatch, url)
         done = _in_thread(lambda: session.get(url))
-        assert not done.wait(0.3)
+        assert waiting.wait(2)
+        assert not done.is_set()
     finally:
         release.set()
         holder.join(5)
+    assert done.wait(2)
 
 
 def test_call_waiting_for_a_concurrency_permit_stops_when_aborted(
@@ -1072,8 +1101,10 @@ def test_call_waiting_for_a_concurrency_permit_stops_when_aborted(
 
     try:
         assert entered.wait(5)
+        waiting = _watch_for_permit(monkeypatch, url)
         done = _in_thread(waiting_call)
-        assert not done.wait(0.2), "the second call did not wait for the permit"
+        assert waiting.wait(2), "the second call did not wait for the permit"
+        assert not done.is_set()
         budget.abort()
         assert done.wait(2), "the aborted call kept waiting for the permit"
         assert len(raised) == 1
@@ -1164,20 +1195,25 @@ class _KeepAliveServer:
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.bind(("127.0.0.1", 0))
         self._sock.listen(8)
+        self._sock.settimeout(0.05)
         self.url = f"http://127.0.0.1:{self._sock.getsockname()[1]}/"
-        threading.Thread(target=self._accept, daemon=True).start()
+        self._handlers: list[tuple[socket.socket, threading.Thread]] = []
+        self._thread = threading.Thread(target=self._accept, daemon=True)
+        self._thread.start()
 
     def _accept(self) -> None:
-        number = 0
-        while True:
+        while len(self._handlers) < len(self.arrived):
             try:
                 conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 return
-            threading.Thread(
-                target=self._serve, args=(conn, number), daemon=True
-            ).start()
-            number += 1
+            handler = threading.Thread(
+                target=self._serve, args=(conn, len(self._handlers))
+            )
+            self._handlers.append((conn, handler))
+            handler.start()
 
     def _serve(self, conn: socket.socket, number: int) -> None:
         with conn:
@@ -1206,6 +1242,13 @@ class _KeepAliveServer:
         for event in self.respond:
             event.set()
         self._sock.close()
+        self._thread.join(5)
+        assert not self._thread.is_alive()
+        for conn, handler in self._handlers:
+            with suppress(OSError):
+                conn.shutdown(socket.SHUT_RDWR)
+            handler.join(5)
+            assert not handler.is_alive()
 
 
 def test_abort_leaves_a_connection_another_call_took_over_alone(
@@ -1213,7 +1256,7 @@ def test_abort_leaves_a_connection_another_call_took_over_alone(
 ):
     """Stopping one call does not break a call that reuses its pooled connection."""
     server = _KeepAliveServer(requests=2)
-    session = Session()
+    session = _new_session()
     # One pooled connection, so the second call waits for the first one's.
     session.mount("http://", HTTPAdapter(pool_maxsize=1, pool_block=True))
     configure_default_timeout(session, 10)
@@ -1228,10 +1271,7 @@ def test_abort_leaves_a_connection_another_call_took_over_alone(
         except Exception as exc:  # noqa: BLE001 - checked below
             results[name] = exc
 
-    # The first call hands its connection back (untrack) and the second call
-    # takes it from the pool (track); each step is recorded as an event.
-    handing_back = threading.Event()
-    taken_over = threading.Event()
+    blocked = threading.Event()
     handed: list[object] = []
     taken: list[object] = []
     real_track = CallBudget.track
@@ -1241,13 +1281,11 @@ def test_abort_leaves_a_connection_another_call_took_over_alone(
         real_track(self, conn)
         if self is not results.get("budget"):
             taken.append(conn)
-            taken_over.set()
 
     def untrack(self: CallBudget, conn: object) -> None:
+        real_untrack(self, conn)
         if self is results.get("budget"):
             handed.append(conn)
-            handing_back.set()
-        real_untrack(self, conn)
 
     monkeypatch.setattr(CallBudget, "track", track)
     monkeypatch.setattr(CallBudget, "untrack", untrack)
@@ -1259,32 +1297,48 @@ def test_abort_leaves_a_connection_another_call_took_over_alone(
         assert server.arrived[0].wait(5)
         second.start()
         real_shutdown = socket.socket.shutdown
+        abort_thread = threading.current_thread()
+        budget = results["budget"]
+        assert isinstance(budget, CallBudget)
+        lock = budget._lock
+
+        class ObservedLock:
+            def __enter__(self) -> None:
+                if not lock.acquire(blocking=False):
+                    blocked.set()
+                    lock.acquire()
+
+            def __exit__(self, *args: object) -> None:
+                lock.release()
 
         def shutdown_during_handover(sock: socket.socket, how: int) -> None:
+            # A server finishing an unrelated response also calls shutdown.
+            if (
+                threading.current_thread() is not abort_thread
+                or how != socket.SHUT_RDWR
+            ):
+                return real_shutdown(sock, how)
             # Let the first call finish while the abort is under way, so it
             # tries to hand its connection back before the socket is shut down.
             server.respond[0].set()
-            results["handing_back"] = handing_back.wait(5)
-            # The hand-back must wait for the abort. Without that, the second
-            # call takes the connection here; the short wait only gives a
-            # broken hand-back the time to show up.
-            results["taken_during_abort"] = taken_over.wait(0.5)
+            results["blocked"] = blocked.wait(5)
+            results["released_during_abort"] = bool(handed or taken)
             real_shutdown(sock, how)
             server.respond[1].set()
 
-        monkeypatch.setattr(socket.socket, "shutdown", shutdown_during_handover)
-        budget = results["budget"]
-        assert isinstance(budget, CallBudget)
-        budget.abort()
+        monkeypatch.setattr(budget, "_lock", ObservedLock())
+        with monkeypatch.context() as patched:
+            patched.setattr(socket.socket, "shutdown", shutdown_during_handover)
+            budget.abort()
         first.join(5)
         second.join(5)
     finally:
+        session.close()
         server.close()
-    assert results["handing_back"] is True
-    assert results["taken_during_abort"] is False
+    assert results["blocked"] is True
+    assert results["released_during_abort"] is False
     # The second call got the very connection the first one handed back,
     # found its socket shut down, reopened it and got its answer.
-    assert taken_over.is_set()
     assert handed and taken and taken[0] is handed[0]
     assert server.arrived[1].is_set()
     assert server.conns == [0, 1]
@@ -1410,10 +1464,17 @@ class _ReplayServer:
     def __init__(self, responses: list[tuple[int, dict[str, str], bytes]]) -> None:
         script = list(responses)
         self.paths: list[str] = []
+        self._connections: list[socket.socket] = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+
+            def handle(self) -> None:
+                outer._connections.append(self.connection)
+                # Refusing a partial response closes the client mid-transfer.
+                with suppress(ConnectionResetError):
+                    super().handle()
 
             def do_GET(self) -> None:  # noqa: N802
                 outer.paths.append(self.path)
@@ -1433,13 +1494,18 @@ class _ReplayServer:
                 pass
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._server.daemon_threads = True
+        self._server.daemon_threads = False
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
     def close(self) -> None:
         self._server.shutdown()
+        self._thread.join()
+        # Wake keep-alive readers before server_close joins the request threads.
+        for conn in self._connections:
+            with suppress(OSError):
+                conn.shutdown(socket.SHUT_RDWR)
         self._server.server_close()
 
 
@@ -1496,7 +1562,7 @@ def _capped_session(
     monkeypatch.setenv("ATLASSIAN_RETRY_TOTAL", str(retries))
     monkeypatch.setenv("ATLASSIAN_RETRY_BACKOFF", "0.01")
     monkeypatch.setenv("JIRA_URL", server_url)
-    session = Session()
+    session = _new_session()
     mount_ssrf_pinning(session, server_url)
     configure_retry(session, service="Jira")
     configure_default_timeout(session, 10, service="Jira")
@@ -1663,17 +1729,34 @@ def _empty_gzip_blocks_compressed(megabytes: int) -> bytes:
     return outer_head + head + body * megabytes
 
 
-@contextmanager
-def _peak_memory():
+def _decoder_peak(
+    monkeypatch: pytest.MonkeyPatch,
+    scripted: Callable[..., _ReplayServer],
+    encoding: str,
+    warmup: bytes,
+    wire: bytes,
+) -> int:
     import tracemalloc
 
-    result = {}
-    tracemalloc.start()
-    try:
-        yield result
-    finally:
-        result["peak"] = tracemalloc.get_traced_memory()[1]
-        tracemalloc.stop()
+    server = scripted(
+        [(200, {"Content-Encoding": encoding}, body) for body in (warmup, wire)]
+    )
+    url = f"{server.url}/rest/api/2/search"
+    with _capped_session(monkeypatch, server.url) as session:
+        monkeypatch.setenv("ATLASSIAN_MAX_RESPONSE_BYTES", str(1 << 30))
+        # Keep coverage's first-use allocations outside the decoder measurement.
+        assert session.get(url).content == b""
+        tracing = tracemalloc.is_tracing()
+        if not tracing:
+            tracemalloc.start()
+        try:
+            baseline = tracemalloc.get_traced_memory()[0]
+            tracemalloc.reset_peak()
+            assert session.get(url).content == b""
+            return tracemalloc.get_traced_memory()[1] - baseline
+        finally:
+            if not tracing:
+                tracemalloc.stop()
 
 
 @pytest.mark.security_regression
@@ -1685,31 +1768,21 @@ def test_deflate_body_without_output_keeps_little_in_memory(
 ):
     """urllib3 keeps every deflate byte until the first decoded byte, so a
     stream of empty blocks would be held in full, past the limit."""
+    warmup = _empty_deflate_blocks(1)
     wire = _empty_deflate_blocks(800_000)  # 4 MB, decodes to nothing
     if encoding == "deflate, gzip":
-        wire = _gzip(wire)
-    server = scripted([(200, {"Content-Encoding": encoding}, wire)])
-    session = _capped_session(monkeypatch, server.url)
-    # A limit far above the body, so only the decoder's own memory is measured.
-    monkeypatch.setenv("ATLASSIAN_MAX_RESPONSE_BYTES", str(1 << 30))
-    with _peak_memory() as memory:
-        response = session.get(f"{server.url}/rest/api/2/search")
-        assert response.content == b""
-    assert memory["peak"] < 8 * _CAP
+        warmup, wire = _gzip(warmup), _gzip(wire)
+    assert _decoder_peak(monkeypatch, scripted, encoding, warmup, wire) < 8 * _CAP
 
 
 @pytest.mark.security_regression
 def test_middle_decoding_step_keeps_little_in_memory(monkeypatch, scripted):
     """With three gzip layers, urllib3 feeds the middle layer faster than its
     limited output lets it consume, so its unread input piles up."""
-    inner = _empty_gzip_blocks_compressed(200)
-    server = scripted([(200, {"Content-Encoding": "gzip, gzip, gzip"}, _gzip(inner))])
-    session = _capped_session(monkeypatch, server.url)
-    monkeypatch.setenv("ATLASSIAN_MAX_RESPONSE_BYTES", str(1 << 30))
-    with _peak_memory() as memory:
-        response = session.get(f"{server.url}/rest/api/2/search")
-        assert response.content == b""
-    assert memory["peak"] < 4 * _CAP
+    warmup = _gzip(_empty_gzip_blocks_compressed(1))
+    wire = _gzip(_empty_gzip_blocks_compressed(200))
+    peak = _decoder_peak(monkeypatch, scripted, "gzip, gzip, gzip", warmup, wire)
+    assert peak < 4 * _CAP
 
 
 def test_deflate_without_zlib_header_still_decodes(monkeypatch, scripted):
@@ -1786,19 +1859,51 @@ def test_refused_retry_body_returns_its_connection_to_the_pool(
 _NESTED = {"Content-Encoding": "gzip, gzip, gzip"}
 
 
+def _stop_during_decode(
+    monkeypatch: pytest.MonkeyPatch, stop: Callable[[], None]
+) -> None:
+    """Trigger the stop after real gzip work, before another step can run."""
+    decompress: Callable[..., bytes] = GzipDecoder.decompress
+    # Let one output through so the chunked reader records a partial body.
+    outputs = 0
+
+    def decode(self: GzipDecoder, data: bytes, max_length: int = -1) -> bytes:
+        nonlocal outputs
+        assert outputs < 2, "decoder continued after the call stopped"
+        output = decompress(self, data, max_length)
+        if output:
+            outputs += 1
+            if outputs == 2:
+                stop()
+        return output
+
+    monkeypatch.setattr(GzipDecoder, "decompress", decode)
+
+
+@pytest.fixture
+def decoding_budget(monkeypatch: pytest.MonkeyPatch) -> CallBudget:
+    """Connection setup must not consume the deadline under test."""
+    budget = CallBudget()
+
+    def expire() -> None:
+        budget.deadline = time.monotonic()
+
+    _stop_during_decode(monkeypatch, expire)
+    return budget
+
+
 @pytest.mark.security_regression
 def test_nested_body_that_decodes_to_nothing_stops_at_the_deadline(
-    monkeypatch, scripted
+    monkeypatch, scripted, decoding_budget
 ):
     """A 1.6 KB body whose middle step expands to 200 MB and decodes to
     nothing is worked through only until the call's deadline."""
     server = scripted([(200, _NESTED, _gzip(_empty_gzip_blocks_compressed(200)))])
     session = _capped_session(monkeypatch, server.url)
-    budget = CallBudget(deadline=time.monotonic() + 0.1)
-    started = time.monotonic()
-    with pytest.raises(TimeoutError):
-        budget.run(lambda: session.get(f"{server.url}/rest/api/2/search"))
-    assert time.monotonic() - started < 0.5
+    with pytest.raises(TimeoutError, match="past its deadline"):
+        decoding_budget.run(lambda: session.get(f"{server.url}/rest/api/2/search"))
+    assert decoding_budget.deadline is not None
+    assert time.monotonic() - decoding_budget.deadline < 0.5
 
 
 def _gzip_flushed(data: bytes, level: int, every: int) -> bytes:
@@ -1849,14 +1954,22 @@ def test_decoding_stops_when_the_call_is_aborted(monkeypatch, scripted):
         except BaseException as exc:  # noqa: BLE001 - reported to the test
             outcome["error"] = exc
 
+    decoding = threading.Event()
+    resume = threading.Event()
+
+    def pause() -> None:
+        decoding.set()
+        assert resume.wait(5)
+
+    _stop_during_decode(monkeypatch, pause)
     thread = threading.Thread(target=call, daemon=True)
     thread.start()
-    deadline = time.monotonic() + 5
-    while not server.paths and time.monotonic() < deadline:
-        time.sleep(0.005)
-    time.sleep(0.05)
-    budget.abort()
-    thread.join(0.5)
+    try:
+        assert decoding.wait(5)
+        budget.abort()
+    finally:
+        resume.set()
+        thread.join(0.5)
     assert not thread.is_alive(), "decoding went on after the call was aborted"
     assert isinstance(outcome.get("error"), UpstreamCallAborted)
     # The connection went back to the one-slot pool.
@@ -1865,13 +1978,12 @@ def test_decoding_stops_when_the_call_is_aborted(monkeypatch, scripted):
 
 
 @pytest.mark.security_regression
-def test_decoding_stops_at_the_call_deadline(monkeypatch, scripted):
+def test_decoding_stops_at_the_call_deadline(monkeypatch, scripted, decoding_budget):
     server, session = _slow_to_decode_session(monkeypatch, scripted)
-    budget = CallBudget(deadline=time.monotonic() + 0.2)
-    started = time.monotonic()
-    with pytest.raises(TimeoutError):
-        budget.run(lambda: session.get(f"{server.url}/rest/api/2/search"))
-    assert time.monotonic() - started < 1.0
+    with pytest.raises(TimeoutError, match="past its deadline"):
+        decoding_budget.run(lambda: session.get(f"{server.url}/rest/api/2/search"))
+    assert decoding_budget.deadline is not None
+    assert time.monotonic() - decoding_budget.deadline < 1.0
 
 
 class _UnboundedBrotli:
@@ -1958,6 +2070,7 @@ class _DripServer:
                 self.send_response(200)
                 for name, value in headers.items():
                     self.send_header(name, value)
+                self.close_connection = True
                 if not chunked:
                     total = sum(len(p) for p in pieces)
                     self.send_header("Content-Length", str(total))
@@ -1979,19 +2092,21 @@ class _DripServer:
                 pass
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._server.daemon_threads = True
+        self._server.daemon_threads = False
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
-        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
 
     def close(self) -> None:
         self._server.shutdown()
+        self._thread.join()
         self._server.server_close()
 
 
 @pytest.mark.security_regression
 @pytest.mark.parametrize("framing", ["length", "chunked"])
 def test_body_still_arriving_after_the_deadline_is_not_read_on(
-    monkeypatch, body_meter, framing
+    monkeypatch, body_meter, framing, decoding_budget
 ):
     """Once the deadline passes, the read stops at the next piece instead of
     reading the rest of the body before reporting it."""
@@ -2006,11 +2121,10 @@ def test_body_still_arriving_after_the_deadline_is_not_read_on(
     try:
         session = _capped_session(monkeypatch, server.url)
         monkeypatch.setenv("ATLASSIAN_MAX_RESPONSE_BYTES", str(1 << 30))
-        budget = CallBudget(deadline=time.monotonic() + 0.2)
-        started = time.monotonic()
-        with pytest.raises(TimeoutError):
-            budget.run(lambda: session.get(f"{server.url}/rest/api/2/search"))
-        assert time.monotonic() - started < 0.6
+        with pytest.raises(TimeoutError, match="past its deadline"):
+            decoding_budget.run(lambda: session.get(f"{server.url}/rest/api/2/search"))
+        assert decoding_budget.deadline is not None
+        assert time.monotonic() - decoding_budget.deadline < 0.6
         assert server.sent < len(pieces) // 2
         assert body_meter[0] < len(wire) // 2
     finally:
