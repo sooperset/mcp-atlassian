@@ -32,7 +32,18 @@ def _response(request: requests.PreparedRequest) -> Any:
     response.request = request
     response.headers["Content-Type"] = "application/json"
     response._content = json.dumps(
-        {"values": [], "issues": [], "total": 0, "id": 1, "name": "s"}
+        {
+            "values": [],
+            "issues": [],
+            "fields": {"attachment": []},
+            "watchers": [],
+            "worklogs": [],
+            "transitions": [],
+            "issueLinkTypes": [],
+            "total": 0,
+            "id": 1,
+            "name": "s",
+        }
     ).encode()
     return response
 
@@ -550,3 +561,75 @@ def test_jira_library_call_encodes_key(
     _run_with(make, call, _ID)
     assert _sent(wire, method, expected.format(id=_ENC)), wire
     assert not any("/zz" in p for _, p in wire), wire
+
+
+@pytest.mark.parametrize("make", [_cloud_basic, _server_pat])
+def test_agile_routes_for_both_deployments(wire: Sent, make: Make) -> None:
+    fetcher = make()
+    assert fetcher.get_all_agile_boards_model() == []
+    assert fetcher.get_all_sprints_from_board_model("1") == []
+    fetcher.create_sprint(
+        "1", "Future", "2099-05-01T00:00:00.000Z", "2099-05-14T00:00:00.000Z"
+    )
+    fetcher.update_sprint("1", "s", None, None, None, None)
+    fetcher.add_issues_to_sprint("1", ["PROJ-1"])
+    fetcher.move_issues_to_backlog(["PROJ-1"])
+    assert [(method, path.split("?")[0]) for method, path in wire] == [
+        ("GET", "/rest/agile/1.0/board"),
+        ("GET", "/rest/agile/1.0/board/1/sprint"),
+        ("POST", "/rest/agile/1.0/sprint"),
+        ("POST", "/rest/agile/1.0/sprint/1"),
+        ("POST", "/rest/agile/1.0/sprint/1/issue"),
+        ("POST", "/rest/agile/1.0/backlog/issue"),
+    ]
+
+
+def test_dc_issue_routes(wire: Sent) -> None:
+    fetcher = _server_pat()
+    issue = f"{_API}/issue/PROJ-1"
+    fetcher.add_watcher("PROJ-1", "alice")
+    fetcher.get_issue_watchers("PROJ-1")
+    fetcher.get_worklogs("PROJ-1")
+    fetcher.get_issue_attachment_contents("PROJ-1")
+    assert fetcher.get_issue_attachments("PROJ-2") == []
+    assert ("GET", f"{_API}/issue/PROJ-2?fields=attachment") in wire
+    fetcher.get_available_transitions("PROJ-1")
+    fetcher.delete_issue("PROJ-1")
+    assert _sent(wire, "POST", f"{issue}/watchers")
+    assert _sent(wire, "GET", f"{issue}/watchers")
+    assert _sent(wire, "GET", f"{issue}/worklog")
+    assert _sent(wire, "GET", issue)
+    assert _sent(wire, "GET", f"{issue}/transitions")
+    assert _sent(wire, "DELETE", issue)
+
+
+def test_dc_issue_link_routes(wire: Sent) -> None:
+    fetcher = _server_pat()
+    fetcher.get_issue_link_types()
+    fetcher.create_issue_link(
+        {
+            "type": {"name": "Duplicate"},
+            "inwardIssue": {"key": "PROJ-1"},
+            "outwardIssue": {"key": "PROJ-2"},
+        }
+    )
+    fetcher.remove_issue_link("1")
+    assert _sent(wire, "GET", f"{_API}/issueLinkType")
+    assert _sent(wire, "POST", f"{_API}/issueLink")
+    assert _sent(wire, "DELETE", f"{_API}/issueLink/1")
+
+
+def test_cloud_project_routes(wire: Sent) -> None:
+    fetcher = _cloud_basic()
+    fetcher.get_all_projects()
+    fetcher.create_project_version("PROJ", "v1")
+    assert _sent(wire, "GET", f"{_API}/project/search")
+    assert _sent(wire, "POST", f"{_API}/version")
+
+
+@pytest.mark.parametrize(
+    "method", ["get_project_epic_hierarchy", "get_cross_project_dependencies"]
+)
+def test_dc_project_analysis_uses_offset_search(wire: Sent, method: str) -> None:
+    getattr(_server_pat(), method)("PROJ")
+    assert _sent(wire, "GET", f"{_API}/search")

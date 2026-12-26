@@ -117,17 +117,25 @@ def test_project_key_is_case_insensitive() -> None:
         ("ensure_board_allowed", {"rest/agile/1.0/board/5": {"location": {}}}),
     ],
 )
+@pytest.mark.parametrize(
+    "url", ["https://example.atlassian.net", "https://dc.example.com"]
+)
 def test_indirect_identifiers_resolve_to_their_project(
-    method: str, responses: dict[str, Any]
+    method: str, responses: dict[str, Any], url: str
 ) -> None:
     fetcher = _fetcher()
+    fetcher.config.url = url
     fetcher.jira.get.side_effect = lambda path: responses[path]
     with pytest.raises(ScopeViolationError):
         getattr(fetcher, method)("5")
 
 
-def test_issue_link_requires_both_ends_allowed() -> None:
+@pytest.mark.parametrize(
+    "url", ["https://example.atlassian.net", "https://dc.example.com"]
+)
+def test_issue_link_requires_both_ends_allowed(url: str) -> None:
     fetcher = _fetcher()
+    fetcher.config.url = url
     fetcher.jira.get.return_value = {
         "inwardIssue": {"key": "ALLOWED-1"},
         "outwardIssue": {"key": "SECRET-1"},
