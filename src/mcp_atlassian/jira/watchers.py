@@ -49,17 +49,53 @@ class WatchersMixin(JiraClient):
             "watchers": watchers,
         }
 
+    def _cloud_watcher_id(self, identifier: str) -> str:
+        """Only subscribe a single exact match, never a partial search hit."""
+        value = identifier.strip()
+        by_name = value.startswith("name=")
+        if by_name:
+            value = value.removeprefix("name=").strip()
+        if not value:
+            raise ValueError("A watcher account ID, email or name is required.")
+
+        # Account IDs may contain colons and can look like single-word names.
+        email = not by_name and "@" in value
+        if not by_name and not email and not any(char.isspace() for char in value):
+            return value
+
+        users = self.jira.user_find_by_user_string(query=value, start=0, limit=50)
+        matches: set[str] = set()
+        # A full page may hide another user with the same display name.
+        if isinstance(users, list) and len(users) < 50:
+            field = "emailAddress" if email else "displayName"
+            for user in users:
+                if not isinstance(user, dict):
+                    continue
+                label = user.get(field)
+                account = user.get("accountId")
+                if isinstance(label, str) and label.casefold() == value.casefold():
+                    if not isinstance(account, str) or not account.strip():
+                        raise ValueError("Matching watcher has no account ID.")
+                    matches.add(account.strip())
+        if len(matches) != 1:
+            raise ValueError("Cannot identify one watcher. Supply an account ID.")
+        return matches.pop()
+
     def add_watcher(self, issue_key: str, user_identifier: str) -> dict[str, Any]:
         """Add a user as a watcher to an issue.
 
         Args:
             issue_key: The issue key (e.g. 'PROJ-123').
-            user_identifier: Account ID (Cloud) or username (Server/DC).
+            user_identifier: Cloud account ID, email, exact display name
+                (prefix a single word with `name=`), or Server/DC username.
 
         Returns:
             Success confirmation dictionary.
         """
-        self.jira.issue_add_watcher(path_segment(issue_key), user_identifier)
+        user = user_identifier
+        if self.config.is_cloud:
+            user = self._cloud_watcher_id(user_identifier)
+        self.jira.issue_add_watcher(path_segment(issue_key), user)
         return {
             "success": True,
             "message": (f"User '{user_identifier}' added as watcher to {issue_key}"),

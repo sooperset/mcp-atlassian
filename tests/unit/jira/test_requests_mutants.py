@@ -237,9 +237,19 @@ def test_sprint_search_error_preserves_the_cause(jira_fetcher: JiraFetcher) -> N
     assert error.value.__cause__ is cause
 
 
-def test_board_search_error_preserves_the_cause(jira_fetcher: JiraFetcher) -> None:
+@pytest.mark.parametrize(
+    ("url", "client_method"),
+    [
+        ("https://test.atlassian.net", "get"),
+        ("https://jira.example.com", "get_issues_for_board"),
+    ],
+)
+def test_board_search_error_preserves_the_cause(
+    jira_fetcher: JiraFetcher, url: str, client_method: str
+) -> None:
     cause = ValueError("unavailable")
-    jira_fetcher.jira.get_issues_for_board.side_effect = cause
+    jira_fetcher.config.url = url
+    getattr(jira_fetcher.jira, client_method).side_effect = cause
     with pytest.raises(Exception) as error:
         jira_fetcher.get_board_issues("7", "project = SUP")
     assert str(error.value) == "Error searching issues for board with JQL unavailable"

@@ -90,7 +90,7 @@ _CASES = [
     pytest.param(
         lambda f, i: f.get_board_issues(i, "project = PROJ"),
         "GET",
-        "/rest/agile/1.0/board/{id}/issue",
+        "/rest/software/1.0/board/{id}/issue",
         id="board_issues",
     ),
     pytest.param(
