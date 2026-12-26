@@ -38,6 +38,7 @@ from fastmcp import settings as fastmcp_settings
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
+from mcp_atlassian.exceptions import MissingServiceConfigurationError
 from mcp_atlassian.utils.env import is_env_truthy
 from mcp_atlassian.utils.lifecycle import (
     ensure_clean_exit,
@@ -738,6 +739,8 @@ def main(
                 f"Running server for {final_transport} transport without stdin monitoring"
             )
             asyncio.run(main_mcp.run_async(**run_kwargs))
+    except MissingServiceConfigurationError as e:
+        raise click.ClickException(str(e)) from e
     except (KeyboardInterrupt, SystemExit) as e:
         logger.info(f"Server shutdown initiated: {type(e).__name__}")
     except Exception as e:

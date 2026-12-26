@@ -28,6 +28,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mcp_atlassian.confluence.config import ConfluenceConfig
+from mcp_atlassian.exceptions import MissingServiceConfigurationError
 from mcp_atlassian.jira.config import JiraConfig
 from mcp_atlassian.servers.async_utils import (
     URL_CHECK_BUSY_MESSAGE,
@@ -266,6 +267,19 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
     """Custom FastMCP server class for Atlassian integration with tool filtering."""
 
     _active_streamable_http_path: str | None = None
+
+    async def run_stdio_async(
+        self,
+        show_banner: bool = True,
+        log_level: str | None = None,
+        stateless: bool = False,
+    ) -> None:
+        """Require a service on stdio, where clients cannot send HTTP auth headers."""
+        if not any(get_available_services().values()):
+            raise MissingServiceConfigurationError(
+                "Set JIRA_URL or CONFLUENCE_URL and the corresponding credentials."
+            )
+        await super().run_stdio_async(show_banner, log_level, stateless)
 
     @staticmethod
     def _normalize_http_path(path: str) -> str:
