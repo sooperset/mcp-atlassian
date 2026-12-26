@@ -215,7 +215,7 @@ def _warn_unrestricted_header_urls() -> None:
     Over HTTP, callers can name their own Jira/Confluence URL through
     ``X-Atlassian-Jira-Url`` / ``X-Atlassian-Confluence-Url`` (header-based
     PAT). Without ``MCP_ALLOWED_URL_DOMAINS`` any public host is accepted.
-    The allowlist becomes mandatory in v0.25.
+    A later minor release will make the allowlist mandatory.
     """
     if os.getenv("MCP_ALLOWED_URL_DOMAINS", "").strip():
         return
@@ -224,7 +224,8 @@ def _warn_unrestricted_header_urls() -> None:
         "X-Atlassian-Jira-Url / X-Atlassian-Confluence-Url headers pointing at "
         "any public host. Set it to the domains your users connect to, e.g. "
         "MCP_ALLOWED_URL_DOMAINS=atlassian.net,jira.example.com. It will be "
-        "required for HTTP transports with header-based URLs in v0.25."
+        "required for HTTP transports with header-based URLs in a later minor "
+        "release."
     )
 
 
