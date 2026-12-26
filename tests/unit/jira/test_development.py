@@ -1,5 +1,6 @@
 """Tests for Jira development information operations."""
 
+from typing import Any
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -333,10 +334,18 @@ class TestDevelopmentMixin:
             },
         ]
 
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net", "https://dc.example.com"]
+    )
     def test_get_issues_development_info_success(
-        self, development_mixin, mock_dev_status_response
-    ):
+        self,
+        development_mixin: DevelopmentMixin,
+        mock_dev_status_response: dict[str, Any],
+        url: str,
+    ) -> None:
         """Test batch retrieval of development info for multiple issues."""
+        development_mixin.config.url = url
+        development_mixin.jira.url = url
         development_mixin.jira.get_issue.return_value = {
             "id": "12345",
             "key": "TEST-123",
@@ -352,6 +361,9 @@ class TestDevelopmentMixin:
         )
 
         assert len(results) == 2
+        assert development_mixin.jira._session.get.call_args.args[0] == (
+            f"{url}/rest/dev-status/1.0/issue/detail"
+        )
         # Each result has its own issue_key from the input list
         assert results[0]["issue_key"] == "TEST-123"
         assert results[1]["issue_key"] == "TEST-456"
@@ -626,6 +638,7 @@ class TestDevelopmentMixin:
 
     def test_discover_application_types_returns_sorted_list(self, development_mixin):
         """Test discovery returns deterministic, case-correct application types."""
+        development_mixin.config.url = "https://dc.example.com"
         mock_response = MagicMock(status_code=200)
         mock_response.json.return_value = {
             "summary": {

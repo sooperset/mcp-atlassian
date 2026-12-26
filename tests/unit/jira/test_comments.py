@@ -890,6 +890,7 @@ class TestCommentsMixin:
 
     def test_add_servicedesk_comment_404_is_strict(self, comments_mixin):
         """The ServiceDesk helper keeps raising its 404 error."""
+        comments_mixin.config.url = "https://dc.example.com"
         comments_mixin.jira.post.side_effect = Exception("404 Client Error: Not Found")
 
         with pytest.raises(Exception, match="not a JSM service desk issue"):
@@ -1195,6 +1196,7 @@ class TestInternalOnlyProjectsGuard:
 
     def test_edit_comment_internal_only_rejects_public_comment(self, guarded_mixin):
         """Listed project + currently-public target comment is rejected."""
+        guarded_mixin.config.url = "https://dc.example.com"
         guarded_mixin.jira.get.return_value = {"id": "5", "public": True}
         with pytest.raises(ValueError, match="PUBLIC"):
             guarded_mixin.edit_comment("CC-1", "5", "Updated text")
