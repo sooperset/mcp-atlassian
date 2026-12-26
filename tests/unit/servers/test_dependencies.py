@@ -418,6 +418,49 @@ class TestCreateUserConfigForFetcher:
         assert result_config.oauth_config.cloud_id == expected_cloud_id
         assert result_config.oauth_config.base_url == expected_base_url
 
+    @pytest.mark.parametrize("service", [JiraConfig, ConfluenceConfig])
+    def test_cloud_request_does_not_change_dc_defaults(
+        self, service: type[JiraConfig] | type[ConfluenceConfig]
+    ) -> None:
+        """A Cloud request and the next DC request have distinct destinations."""
+        site = "https://intranet.example.org"
+        defaults = service(
+            url=site,
+            auth_type="oauth",
+            oauth_config=OAuthConfig("", "", "", "", base_url=site),
+            custom_headers={"X-Local": "dc-only"},
+            passthrough_headers=["X-Gateway"],
+            ssl_verify=False,
+            client_cert="local.pem",
+            client_key="local.key",
+            client_key_password="test-only",
+            timeout=42,
+        )
+        credentials = {"oauth_access_token": "request-token"}
+        cloud = _create_user_config_for_fetcher(
+            defaults, "oauth", credentials, cloud_id="tenant-one"
+        )
+        local = _create_user_config_for_fetcher(defaults, "oauth", credentials)
+
+        assert cloud.is_cloud
+        assert local.url == defaults.url == site
+        if isinstance(cloud, JiraConfig):
+            assert cloud.url == "https://api.atlassian.com/ex/jira/tenant-one"
+        else:
+            assert cloud.url == ""
+        assert _validation_cache_scope(cloud) == "cloud-oauth\x00tenant-one"
+        assert cloud.oauth_config is not None and cloud.oauth_config.base_url is None
+        assert cloud.custom_headers is None and not cloud.passthrough_headers
+        assert cloud.ssl_verify and cloud.client_cert is None
+        assert cloud.client_key is None and cloud.client_key_password is None
+        assert local.client_key == "local.key"
+        assert local.client_key_password == "test-only"
+        assert cloud.timeout == local.timeout == 42
+        assert not local.is_cloud
+        assert _validation_cache_scope(local) == f"dc-oauth\x00{site}"
+        assert local.custom_headers == {"X-Local": "dc-only"}
+        assert not local.ssl_verify and local.client_cert == "local.pem"
+
     def test_multi_tenant_config_isolation(self):
         """Test that user configs are completely isolated from each other."""
         # Setup minimal base config
