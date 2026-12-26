@@ -456,6 +456,7 @@ def jira_sub_mcp() -> FastMCP:
     from src.mcp_atlassian.servers.jira import (
         add_comment,
         add_issues_to_sprint,
+        add_watcher,
         add_worklog,
         assign_issue,
         batch_create_issues,
@@ -466,6 +467,7 @@ def jira_sub_mcp() -> FastMCP:
         create_issue_link,
         create_remote_issue_link,
         create_sprint,
+        create_version,
         delete_issue,
         download_attachments,
         edit_comment,
@@ -504,6 +506,7 @@ def jira_sub_mcp() -> FastMCP:
         move_issue,
         move_issues_to_backlog,
         remove_issue_link,
+        remove_watcher,
         search,
         search_assignable_users,
         search_fields,
@@ -564,13 +567,16 @@ def jira_sub_mcp() -> FastMCP:
     jira_sub_mcp.add_tool(add_comment)
     jira_sub_mcp.add_tool(edit_comment)
     jira_sub_mcp.add_tool(add_worklog)
+    jira_sub_mcp.add_tool(add_watcher)
     jira_sub_mcp.add_tool(link_to_epic)
     jira_sub_mcp.add_tool(create_issue_link)
     jira_sub_mcp.add_tool(create_remote_issue_link)
     jira_sub_mcp.add_tool(remove_issue_link)
+    jira_sub_mcp.add_tool(remove_watcher)
     jira_sub_mcp.add_tool(transition_issue)
     jira_sub_mcp.add_tool(update_proforma_form_answers)
     jira_sub_mcp.add_tool(create_sprint)
+    jira_sub_mcp.add_tool(create_version)
     jira_sub_mcp.add_tool(update_sprint)
     jira_sub_mcp.add_tool(add_issues_to_sprint)
     jira_sub_mcp.add_tool(batch_create_versions)
@@ -5741,3 +5747,133 @@ async def test_schema_flag_matches_config_flag(monkeypatch, value, expected):
     described = await _markup_descriptions(monkeypatch, value)
     for field, description in described.items():
         assert ("wiki markup" in description) is expected, field
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("field", "identifier"), [("account_id", "712020:abc"), ("username", "alice")]
+)
+async def test_watcher_identifiers(
+    jira_client: Client, mock_jira_fetcher: MagicMock, field: str, identifier: str
+) -> None:
+    fetcher = mock_jira_fetcher
+    fetcher.config.is_cloud = field == "account_id"
+    fetcher.add_watcher.return_value = fetcher.remove_watcher.return_value = {
+        "success": True,
+        "user": identifier,
+    }
+    await jira_client.call_tool(
+        "jira_add_watcher", {"issue_key": "TEST-1", "user_identifier": identifier}
+    )
+    fetcher.add_watcher.assert_called_once_with("TEST-1", identifier)
+    response = await jira_client.call_tool(
+        "jira_remove_watcher", {"issue_key": "TEST-1", field: identifier}
+    )
+    assert fetcher.remove_watcher.call_args.kwargs[field] == identifier
+    assert isinstance(response.content[0], TextContent)
+    assert json.loads(response.content[0].text)["user"] == identifier
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("tool", "method", "args"),
+    [
+        ("get_agile_boards", "get_all_agile_boards_model", {"project_key": "TEST"}),
+        (
+            "get_sprints_from_board",
+            "get_all_sprints_from_board_model",
+            {"board_id": "1"},
+        ),
+        (
+            "get_board_issues",
+            "get_board_issues",
+            {"board_id": "1", "jql": "project = TEST"},
+        ),
+        ("get_sprint_issues", "get_sprint_issues", {"sprint_id": "2"}),
+    ],
+)
+async def test_agile_window(
+    jira_client: Client,
+    mock_jira_fetcher: MagicMock,
+    tool: str,
+    method: str,
+    args: dict[str, str],
+) -> None:
+    fetch = getattr(mock_jira_fetcher, method)
+    if tool.endswith("_issues"):
+        fetch.return_value.to_simplified_dict.return_value = {"issues": []}
+    else:
+        fetch.return_value = []
+    await jira_client.call_tool(f"jira_{tool}", {**args, "start_at": 7, "limit": 3})
+    assert fetch.call_args.kwargs["start"] == 7
+    assert fetch.call_args.kwargs["limit"] == 3
+    assert args.items() <= fetch.call_args.kwargs.items()
+
+
+@pytest.mark.anyio
+async def test_field_and_link_filters(
+    jira_client: Client, mock_jira_fetcher: MagicMock
+) -> None:
+    fetcher = mock_jira_fetcher
+    fetcher.search_fields.return_value = [{"id": "customfield_10000"}]
+    await jira_client.call_tool("jira_search_fields", {"keyword": "Points", "limit": 2})
+    fetcher.search_fields.assert_called_once_with("Points", limit=2, refresh=False)
+    link = MagicMock()
+    link.to_simplified_dict.return_value = {"name": "Blocks"}
+    fetcher.get_issue_link_types.return_value = [link]
+    response = await jira_client.call_tool(
+        "jira_get_link_types", {"name_filter": "clone"}
+    )
+    assert isinstance(response.content[0], TextContent)
+    assert json.loads(response.content[0].text) == []
+
+
+@pytest.mark.anyio
+async def test_issue_link_actions(
+    jira_client: Client, mock_jira_fetcher: MagicMock
+) -> None:
+    fetcher = mock_jira_fetcher
+    fetcher.link_issue_to_epic.return_value.to_simplified_dict.return_value = {
+        "key": "TEST-1"
+    }
+    fetcher.create_issue_link.return_value = {"id": "42"}
+    fetcher.remove_issue_link.return_value = {"success": True}
+    await jira_client.call_tool(
+        "jira_link_to_epic", {"issue_key": "TEST-1", "epic_key": "TEST-2"}
+    )
+    fetcher.link_issue_to_epic.assert_called_once_with("TEST-1", "TEST-2")
+    await jira_client.call_tool(
+        "jira_create_issue_link",
+        {
+            "link_type": "Blocks",
+            "inward_issue_key": "TEST-1",
+            "outward_issue_key": "TEST-3",
+        },
+    )
+    fetcher.create_issue_link.assert_called_once_with(
+        {
+            "type": {"name": "Blocks"},
+            "inwardIssue": {"key": "TEST-1"},
+            "outwardIssue": {"key": "TEST-3"},
+        }
+    )
+    await jira_client.call_tool("jira_remove_issue_link", {"link_id": "42"})
+    fetcher.remove_issue_link.assert_called_once_with("42")
+    await jira_client.call_tool("jira_delete_issue", {"issue_key": "TEST-1"})
+    fetcher.delete_issue.assert_called_once_with("TEST-1")
+
+
+@pytest.mark.anyio
+async def test_version_project_key(
+    jira_client: Client, mock_jira_fetcher: MagicMock
+) -> None:
+    mock_jira_fetcher.create_project_version.return_value = {"id": "51"}
+    result = await jira_client.call_tool(
+        "jira_create_version", {"project_key": "TEST", "name": "v1"}
+    )
+    assert (
+        mock_jira_fetcher.create_project_version.call_args.kwargs["project_key"]
+        == "TEST"
+    )
+    assert isinstance(result.content[0], TextContent)
+    assert json.loads(result.content[0].text)["id"] == "51"
