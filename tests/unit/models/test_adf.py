@@ -556,6 +556,35 @@ class TestMarkdownToAdf:
             }
         ]
 
+    @pytest.mark.parametrize(
+        ("markdown", "href", "title"),
+        [
+            (
+                "![alt](https://example.com/a(b).png)",
+                "https://example.com/a(b).png",
+                None,
+            ),
+            (
+                '![alt](https://example.com/d.png "Diagram")',
+                "https://example.com/d.png",
+                "Diagram",
+            ),
+            (
+                '![alt](https://example.com/a(b).png "Diagram (v2)")',
+                "https://example.com/a(b).png",
+                "Diagram (v2)",
+            ),
+        ],
+    )
+    def test_image_source_reads_like_a_link_target(
+        self, markdown: str, href: str, title: str | None
+    ) -> None:
+        """An image source may hold parentheses and carry a title, as a link's may."""
+        attrs = {"href": href} if title is None else {"href": href, "title": title}
+        assert markdown_to_adf(markdown)["content"][0]["content"] == [
+            {"type": "text", "text": "alt", "marks": [{"type": "link", "attrs": attrs}]}
+        ]
+
     def test_image_inside_text_and_list(self) -> None:
         """Images keep surrounding text and work in other blocks."""
         result = markdown_to_adf(

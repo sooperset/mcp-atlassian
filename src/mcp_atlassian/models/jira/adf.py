@@ -150,12 +150,9 @@ class _InlineScanner:
                 return _InlineMatch(start, close + 2, strike_inner=text[body:close])
         return None
 
-    def _link(self, start: int) -> _InlineMatch | None:
+    def _link_target(self, href: int) -> tuple[int, str, str | None] | None:
+        """Parse a link body at ``href``: its closing paren, href and title."""
         text = self.text
-        close = self._close("]", start + 1)
-        if close < 0 or not text.startswith("(", close + 1):
-            return None
-        href = close + 2
         if (end := self._close(")", href)) < 0:
             return None
         end = link_target_end(text, href, end)
@@ -171,12 +168,22 @@ class _InlineScanner:
                 link_href = cut["href"]
                 link_title = text[href + cut.start("title") : title_end + 1]
                 end = tail.end() - 1
+        return end, link_href, link_title[1:-1] if link_title else None
+
+    def _link(self, start: int) -> _InlineMatch | None:
+        text = self.text
+        close = self._close("]", start + 1)
+        if close < 0 or not text.startswith("(", close + 1):
+            return None
+        if (target := self._link_target(close + 2)) is None:
+            return None
+        end, link_href, link_title = target
         return _InlineMatch(
             start,
             end + 1,
             link_text=text[start + 1 : close],
             link_href=link_href,
-            link_title=link_title[1:-1] if link_title else None,
+            link_title=link_title,
         )
 
     def _image(self, start: int) -> _InlineMatch | None:
@@ -187,21 +194,19 @@ class _InlineScanner:
         close = self._next("]", start + 2)
         if close < 0 or not text.startswith("(", close + 1):
             return None
-        src = close + 2
-        if (end := self._close(")", src)) < 0:
+        # The body reads as a link's does: the source, then an optional title.
+        if (target := self._link_target(close + 2)) is None:
             return None
+        end, image_src, image_title = target
         # The source cannot hold whitespace.
-        spaces = self._positions.get(" ")
-        if spaces is None:
-            spaces = self._positions[" "] = [m.start() for m in _SPACE.finditer(text)]
-        index = bisect.bisect_left(spaces, src)
-        if index < len(spaces) and spaces[index] < end:
+        if _SPACE.search(image_src):
             return None
         return _InlineMatch(
             start,
             end + 1,
             image_alt=text[start + 2 : close],
-            image_src=text[src:end],
+            image_src=image_src,
+            image_title=image_title,
         )
 
     def _display_mention(self, start: int) -> _InlineMatch | None:
@@ -397,11 +402,14 @@ def _parse_inline_formatting(
         elif (image_src := m.groups.get("image_src")) is not None:
             # ADF has no inline node for an external image, so keep the
             # image reachable as a link instead of losing it (#1679).
+            image_attrs: dict[str, Any] = {"href": image_src}
+            if image_title := m.groups.get("image_title"):
+                image_attrs["title"] = image_title
             nodes.append(
                 {
                     "type": "text",
                     "text": (m.groups.get("image_alt") or "").strip() or image_src,
-                    "marks": [{"type": "link", "attrs": {"href": image_src}}],
+                    "marks": [{"type": "link", "attrs": image_attrs}],
                 }
             )
         elif m.groups.get("link_text") is not None:
