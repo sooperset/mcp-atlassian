@@ -1395,9 +1395,13 @@ class ConfluencePreprocessor(BasePreprocessor):
     @classmethod
     def _get_task_list_marker_prefix(cls, html_content: str) -> str:
         """Return a private-use marker sequence absent from the HTML."""
+        source = html.unescape(html_content)
         marker_prefix = cls._TASK_MARKER_PREFIX
-        while marker_prefix in html_content:
-            marker_prefix += cls._TASK_MARKER_PREFIX
+        # Each digit eliminates at least half the collisions, even on long runs.
+        while marker_prefix in source:
+            marker_prefix += min(
+                "01", key=lambda digit: source.count(marker_prefix + digit)
+            )
         return marker_prefix
 
     @classmethod
