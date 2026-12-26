@@ -1822,9 +1822,11 @@ class ConfluenceV2Adapter:
             response.raise_for_status()
 
             v2_response = response.json()
-            returned = (v2_response.get("version") or {}).get("number")
-            if returned is not None and int(returned) != int(version):
-                raise ValueError(f"Version {version} not found for page '{page_id}'")
+            nested = (v2_response.get("version") or {}).get("number")
+            for returned in (nested, v2_response.get("number")):
+                if returned is not None and int(returned) != int(version):
+                    msg = f"Version {version} not found for page '{page_id}'"
+                    raise ValueError(msg)
             logger.debug(f"Successfully retrieved page '{page_id}' version {version}")
 
             v1_compatible = self._normalize_page(v2_response, expand)
