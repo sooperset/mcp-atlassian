@@ -737,8 +737,9 @@ class TestTransitionsMixin:
         )
 
         transitions_mixin.transition_issue(
-            "TEST-123", "10", fields={"assignee": "jdoe"}
+            "TEST-123", "10", fields={"assignee": "JIRAUSER123"}
         )
+        transitions_mixin._get_account_id.assert_called_once_with("JIRAUSER123")
 
         transitions_mixin.jira.post.assert_called_once_with(
             "https://jira.example.com/rest/api/2/issue/TEST-123/transitions",
