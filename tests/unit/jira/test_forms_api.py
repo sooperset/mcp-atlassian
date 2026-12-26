@@ -128,6 +128,25 @@ class TestFormsApiMixinConfigurationErrors:
             mixin._cloud_id = None
             return mixin
 
+    def test_dc_forms_rejected_with_cloud_id(
+        self, mixin_no_cloud_id: FormsApiMixin
+    ) -> None:
+        mixin_no_cloud_id.config.url = "https://jira.example.com"
+        mixin_no_cloud_id._cloud_id = MOCK_CLOUD_ID
+        with patch.object(mixin_no_cloud_id, "_forms_session") as session:
+            session.return_value.request.return_value.json.return_value = []
+            with pytest.raises(ValueError, match="Cloud"):
+                mixin_no_cloud_id.get_issue_forms("TEST-1")
+            with pytest.raises(ValueError, match="Cloud"):
+                mixin_no_cloud_id.get_form_details("TEST-1", MOCK_FORM_UUID_1)
+            with pytest.raises(ValueError, match="Cloud"):
+                mixin_no_cloud_id.update_form_answers(
+                    "TEST-1",
+                    MOCK_FORM_UUID_1,
+                    [{"questionId": "q1", "type": "TEXT", "value": "test"}],
+                )
+            session.assert_not_called()
+
     def test_make_forms_api_request_fails_without_cloud_id(self, mixin_no_cloud_id):
         """Test that _make_forms_api_request raises ValueError when cloud_id is missing."""
         with pytest.raises(ValueError) as exc_info:
