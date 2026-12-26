@@ -481,6 +481,8 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
                     if not isinstance(meta, dict):
                         break
                     entries = meta.get("values", [])
+                    if self.config.is_cloud and not entries:
+                        entries = meta.get("fields", [])
                     for entry in entries:
                         if not isinstance(entry, dict):
                             continue
