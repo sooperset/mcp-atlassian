@@ -452,6 +452,8 @@ class FormsApiMixin(JiraClient):
             # JSONDecodeError is also a ValueError, but the form was found.
             raise
         except ValueError:
+            if not self._cloud_id or not self.config.is_cloud:
+                raise
             # 404 - no attachments
             return []
         except Exception as e:
