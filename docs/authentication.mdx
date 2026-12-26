@@ -124,7 +124,9 @@ OAuth 2.0 provides enhanced security features but requires more setup. For most 
     Go to [Atlassian Developer Console](https://developer.atlassian.com/console/myapps/) and create an "OAuth 2.0 (3LO) integration" app
   </Step>
   <Step title="Configure Permissions">
-    Add scopes for Jira/Confluence as needed
+    [Atlassian requires](https://developer.atlassian.com/cloud/confluence/oauth-2-3lo-apps/)
+    that you enable each API scope in the developer console before requesting it.
+    Choose only the scopes for the tools you use.
   </Step>
   <Step title="Set Callback URL">
     Set to `http://localhost:8080/callback`
@@ -142,7 +144,11 @@ OAuth 2.0 provides enhanced security features but requires more setup. For most 
     ```
   </Step>
   <Step title="Complete Authorization">
-    Follow prompts for Client ID, Secret, URI, and Scope, then complete browser authorization
+    Enter your client ID, secret and redirect URI. At the scope prompt, enter
+    the full list separated by spaces, including `offline_access` for refresh.
+    Pressing Enter accepts the displayed list. The built-in default omits
+    Confluence Cloud search, current user and v2 reads. Finish authorization
+    in the browser.
   </Step>
 </Steps>
 
@@ -154,7 +160,8 @@ ATLASSIAN_OAUTH_CLOUD_ID=your_cloud_id_from_wizard
 ATLASSIAN_OAUTH_CLIENT_ID=your_oauth_client_id
 ATLASSIAN_OAUTH_CLIENT_SECRET=your_oauth_client_secret
 ATLASSIAN_OAUTH_REDIRECT_URI=http://localhost:8080/callback
-ATLASSIAN_OAUTH_SCOPE=read:jira-work write:jira-work read:confluence-content.all write:confluence-content offline_access
+# Example for Jira reads and Confluence Cloud search, page and space reads
+ATLASSIAN_OAUTH_SCOPE="read:jira-work read:jira-user read:confluence-user search:confluence read:page:confluence read:space:confluence offline_access"
 ```
 
 <Warning>
@@ -199,9 +206,11 @@ authorize again so the token carries them.
 | `write:comment:confluence` | Adding comments and replies |
 | `delete:attachment:confluence` | Deleting attachments |
 
-Keep the classic scopes as well. Search and a few writes (adding a label,
-uploading an attachment) still use v1 endpoints that remain on the gateway.
-A read-only setup needs only the `read:` rows.
+For v1 endpoints, include the corresponding classic scopes too.
+Use `read:confluence-user` for current user validation and
+`search:confluence` for content search, even in read-only mode.
+Adding labels and uploading attachments still use v1 endpoints.
+For Helm, set `oauth.scope` to the same list you authorized.
 
 ### MCP OAuth Proxy (DCR + Discovery)
 

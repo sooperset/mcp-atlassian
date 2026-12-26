@@ -2,10 +2,12 @@
 
 import io
 import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+import yaml
 
 from mcp_atlassian.utils.oauth_setup import (
     CallbackHandler,
@@ -417,6 +419,48 @@ class TestOAuthFlow:
 class TestInteractiveSetup(BaseAuthTest):
     """Tests for the interactive OAuth setup wizard."""
 
+    @pytest.mark.parametrize(
+        "env_scope",
+        [
+            None,
+            "",
+            "  ",
+            "read:jira-work offline_access",
+            "read:confluence-user search:confluence read:page:confluence "
+            "read:space:confluence offline_access",
+        ],
+    )
+    def test_authorization_preserves_scopes(self, env_scope: str | None) -> None:
+        inputs = ["id", "secret", "https://example.org/cb", ""]
+        with (
+            MockEnvironment.clean_env() as env,
+            patch("builtins.input", side_effect=inputs),
+            patch("mcp_atlassian.utils.oauth_setup.webbrowser.open") as browser,
+            patch(
+                "mcp_atlassian.utils.oauth_setup.wait_for_callback", return_value=False
+            ),
+        ):
+            if env_scope is not None:
+                env["ATLASSIAN_OAUTH_SCOPE"] = env_scope
+            run_oauth_setup()
+            query = parse_qs(urlparse(browser.call_args.args[0]).query)
+            expected = (env_scope or "").strip() or (
+                "read:jira-work write:jira-work "
+                "read:confluence-space.summary offline_access"
+            )
+            assert query["scope"] == [expected]
+
+    def test_helm_keeps_existing_scopes(self) -> None:
+        values = Path(__file__).resolve().parents[3] / "helm" / "values.yaml"
+        scope = yaml.safe_load(values.read_text(encoding="utf-8"))["oauth"]["scope"]
+        assert scope.split() == [
+            "read:jira-work",
+            "write:jira-work",
+            "read:confluence-content.all",
+            "write:confluence-content",
+            "offline_access",
+        ]
+
     def test_run_oauth_setup_with_env_vars(self):
         """Test interactive setup using environment variables."""
         with MockEnvironment.oauth_env() as env_vars:
@@ -435,6 +479,7 @@ class TestInteractiveSetup(BaseAuthTest):
                     vars(args),
                     client_id=env_vars["ATLASSIAN_OAUTH_CLIENT_ID"],
                     client_secret=env_vars["ATLASSIAN_OAUTH_CLIENT_SECRET"],
+                    scope=env_vars["ATLASSIAN_OAUTH_SCOPE"],
                 )
 
     @pytest.mark.parametrize(
@@ -467,6 +512,7 @@ class TestInteractiveSetup(BaseAuthTest):
 
                 if expected_result == 0:
                     mock_flow.assert_called_once()
+                    assert mock_flow.call_args.args[0].scope == input_values[-1]
                 else:
                     mock_flow.assert_not_called()
 
