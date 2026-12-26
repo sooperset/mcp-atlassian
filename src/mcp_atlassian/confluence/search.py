@@ -243,6 +243,8 @@ class SearchMixin(ConfluenceClient):
                         user.is_active = True
                     result = ConfluenceUserSearchResult(
                         user=user,
+                        username=username or None,
+                        user_key=member.get("userKey"),
                         title=display,
                         entity_type="user",
                     )

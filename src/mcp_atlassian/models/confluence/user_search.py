@@ -20,6 +20,9 @@ class ConfluenceUserSearchResult(ApiModel):
     """
 
     user: ConfluenceUser | None = None
+    # Keep DC identifiers available to Python callers without changing tool output.
+    username: str | None = Field(default=None, exclude=True)
+    user_key: str | None = Field(default=None, exclude=True)
     title: str | None = None
     excerpt: str | None = None
     url: str | None = None

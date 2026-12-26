@@ -777,6 +777,8 @@ class TestSearchMixin:
                 {
                     "user": {
                         "accountId": "test-account-id",
+                        "username": "obsolete",
+                        "userKey": "legacy",
                         "displayName": "Test User",
                         "email": "test@example.com",
                         "isExternalCollaborator": False,
@@ -800,6 +802,10 @@ class TestSearchMixin:
         assert hasattr(results[0], "title")
         assert hasattr(results[0], "entity_type")
         assert results[0].user.account_id == "test-account-id"
+        assert results[0].username is results[0].user_key is None
+        cloud_user = results[0].to_simplified_dict()["user"]
+        assert "username" not in cloud_user
+        assert "user_key" not in cloud_user
         assert results[0].user.display_name == "Test User"
         assert results[0].title == "Test User"
         assert results[0].entity_type == "user"
@@ -1192,6 +1198,13 @@ class TestSearchUserServerDC:
         simplified = result.to_simplified_dict()
         assert simplified["title"] == "John Doe"
         assert simplified["user"]["display_name"] == "John Doe"
+        assert result.username == "jdoe"
+        assert result.user_key == "abc123"
+        assert simplified["user"]["account_id"] is None
+        assert "username" not in simplified["user"]
+        assert "user_key" not in simplified["user"]
+        assert "username" not in result.model_dump()
+        assert "user_key" not in result.model_dump()
 
     def test_server_dc_user_is_active_defaults_true(self, server_search_mixin):
         """Server/DC users without accountStatus should default to active."""
