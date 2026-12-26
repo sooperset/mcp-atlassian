@@ -134,7 +134,7 @@ def _check_cloud_health(info: CloudInstanceInfo) -> bool:
 
     try:
         resp = requests.get(
-            f"{info.confluence_url}/rest/api/space",
+            f"{info.confluence_url}/api/v2/spaces",
             params={"limit": "1"},
             auth=(info.username, info.api_token),
             timeout=15,
@@ -187,41 +187,54 @@ def _find_or_create_test_issue(info: CloudInstanceInfo) -> Any:
     return resp.json()["key"]
 
 
-def _find_or_create_test_page(info: CloudInstanceInfo) -> Any:
-    """Find existing Cloud E2E test page or create one."""
+def _space_id(info: CloudInstanceInfo) -> str:
+    """Resolve the configured space before creating any Cloud fixtures."""
     resp = requests.get(
-        f"{info.confluence_url}/rest/api/content",
-        params={
-            "spaceKey": info.space_key,
-            "title": "Cloud E2E Test Page",
-            "limit": "1",
-        },
+        f"{info.confluence_url}/api/v2/spaces",
+        params={"keys": info.space_key},
         auth=(info.username, info.api_token),
         timeout=30,
     )
     resp.raise_for_status()
-    data = resp.json()
-    if data.get("size", 0) > 0:
-        return data["results"][0]["id"]
+    for space in resp.json()["results"]:
+        if space["key"] == info.space_key:
+            return str(space["id"])
+    raise ValueError("Cloud test space not found")
 
+
+def _create_page(info: CloudInstanceInfo, space_id: str, title: str, body: str) -> str:
     resp = requests.post(
-        f"{info.confluence_url}/rest/api/content",
+        f"{info.confluence_url}/api/v2/pages",
         json={
-            "type": "page",
-            "title": "Cloud E2E Test Page",
-            "space": {"key": info.space_key},
-            "body": {
-                "storage": {
-                    "value": "<p>Auto-created for Cloud E2E testing.</p>",
-                    "representation": "storage",
-                }
-            },
+            "status": "current",
+            "title": title,
+            "spaceId": space_id,
+            "body": {"value": body, "representation": "storage"},
         },
         auth=(info.username, info.api_token),
         timeout=30,
     )
     resp.raise_for_status()
-    return resp.json()["id"]
+    return str(resp.json()["id"])
+
+
+def _find_or_create_test_page(info: CloudInstanceInfo) -> str:
+    """Find existing Cloud E2E test page or create one."""
+    space_id = _space_id(info)
+    title = "Cloud E2E Test Page"
+    resp = requests.get(
+        f"{info.confluence_url}/api/v2/pages",
+        params={"space-id": space_id, "title": title, "limit": "1"},
+        auth=(info.username, info.api_token),
+        timeout=30,
+    )
+    resp.raise_for_status()
+    pages = resp.json()["results"]
+    if pages:
+        return str(pages[0]["id"])
+    return _create_page(
+        info, space_id, title, "<p>Auto-created for Cloud E2E testing.</p>"
+    )
 
 
 # 1x1 red PNG (67 bytes) — minimal valid image for attachment tests
@@ -282,24 +295,9 @@ def _create_image_test_page(info: CloudInstanceInfo) -> str:
         '<ac:image><ri:attachment ri:filename="test.png"/></ac:image>'
         "<p>Text after image</p>"
     )
-    resp = requests.post(
-        f"{info.confluence_url}/rest/api/content",
-        json={
-            "type": "page",
-            "title": f"Cloud E2E Image Test {uid}",
-            "space": {"key": info.space_key},
-            "body": {
-                "storage": {
-                    "value": storage_body,
-                    "representation": "storage",
-                }
-            },
-        },
-        auth=(info.username, info.api_token),
-        timeout=30,
+    page_id = _create_page(
+        info, _space_id(info), f"Cloud E2E Image Test {uid}", storage_body
     )
-    resp.raise_for_status()
-    page_id = resp.json()["id"]
 
     # Upload image attachment
     requests.post(
@@ -317,7 +315,7 @@ def _delete_page(info: CloudInstanceInfo, page_id: str) -> None:
     """Delete a Confluence Cloud page (best-effort)."""
     try:
         requests.delete(
-            f"{info.confluence_url}/rest/api/content/{page_id}",
+            f"{info.confluence_url}/api/v2/pages/{page_id}",
             auth=(info.username, info.api_token),
             timeout=15,
         )
@@ -490,38 +488,3 @@ def cloud_image_page(
         pytest.skip(f"Failed to create image test page: {exc}")
     yield page_id
     _delete_page(cloud_instance, page_id)
-
-
-# Confluence v1 REST endpoints are removed (410 Gone) on the OAuth gateway
-# (api.atlassian.com/ex/confluence/{cloudId}) since ~2026-08-17, which breaks
-# every v1-backed operation in OAuth mode until the client migrates to v2.
-# CQL search and /user/current are the only survivors. See issue #1598.
-# If these tests start XPASSing (the v2 migration landed or Atlassian restored
-# the endpoints), this hook has outlived its purpose — delete it.
-_BYO_OAUTH_V1_REMOVED = {
-    "test_get_page",
-    "test_get_spaces",
-    "test_create_and_delete_page",
-    "test_update_page",
-    "test_update_page_section",
-    "test_add_comment",
-}
-
-
-def pytest_collection_modifyitems(
-    config: pytest.Config, items: list[pytest.Item]
-) -> None:
-    xfail_v1_removed = pytest.mark.xfail(
-        reason=(
-            "Confluence v1 REST removed on the OAuth gateway (410 Gone); "
-            "needs v2 migration — see #1598"
-        ),
-        strict=False,
-    )
-    for item in items:
-        if (
-            "test_confluence_auth_matrix" in item.nodeid
-            and "[byo_oauth]" in item.nodeid
-            and getattr(item, "originalname", item.name) in _BYO_OAUTH_V1_REMOVED
-        ):
-            item.add_marker(xfail_v1_removed)

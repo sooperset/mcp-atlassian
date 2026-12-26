@@ -9,28 +9,18 @@ Server/Data Center instances do not support this API.
 
 import logging
 from datetime import datetime
-from typing import Any
 
 from requests.exceptions import HTTPError
 
 from ..models.confluence.analytics import PageViews, PageViewsBatchResponse
+from ..utils.urls import path_segment
+from .client import ConfluenceClient
 
 logger = logging.getLogger("mcp-atlassian")
 
 
-class AnalyticsMixin:
-    """Mixin providing Confluence page view analytics functionality.
-
-    This mixin requires the class to have:
-    - self.confluence: Atlassian Confluence client
-    - self.config: ConfluenceConfig instance
-    - self.v2_adapter: Optional ConfluenceV2Adapter for OAuth
-    """
-
-    # Type hints for attributes expected from the base class
-    confluence: Any
-    config: Any
-    v2_adapter: Any
+class AnalyticsMixin(ConfluenceClient):
+    """Confluence Cloud page view analytics."""
 
     def get_page_views(
         self,
@@ -52,7 +42,8 @@ class AnalyticsMixin:
             ValueError: If the page is not found or API fails
             HTTPError: If authentication fails (401/403 are propagated)
         """
-        if not self.config.is_cloud:
+        adapter = self._v2_adapter
+        if adapter is None:
             raise ValueError(
                 "Page view analytics is only available for Confluence Cloud. "
                 "Server/Data Center instances do not support the Analytics API."
@@ -62,17 +53,13 @@ class AnalyticsMixin:
         page_title = None
         if include_title:
             try:
-                page_info = self.confluence.get_page_by_id(page_id, expand="title")
+                page_info = adapter.get_page(page_id, expand="title")
                 page_title = page_info.get("title")
             except Exception as e:
                 logger.warning(f"Could not fetch title for page {page_id}: {e}")
 
-        # Get view statistics using v2 adapter or direct API
         try:
-            if hasattr(self, "v2_adapter") and self.v2_adapter:
-                views_data = self.v2_adapter.get_page_views(page_id)
-            else:
-                views_data = self._get_page_views_direct(page_id)
+            views_data = self._get_page_views_direct(page_id)
 
             # Parse the response
             total_views = views_data.get("count", 0)
@@ -130,7 +117,10 @@ class AnalyticsMixin:
         Raises:
             HTTPError: If the API request fails
         """
-        url = f"{self.confluence.url}/rest/api/analytics/content/{page_id}/views"
+        url = (
+            f"{self._v1_rest_base_url()}/rest/api/analytics/content/"
+            f"{path_segment(page_id)}/views"
+        )
         response = self.confluence._session.get(url)
         response.raise_for_status()
         return response.json()

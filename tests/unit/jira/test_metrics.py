@@ -149,6 +149,44 @@ class TestMetricsMixin:
         assert result.status_changes == []
         assert result.status_summary == []
 
+    def test_get_issue_dates_summary_without_status_changes(
+        self, metrics_mixin: MetricsMixin
+    ):
+        """Test that the status summary does not depend on the history flag."""
+        metrics_mixin.jira.get_issue.return_value = {
+            "id": "10001",
+            "key": "TEST-123",
+            "fields": {
+                "created": "2023-01-01T00:00:00.000+0000",
+                "status": {"name": "In Progress"},
+            },
+            "changelog": {
+                "histories": [
+                    {
+                        "id": "1001",
+                        "created": "2023-01-01T01:00:00.000+0000",
+                        "items": [
+                            {
+                                "field": "status",
+                                "fromString": "Open",
+                                "toString": "In Progress",
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+
+        result = metrics_mixin.get_issue_dates(
+            "TEST-123",
+            include_status_changes=False,
+            include_status_summary=True,
+        )
+
+        assert result.status_changes == []
+        summary = {s.status: s.total_duration_minutes for s in result.status_summary}
+        assert summary == {"Open": 60, "In Progress": 0}
+
     def test_batch_get_issue_dates(self, metrics_mixin: MetricsMixin):
         """Test batch getting dates for multiple issues."""
 

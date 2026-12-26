@@ -1,8 +1,10 @@
 """Module for Confluence label operations."""
 
 import logging
+from typing import Any
 
 from ..models.confluence import ConfluenceLabel
+from ..utils.urls import path_segment
 from .client import ConfluenceClient
 
 logger = logging.getLogger("mcp-atlassian")
@@ -25,8 +27,14 @@ class LabelsMixin(ConfluenceClient):
             Exception: If there is an error getting the label
         """
         try:
-            # Get labels with expanded content
-            labels_response = self.confluence.get_page_labels(page_id=page_id)
+            v2_adapter = self._v2_adapter
+            labels_response: Any
+            if v2_adapter:
+                labels_response = v2_adapter.get_page_labels(page_id)
+            else:
+                labels_response = self.confluence.get_page_labels(
+                    page_id=path_segment(page_id)
+                )
 
             # Process each label
             label_models = []
@@ -65,7 +73,7 @@ class LabelsMixin(ConfluenceClient):
             logger.debug(f"Adding label with name '{name}' to page {page_id}")
 
             update_kwargs = {
-                "page_id": page_id,
+                "page_id": path_segment(page_id),
                 "label": name,
             }
             response = self.confluence.set_page_label(**update_kwargs)
