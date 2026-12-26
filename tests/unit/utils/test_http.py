@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -246,6 +247,32 @@ def test_configure_retry_patches_custom_adapter_in_place(
 # --- Wire-level retry behaviour against a local server (no real sleeping) ---
 
 
+class _LocalServer(ThreadingHTTPServer):
+    """Join request threads on close, but never wait for one indefinitely.
+
+    On Windows a thread can stay blocked on a connection whose client gave up,
+    and the default ``server_close`` would then wait for it forever.
+    """
+
+    daemon_threads = True
+
+    def __init__(self, handler: type[BaseHTTPRequestHandler]) -> None:
+        self._requests: list[tuple[Any, threading.Thread]] = []
+        super().__init__(("127.0.0.1", 0), handler)
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        self._requests.append((request, threading.current_thread()))
+        super().process_request_thread(request, client_address)
+
+    def server_close(self) -> None:
+        super().server_close()
+        for conn, _ in self._requests:
+            with suppress(OSError):
+                conn.shutdown(socket.SHUT_RDWR)
+        for _, thread in self._requests:
+            thread.join(1)
+
+
 class _ScriptedServer:
     """Local HTTP server that answers every request with one fixed response."""
 
@@ -270,8 +297,7 @@ class _ScriptedServer:
             def log_message(self, *args: object) -> None:
                 pass
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.httpd.daemon_threads = False
+        self.httpd = _LocalServer(Handler)
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/rest/api/2/x"
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
@@ -1247,6 +1273,9 @@ class _KeepAliveServer:
         for conn, handler in self._handlers:
             with suppress(OSError):
                 conn.shutdown(socket.SHUT_RDWR)
+            handler.join(1)
+            # On Windows only closing the socket wakes a blocked recv.
+            conn.close()
             handler.join(5)
             assert not handler.is_alive()
 
@@ -1464,14 +1493,12 @@ class _ReplayServer:
     def __init__(self, responses: list[tuple[int, dict[str, str], bytes]]) -> None:
         script = list(responses)
         self.paths: list[str] = []
-        self._connections: list[socket.socket] = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
             def handle(self) -> None:
-                outer._connections.append(self.connection)
                 # Refusing a partial response closes the client mid-transfer.
                 with suppress(ConnectionResetError):
                     super().handle()
@@ -1493,8 +1520,7 @@ class _ReplayServer:
             def log_message(self, *args: object) -> None:
                 pass
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._server.daemon_threads = False
+        self._server = _LocalServer(Handler)
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
@@ -1502,10 +1528,6 @@ class _ReplayServer:
     def close(self) -> None:
         self._server.shutdown()
         self._thread.join()
-        # Wake keep-alive readers before server_close joins the request threads.
-        for conn in self._connections:
-            with suppress(OSError):
-                conn.shutdown(socket.SHUT_RDWR)
         self._server.server_close()
 
 
@@ -2091,8 +2113,7 @@ class _DripServer:
             def log_message(self, *args: object) -> None:
                 pass
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._server.daemon_threads = False
+        self._server = _LocalServer(Handler)
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
