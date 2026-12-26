@@ -105,6 +105,15 @@ def test_v2_server_error_is_not_skipped() -> None:
         fetcher.ensure_content_allowed("1")
 
 
+def test_dc_space_id_denies_without_cloud_lookup() -> None:
+    fetcher = _fetcher()
+    fetcher.config.url = "https://example.test/wiki"
+    seen = _route(fetcher, {})
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_space_id_allowed("5")
+    assert seen == []
+
+
 def test_space_id_without_key_denies() -> None:
     # ConfluenceV2Adapter falls back to the ID when the key lookup fails; the
     # scope check must not.
