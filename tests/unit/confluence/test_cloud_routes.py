@@ -268,3 +268,71 @@ def test_attachment_lookup_failure_never_retries_v1() -> None:
             )
         assert get.call_count == 1
         assert get.call_args.args[0].endswith("/api/v2/pages/1/attachments")
+
+
+def test_child_summary_metadata(auth: Auth) -> None:
+    """A sparse listing keeps its order while metadata follows its own cursor."""
+    fetcher = client(auth, SITE)
+    created = "2026-04-03T10:00:00Z"
+    revised = "2026-04-05T15:00:00Z"
+    listing = [
+        {"id": "60", "title": "Skipped"},
+        {"id": "61", "title": "Notes"},
+        {"id": "62", "title": "Archive", "type": "folder"},
+        {"id": "63", "title": "Outline"},
+        {"id": "64", "title": "Unlisted"},
+    ]
+    detail = {
+        "spaceId": "17",
+        "createdAt": created,
+        "version": {"number": 8, "createdAt": revised},
+        "authorId": "writer",
+    }
+    replies = [
+        {"results": listing},
+        {"results": [dict(detail, id="63")], "_links": {"next": "?cursor=more"}},
+        {"results": [dict(detail, id="61")]},
+        {"key": "DOC", "name": "Documents", "id": "17"},
+    ]
+    with patch.object(fetcher.confluence._session, "get") as get:
+        get.side_effect = [MagicMock(json=lambda data=data: data) for data in replies]
+        children = fetcher.get_page_children("90", start=1, limit=4)
+
+    assert [page.id for page in children] == ["61", "62", "63", "64"]
+    assert children[1].type == "folder"
+    assert children[3].title == "Unlisted"
+    for page in (children[0], children[2]):
+        assert page.url == f"{SITE}/wiki/spaces/DOC/pages/{page.id}"
+        assert page.created == created and page.updated == revised
+        assert page.to_simplified_dict()["author"] == "writer"
+        assert not page.content
+    assert get.call_count == 4
+    for call in get.call_args_list[1:3]:
+        assert call.args[0].endswith("/api/v2/pages")
+        assert call.kwargs["params"]["id"] == ["61", "63", "64"]
+        assert "body-format" not in call.kwargs["params"]
+    assert get.call_args_list[2].kwargs["params"]["cursor"] == "more"
+
+
+def test_partial_child_metadata_keeps_known_dates_and_version() -> None:
+    """A detail response can add an edit date without a version number."""
+    fetcher = client("basic", SITE)
+    created = "2026-03-01T10:00:00Z"
+    edited = "2026-03-03T11:00:00Z"
+    child = {
+        "id": "41",
+        "title": "Notes",
+        "history": {"createdDate": created},
+        "version": {"number": 7},
+    }
+    detail = {"id": "41", "version": {"createdAt": edited}}
+    with patch.object(fetcher.confluence._session, "get") as get:
+        get.side_effect = [
+            MagicMock(json=lambda: {"results": [child]}),
+            MagicMock(json=lambda: {"results": [detail]}),
+        ]
+        (page,) = fetcher.get_page_children("40")
+
+    assert page.created == created
+    assert page.updated == edited
+    assert page.version and page.version.number == 7

@@ -647,6 +647,59 @@ class ConfluenceV2Adapter:
                 f"Failed to list pages for space '{space_key}': {e}"
             ) from e
 
+    def enrich_child_summaries(self, children: list[dict[str, Any]]) -> None:
+        """Fill in space and revision fields for selected pages without bodies."""
+        pages: dict[str, list[dict[str, Any]]] = {}
+        spaces: dict[str, dict[str, str]] = {}
+        for child in children:
+            if child.get("type", "page") != "page" or not child.get("id"):
+                continue
+            pages.setdefault(str(child["id"]), []).append(child)
+            if child.get("spaceId") and (child.get("space") or {}).get("key"):
+                spaces[str(child["spaceId"])] = child["space"]
+
+        ids = list(pages)
+        for offset in range(0, len(ids), 100):
+            batch = ids[offset : offset + 100]
+            details = self._get_all_cursor_results(
+                f"{self.base_url}/api/v2/pages",
+                params={"id": batch, "limit": len(batch)},
+                max_pages=len(batch),
+            )
+            wanted = set(batch)
+            for detail in details:
+                page_id = str(detail.get("id"))
+                if page_id not in wanted:
+                    continue
+                wanted.remove(page_id)
+                space_id = str(detail.get("spaceId") or "")
+                if space_id and space_id not in spaces:
+                    spaces[space_id] = self._get_space_from_id(space_id)
+                space = spaces.get(space_id)
+                fields = self._convert_v2_to_v1_format(
+                    detail, (space or {}).get("key", "")
+                )
+                # The converter defaults missing version numbers to 1. Only
+                # merge values actually supplied by the detail response.
+                if (detail.get("version") or {}).get("number") is None:
+                    fields["version"].pop("number", None)
+                for item in pages[page_id]:
+                    if space:
+                        item["space"] = space
+                    if fields["version"]:
+                        item["version"] = {
+                            **(item.get("version") or {}),
+                            **fields["version"],
+                        }
+                    if history := fields.get("history"):
+                        previous = item.get("history") or {}
+                        item["history"] = {**previous, **history}
+                        if last_edit := history.get("lastUpdated"):
+                            item["history"]["lastUpdated"] = {
+                                **(previous.get("lastUpdated") or {}),
+                                **last_edit,
+                            }
+
     def get_page_direct_children(
         self,
         page_id: str,
