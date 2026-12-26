@@ -7,11 +7,10 @@ conversions that the rewritten patterns must keep unchanged.
 
 import multiprocessing
 import re
-import signal
-import threading
+import time
 import tracemalloc
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import pytest
@@ -40,35 +39,32 @@ _CODE_MACRO = (
 )
 
 
-class _BudgetExceededError(Exception):
-    """Raised by SIGALRM when a call runs past its budget."""
+def _timed(call: Callable[[], Any], seconds: float = BUDGET_SECONDS) -> Any:
+    """Measure only the conversion in the child, excluding startup and IPC."""
+    limit = budget(seconds, TRACED_BUDGET_FACTOR)
+    start = time.perf_counter()
+    result = call()
+    elapsed = time.perf_counter() - start
+    assert elapsed < limit, f"conversion took {elapsed:.3f} s (limit {limit} s)"
+    return result
 
 
-@contextmanager
-def _time_budget(seconds: float) -> Iterator[None]:
-    """Interrupt the block with an exception once ``seconds`` have passed.
-
-    The regex engine checks for signals while matching, so the alarm also
-    stops a regex that is backtracking.
-    """
-    if threading.current_thread() is not threading.main_thread():
-        pytest.skip("SIGALRM budget needs the main thread")
-
-    def _on_alarm(signum: int, frame: Any) -> None:
-        raise _BudgetExceededError(f"call ran longer than {seconds} s")
-
-    previous = signal.signal(signal.SIGALRM, _on_alarm)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-    try:
-        yield
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
+def _finishes_in_budget(
+    run_conversion: Callable[..., Any],
+    call: Callable[..., Any],
+    *args: object,
+    seconds: float = BUDGET_SECONDS,
+    **kwargs: object,
+) -> Any:
+    # The parent can terminate even a regex that never releases the GIL.
+    return run_conversion(_timed, partial(call, *args, **kwargs), seconds, timeout=60)
 
 
-def _finishes_in_budget(call: Callable[[], object]) -> None:
-    with _time_budget(budget(BUDGET_SECONDS, TRACED_BUDGET_FACTOR)):
-        call()
+def _timed_soup(call: Callable[..., Any], html: str) -> tuple[Any, str]:
+    """Keep parsing and serialization outside the budget for in-place edits."""
+    soup = BeautifulSoup(html, "html.parser")
+    result = _timed(partial(call, soup))
+    return result, str(soup)
 
 
 @pytest.fixture
@@ -109,8 +105,10 @@ CLEAN_JIRA_TEXT_INPUTS = {
     list(CLEAN_JIRA_TEXT_INPUTS.values()),
     ids=list(CLEAN_JIRA_TEXT_INPUTS),
 )
-def test_clean_jira_text_finishes_in_budget(jira: JiraPreprocessor, text: str) -> None:
-    _finishes_in_budget(lambda: jira.clean_jira_text(text))
+def test_clean_jira_text_finishes_in_budget(
+    jira: JiraPreprocessor, text: str, run_conversion: Callable[..., Any]
+) -> None:
+    _finishes_in_budget(run_conversion, jira.clean_jira_text, text)
 
 
 @pytest.mark.parametrize(
@@ -209,8 +207,10 @@ MARKDOWN_TO_JIRA_INPUTS = {
     list(MARKDOWN_TO_JIRA_INPUTS.values()),
     ids=list(MARKDOWN_TO_JIRA_INPUTS),
 )
-def test_markdown_to_jira_finishes_in_budget(jira: JiraPreprocessor, text: str) -> None:
-    _finishes_in_budget(lambda: jira.markdown_to_jira(text))
+def test_markdown_to_jira_finishes_in_budget(
+    jira: JiraPreprocessor, text: str, run_conversion: Callable[..., Any]
+) -> None:
+    _finishes_in_budget(run_conversion, jira.markdown_to_jira, text)
 
 
 @pytest.mark.parametrize(
@@ -326,13 +326,16 @@ def test_restore_blocks_leaves_unknown_placeholders() -> None:
 # --- Confluence storage -> Markdown (process_html_content) ----------------
 
 
-def test_inline_code_macro_after_backtick_run_finishes_in_budget() -> None:
+def test_inline_code_macro_after_backtick_run_finishes_in_budget(
+    run_conversion: Callable[..., Any],
+) -> None:
     line = "| " + "`" * 20000 + "y | ``` "
     text = line + "\x00MCPCODEMACRO0\x00 ``` |"
     _finishes_in_budget(
-        lambda: _restore_code_macro_blocks(
-            text, {"\x00MCPCODEMACRO0\x00": "```\nx\n```"}
-        )
+        run_conversion,
+        _restore_code_macro_blocks,
+        text,
+        {"\x00MCPCODEMACRO0\x00": "```\nx\n```"},
     )
 
 
@@ -345,46 +348,48 @@ def test_inline_code_macro_opening_is_last_backtick_run() -> None:
 
 
 def test_table_cell_backtick_run_next_to_code_macro_finishes_in_budget(
-    base: BasePreprocessor,
+    base: BasePreprocessor, run_conversion: Callable[..., Any]
 ) -> None:
     html = (
         "<table><tr><td>" + "`" * 20000 + "y</td><td>" + _CODE_MACRO + "</td></tr>"
         "</table>"
     )
-    _finishes_in_budget(lambda: base.process_html_content(html))
+    _finishes_in_budget(run_conversion, base.process_html_content, html)
 
 
-def test_many_code_macro_placeholders_restore_in_budget() -> None:
+def test_many_code_macro_placeholders_restore_in_budget(
+    run_conversion: Callable[..., Any],
+) -> None:
     count = 12000
     code_blocks = {f"\x00MCPCODEMACRO{i}\x00": f"```\nx{i}\n```" for i in range(count)}
     markdown = "\n\n".join(f"```\n{placeholder}\n```" for placeholder in code_blocks)
-    restored: list[str] = []
-    _finishes_in_budget(
-        lambda: restored.append(_restore_code_macro_blocks(markdown, code_blocks))
+    restored = _finishes_in_budget(
+        run_conversion, _restore_code_macro_blocks, markdown, code_blocks
     )
-    assert restored == ["\n\n".join(code_blocks.values())]
+    assert restored == "\n\n".join(code_blocks.values())
 
 
-def test_many_inline_code_macro_placeholders_restore_in_budget() -> None:
+def test_many_inline_code_macro_placeholders_restore_in_budget(
+    run_conversion: Callable[..., Any],
+) -> None:
     count = 12000
     code_blocks = {f"\x00MCPCODEMACRO{i}\x00": f"```\nx{i}\n```" for i in range(count)}
     markdown = "|" + "|".join(f" `{placeholder}` " for placeholder in code_blocks)
-    restored: list[str] = []
-    _finishes_in_budget(
-        lambda: restored.append(_restore_code_macro_blocks(markdown + "|", code_blocks))
+    restored = _finishes_in_budget(
+        run_conversion, _restore_code_macro_blocks, markdown + "|", code_blocks
     )
-    assert restored == ["|" + "|".join(f" ``` x{i} ``` " for i in range(count)) + "|"]
+    assert restored == "|" + "|".join(f" ``` x{i} ``` " for i in range(count)) + "|"
 
 
-def test_many_sibling_code_macros_convert_in_budget(base: BasePreprocessor) -> None:
-    soup = BeautifulSoup(_CODE_MACRO * 8000, "html.parser")
-    code_blocks: list[dict[str, str]] = []
-    _finishes_in_budget(
-        lambda: code_blocks.append(base._process_code_macros_in_soup(soup))
+def test_many_sibling_code_macros_convert_in_budget(
+    base: BasePreprocessor, run_conversion: Callable[..., Any]
+) -> None:
+    code_blocks, html = run_conversion(
+        _timed_soup, base._process_code_macros_in_soup, _CODE_MACRO * 8000, timeout=60
     )
-    assert list(code_blocks[0].values()) == ["```\nx\n```"] * 8000
+    assert list(code_blocks.values()) == ["```\nx\n```"] * 8000
     assert (
-        str(soup)
+        html
         == "<pre><code>\x00MCPCODEMACRO"
         + (
             "\x00</code></pre><pre><code>\x00MCPCODEMACRO".join(
@@ -413,10 +418,13 @@ def test_sibling_code_macros_keep_markdown(base: BasePreprocessor) -> None:
     ids=["nested_links", "nested_images", "nested_code_macros"],
 )
 def test_nested_storage_elements_finish_in_budget(
-    base: BasePreprocessor, tag: str, depth: int, process: str
+    base: BasePreprocessor,
+    tag: str,
+    depth: int,
+    process: str,
+    run_conversion: Callable[..., Any],
 ) -> None:
-    soup = BeautifulSoup(f"<{tag}>" * depth, "html.parser")
-    _finishes_in_budget(lambda: getattr(base, process)(soup))
+    run_conversion(_timed_soup, getattr(base, process), f"<{tag}>" * depth, timeout=60)
 
 
 @pytest.mark.parametrize(
@@ -439,11 +447,15 @@ def test_nested_storage_elements_finish_in_budget(
     ids=["sibling_images", "sibling_links", "sibling_macros"],
 )
 def test_sibling_storage_elements_finish_in_budget(
-    base: BasePreprocessor, element: str, process: str
+    base: BasePreprocessor,
+    element: str,
+    process: str,
+    run_conversion: Callable[..., Any],
 ) -> None:
-    soup = BeautifulSoup(element * 8000, "html.parser")
-    _finishes_in_budget(lambda: getattr(base, process)(soup))
-    assert "ac:" not in str(soup)
+    _, html = run_conversion(
+        _timed_soup, getattr(base, process), element * 8000, timeout=60
+    )
+    assert "ac:" not in html
 
 
 @pytest.mark.parametrize(
@@ -499,9 +511,9 @@ def test_sibling_storage_elements_keep_markdown(base: BasePreprocessor) -> None:
     ids=["long_ordered_list", "many_header_rows"],
 )
 def test_long_lists_and_tables_finish_in_budget(
-    base: BasePreprocessor, html: str
+    base: BasePreprocessor, html: str, run_conversion: Callable[..., Any]
 ) -> None:
-    _finishes_in_budget(lambda: base.process_html_content(html))
+    _finishes_in_budget(run_conversion, base.process_html_content, html)
 
 
 @pytest.mark.parametrize(
@@ -684,7 +696,6 @@ _GROWTH_CASES = {
 def _measure_growth(entry: str, expression: str, k: int) -> tuple[float, float]:
     import functools
     import logging
-    import time
 
     from mcp_atlassian.models.jira.adf import adf_to_text, markdown_to_adf
     from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
@@ -1104,7 +1115,9 @@ VOID_TAG_INPUTS = {
     list(VOID_TAG_INPUTS.values()),
     ids=list(VOID_TAG_INPUTS),
 )
-def test_void_tag_normalization_finishes_in_budget(text: str) -> None:
+def test_void_tag_normalization_finishes_in_budget(
+    text: str, run_conversion: Callable[..., Any]
+) -> None:
     from mcp_atlassian.preprocessing.confluence import _self_close_void_tags
 
-    _finishes_in_budget(lambda: _self_close_void_tags(text))
+    _finishes_in_budget(run_conversion, _self_close_void_tags, text)

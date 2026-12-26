@@ -148,10 +148,12 @@ def _isolate_files_dir():
 
 
 @pytest.fixture
-def reset_file_root(monkeypatch: pytest.MonkeyPatch):
+def reset_file_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """Isolate the module-level transport flag and the files-dir env var."""
     from mcp_atlassian.utils import io as io_mod
 
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.delenv(io_mod.FILES_DIR_ENV, raising=False)
     io_mod.set_remote_transport(False)
     yield io_mod
@@ -173,7 +175,6 @@ class TestFileRoot:
     def test_remote_default_is_dedicated_dir(
         self, reset_file_root, tmp_path, monkeypatch
     ):
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
         monkeypatch.chdir(tmp_path)
         root = reset_file_root.configure_file_root_for_transport("streamable-http")
         assert root == (tmp_path / "home" / ".mcp-atlassian" / "files").resolve()
@@ -184,11 +185,10 @@ class TestFileRoot:
         self, reset_file_root, tmp_path, monkeypatch
     ):
         """cwd=/ (systemd system unit default) must not widen the boundary."""
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
-        monkeypatch.chdir("/")
+        monkeypatch.chdir(tmp_path.anchor)
         root = reset_file_root.configure_file_root_for_transport("sse")
         with pytest.raises(ValueError, match="Path traversal detected"):
-            validate_safe_path("/etc/hostname")
+            validate_safe_path(Path(tmp_path.anchor) / "etc" / "hostname")
         # A relative path lands in the dedicated directory, not under /.
         assert validate_safe_path("etc/hostname") == root / "etc" / "hostname"
 
@@ -199,7 +199,6 @@ class TestFileRoot:
         home = tmp_path / "home"
         home.mkdir()
         (home / ".env").write_text("SECRET=1")
-        monkeypatch.setenv("HOME", str(home))
         monkeypatch.chdir(home)
         root = reset_file_root.configure_file_root_for_transport("streamable-http")
         with pytest.raises(ValueError, match="Path traversal detected"):
@@ -212,19 +211,20 @@ class TestFileRoot:
     ):
         home = tmp_path / "home"
         home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
-        target = "/" if wide == "root" else str(home)
+        target = tmp_path.anchor if wide == "root" else str(home)
         monkeypatch.setenv(reset_file_root.FILES_DIR_ENV, target)
         with pytest.raises(ValueError, match="filesystem root or home"):
             reset_file_root.configure_file_root_for_transport("streamable-http")
 
     def test_stdio_keeps_wide_cwd(self, reset_file_root, monkeypatch):
-        """Local stdio clients often start the server from / — unchanged."""
-        monkeypatch.chdir("/")
+        """Local stdio clients can start from a filesystem root."""
+        drive_root = Path(Path.cwd().anchor)
+        monkeypatch.chdir(drive_root)
         root = reset_file_root.configure_file_root_for_transport("stdio")
-        assert root == Path("/")
+        assert root == drive_root
         # /etc is a symlink on macOS, and validate_safe_path resolves symlinks.
-        assert validate_safe_path("/etc/hostname") == Path("/etc/hostname").resolve()
+        host_file = drive_root / "etc" / "hostname"
+        assert validate_safe_path(host_file) == host_file.resolve()
 
     @pytest.mark.security_regression
     @pytest.mark.parametrize("wide", ["root", "home"])
@@ -234,11 +234,11 @@ class TestFileRoot:
         """stdio keeps a wide root (no behaviour change) but says so at start."""
         home = tmp_path / "home"
         home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.chdir("/" if wide == "root" else home)
+        target = Path(tmp_path.anchor) if wide == "root" else home
+        monkeypatch.chdir(target)
         with caplog.at_level("WARNING"):
             root = reset_file_root.configure_file_root_for_transport("stdio")
-        assert root == (Path("/") if wide == "root" else home.resolve())
+        assert root == target.resolve()
         assert reset_file_root.FILES_DIR_ENV in caplog.text
 
     def test_stdio_narrow_root_does_not_warn(

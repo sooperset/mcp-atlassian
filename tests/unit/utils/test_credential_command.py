@@ -198,7 +198,8 @@ class TestResolve:
             with pytest.raises(ValueError, match="could not be started"):
                 resolver.resolve("jira")
 
-    def test_invalid_command_quoting(self, resolver: CredentialCommandResolver) -> None:
+    def test_invalid_command_quoting(self) -> None:
+        resolver = CredentialCommandResolver(is_windows=False)
         os.environ["JIRA_API_TOKEN_COMMAND"] = "secret-tool 'unterminated"
 
         with pytest.raises(ValueError, match="invalid quoting"):
@@ -215,17 +216,26 @@ class TestResolve:
         mock_run.assert_not_called()
         assert os.environ["JIRA_API_TOKEN"] == "already-set"
 
-    def test_custom_timeout(self, resolver: CredentialCommandResolver) -> None:
+    @pytest.mark.parametrize(
+        ("platform", "expected"), [("nt", "echo secret"), ("posix", ["echo", "secret"])]
+    )
+    def test_custom_timeout(
+        self,
+        resolver: CredentialCommandResolver,
+        platform: str,
+        expected: str | list[str],
+    ) -> None:
         os.environ["JIRA_API_TOKEN_COMMAND"] = "echo secret"
         os.environ["CREDENTIAL_COMMAND_TIMEOUT"] = "5"
         with patch("mcp_atlassian.utils.credential_command.subprocess.run") as mock_run:
             mock_run.return_value = subprocess.CompletedProcess(
                 args="echo secret", returncode=0, stdout="secret\n", stderr=""
             )
-            resolver.resolve("jira")
+            with patch("os.name", platform):
+                resolver.resolve("jira")
 
         mock_run.assert_called_once_with(
-            ["echo", "secret"],
+            expected,
             shell=False,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -341,39 +351,33 @@ class TestResolve:
         with pytest.raises(ValueError, match="Unsupported credential service"):
             resolver.resolve("unknown")
 
-    def test_command_cannot_consume_stdin(
-        self, resolver: CredentialCommandResolver
-    ) -> None:
-        """A helper reading stdin must not see the MCP stdio transport.
-
-        Runs a real subprocess with a readable pipe on file descriptor 0. Under
-        pytest's default capture fd 0 is already ``/dev/null``, so the pipe is
-        what makes this fail when the child inherits stdin.
-        """
+    def test_command_cannot_consume_stdin(self) -> None:
+        """Give the resolver a real stdin pipe, including on Windows."""
         frame = b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n'
-        os.environ["JIRA_API_TOKEN_COMMAND"] = shlex.join(
-            [
-                sys.executable,
-                "-c",
-                "import sys; sys.stdout.write(sys.stdin.read() or 'ISOLATED')",
-            ]
+        helper = [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.write(sys.stdin.read() or 'ISOLATED')",
+        ]
+        join = subprocess.list2cmdline if os.name == "nt" else shlex.join
+        os.environ["JIRA_API_TOKEN_COMMAND"] = join(helper)
+        script = """
+import os
+import sys
+from mcp_atlassian.utils.credential_command import CredentialCommandResolver
+
+CredentialCommandResolver().resolve("jira")
+assert os.environ["JIRA_API_TOKEN"] == "ISOLATED"
+sys.stdout.buffer.write(sys.stdin.buffer.read())
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            input=frame,
+            capture_output=True,
+            check=True,
+            timeout=30,
         )
-
-        read_fd, write_fd = os.pipe()
-        os.write(write_fd, frame)
-        os.close(write_fd)
-        saved_stdin = os.dup(0)
-        try:
-            os.dup2(read_fd, 0)
-            resolver.resolve("jira")
-            leftover = os.read(0, len(frame))
-        finally:
-            os.dup2(saved_stdin, 0)
-            os.close(saved_stdin)
-            os.close(read_fd)
-
-        assert os.environ["JIRA_API_TOKEN"] == "ISOLATED"
-        assert leftover == frame
+        assert result.stdout == frame
 
 
 # ---------------------------------------------------------------------------

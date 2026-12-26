@@ -90,9 +90,6 @@ class TestSetupSignalHandlers:
     @patch("signal.signal")
     def test_setup_signal_handlers_all_platforms(self, mock_signal):
         """Test that signal handlers are registered for all platforms."""
-        # Mock SIGPIPE as available
-        mock_signal.side_effect = None
-
         setup_signal_handlers()
 
         # Check that SIGTERM and SIGINT handlers were registered
@@ -103,44 +100,10 @@ class TestSetupSignalHandlers:
         for call in mock_signal.call_args_list:
             assert callable(call[0][1])
 
-    @patch("signal.signal")
-    def test_setup_signal_handlers_no_sigpipe(self, mock_signal):
-        """Test signal handler setup when SIGPIPE is not available (Windows)."""
-        # Mock hasattr to return False for SIGPIPE
-        with patch("builtins.hasattr") as mock_hasattr:
-            # Return False for signal.SIGPIPE, True for everything else
-            def hasattr_side_effect(obj, name):
-                if obj is signal and name == "SIGPIPE":
-                    return False
-                # Use real hasattr for other cases
-                return (
-                    hasattr.__wrapped__(obj, name)
-                    if hasattr(hasattr, "__wrapped__")
-                    else True
-                )
-
-            mock_hasattr.side_effect = hasattr_side_effect
-
-            # This should not raise an exception
-            setup_signal_handlers()
-
-            # SIGTERM and SIGINT should still be registered
-            assert any(
-                call[0][0] == signal.SIGTERM for call in mock_signal.call_args_list
-            )
-            assert any(
-                call[0][0] == signal.SIGINT for call in mock_signal.call_args_list
-            )
-
-            # SIGPIPE should not be in the calls since hasattr returned False
-            sigpipe_calls = [
-                call
-                for call in mock_signal.call_args_list
-                if len(call[0]) > 0
-                and hasattr(signal, "SIGPIPE")
-                and call[0][0] == signal.SIGPIPE
-            ]
-            assert len(sigpipe_calls) == 0
+    def test_setup_signal_handlers_no_sigpipe(self, monkeypatch):
+        """Windows has no SIGPIPE but still needs both shutdown handlers."""
+        monkeypatch.delattr(signal, "SIGPIPE", raising=False)
+        assert set(_registered_handlers()) == {signal.SIGTERM, signal.SIGINT}
 
     @patch("signal.signal")
     def test_signal_handler_function(self, mock_signal):
@@ -167,23 +130,14 @@ class TestSetupSignalHandlers:
         # Check the shutdown request was recorded instead of calling sys.exit
         assert is_shutdown_requested()
 
-    @patch("signal.signal")
-    def test_sigpipe_does_not_request_shutdown(self, mock_signal):
+    def test_sigpipe_does_not_request_shutdown(self, monkeypatch):
         """A broken pipe on one response must not stop the server."""
-        handlers = {}
-
-        def capture_handler(sig, func):
-            handlers[sig] = func
-
-        mock_signal.side_effect = capture_handler
+        sigpipe = getattr(signal, "SIGPIPE", 13)
+        monkeypatch.setattr(signal, "SIGPIPE", sigpipe, raising=False)
         reset_shutdown_request()
-
-        setup_signal_handlers()
-
-        sigpipe_handler = handlers[signal.SIGPIPE]
-        assert sigpipe_handler is not handlers[signal.SIGTERM]
-        sigpipe_handler(signal.SIGPIPE, None)
-
+        handlers = _registered_handlers()
+        assert handlers[sigpipe] is not handlers[signal.SIGTERM]
+        handlers[sigpipe](sigpipe, None)
         assert not is_shutdown_requested()
 
 
