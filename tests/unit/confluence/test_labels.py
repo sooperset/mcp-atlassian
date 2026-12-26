@@ -28,6 +28,23 @@ class TestLabelsMixin:
             mixin.preprocessor = confluence_client.preprocessor
             return mixin
 
+    def test_dc_labels_follow_next(self, labels_mixin: LabelsMixin) -> None:
+        get = labels_mixin.confluence.get_page_labels
+        get.side_effect = [
+            {"results": [{"name": "first"}], "_links": {"next": "?start=1"}},
+            {"results": [{"name": "second"}]},
+        ]
+        labels = labels_mixin.get_page_labels("123")
+        assert [label.name for label in labels] == ["first", "second"]
+        assert get.call_args.kwargs["start"] == 1
+
+    def test_dc_labels_stop_on_repeated_link(self, labels_mixin: LabelsMixin) -> None:
+        get = labels_mixin.confluence.get_page_labels
+        get.return_value = {"results": [{"name": "a"}], "_links": {"next": "?start=1"}}
+        with pytest.raises(Exception, match="pagination did not advance"):
+            labels_mixin.get_page_labels("123")
+        assert get.call_count == 2
+
     def test_get_page_labels_success(self, labels_mixin):
         """Test get_page_labels with success response."""
         # Setup

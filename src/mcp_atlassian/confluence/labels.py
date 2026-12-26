@@ -36,18 +36,23 @@ class LabelsMixin(ConfluenceClient):
                     page_id=path_segment(page_id)
                 )
 
-            # Process each label
-            label_models = []
-            for label_data in labels_response.get("results"):
-                # Create the model with the processed content
-                label_model = ConfluenceLabel.from_api_response(
-                    label_data,
-                    base_url=self.config.url,
+            labels = list(labels_response["results"])
+            seen = set()
+            while not v2_adapter and (
+                link := (labels_response.get("_links") or {}).get("next")
+            ):
+                if link in seen or not labels_response["results"]:
+                    raise ValueError("Label pagination did not advance")
+                seen.add(link)
+                labels_response = self.confluence.get_page_labels(
+                    page_id=path_segment(page_id), start=len(labels)
                 )
+                labels.extend(labels_response["results"])
 
-                label_models.append(label_model)
-
-            return label_models
+            return [
+                ConfluenceLabel.from_api_response(label, base_url=self.config.url)
+                for label in labels
+            ]
 
         except Exception as e:
             logger.error(f"Failed fetching labels from page {page_id}: {str(e)}")
