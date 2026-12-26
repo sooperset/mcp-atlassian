@@ -1,0 +1,114 @@
+name: Release gate
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    # Docker Publish calls this same gate for v*.*.* tags.
+    tags: ['**', '!v*.*.*']
+    branches: ['release/**', 'release-*']
+
+permissions:
+  contents: read
+
+jobs:
+  main-ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Require the latest main push to have passed CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          head=$(gh api "$repo/commits/main" --jq .sha)
+          for workflow in tests lint docs; do
+            runs="$repo/actions/workflows/$workflow.yml/runs"
+            latest=$(gh api "$runs?branch=main&event=push&per_page=1" \
+              --jq '.workflow_runs[0] | [.head_sha, .status, .conclusion] | join(" ")')
+            echo "$workflow on main ($head) returned $latest"
+            [[ -n "$head" && "$latest" == "$head completed success" ]] || exit 1
+          done
+
+  unit:
+    name: Unit tests on Python ${{ matrix.python }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13']
+        os: [ubuntu-latest]
+        include:
+          - {python: '3.13', os: macos-latest}
+          - {python: '3.13', os: windows-latest}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          version: '0.13.10'
+          enable-cache: false
+      - run: >-
+          uv run --frozen --all-extras --dev pytest tests/unit tests/smoke
+          -q --durations=20 -o faulthandler_timeout=600
+
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          version: '0.13.10'
+          enable-cache: false
+      - run: uv run --frozen python scripts/smoke_release.py
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - run: docker build --build-arg VERSION=0.0.1 -t release-smoke .
+      - name: Check the entry point and discover tools over stdio
+        run: |
+          version=$(docker run --rm --network none release-smoke --version)
+          echo "$version"
+          [[ "$version" == *"version 0.0.1" ]]
+          docker run --rm --network none --entrypoint python \
+            -v "$PWD/scripts/mcp_wire_probe.py:/tmp/probe.py:ro" \
+            -e JIRA_URL=http://127.0.0.1 -e JIRA_PERSONAL_TOKEN=fixture \
+            -e TOOLSETS=all -e READ_ONLY_MODE=true -e FASTMCP_CHECK_FOR_UPDATES=off \
+            release-smoke /tmp/probe.py --expect-tool-present jira_get_issue \
+            --expect-tool-absent jira_add_comment
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          version: '0.13.10'
+          enable-cache: false
+      - run: uv audit --frozen --no-dev
