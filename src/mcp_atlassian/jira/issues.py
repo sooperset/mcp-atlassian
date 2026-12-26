@@ -710,21 +710,7 @@ class IssuesMixin(
                     msg = f"Could not resolve assignee: {e}"
                     raise ValueError(msg) from e
 
-            # Add components if provided
-            if components:
-                if isinstance(components, list):
-                    # Names become {"name": ...}; {"id"} / {"name"} objects are
-                    # kept. None, blank names and other items are skipped.
-                    valid_components: list[dict[str, Any]] = []
-                    for comp in components:
-                        if isinstance(comp, str) and comp.strip():
-                            valid_components.append({"name": comp.strip()})
-                        elif isinstance(comp, dict) and (
-                            "id" in comp or "name" in comp
-                        ):
-                            valid_components.append(comp)
-                    if valid_components:
-                        fields["components"] = valid_components
+            self._add_create_components(fields, components)
 
             # Resolve epic link aliases (epicKey, epic_link, etc.) before
             # kwargs_copy so the alias is not double-processed.
@@ -738,12 +724,7 @@ class IssuesMixin(
             if self._is_epic_issue_type(issue_type):
                 self._prepare_epic_fields(fields, summary, kwargs)
 
-            # Prepare parent field if this is a subtask
-            if issue_type.lower() == "subtask" or issue_type.lower() == "sub-task":
-                self._prepare_parent_fields(fields, kwargs)
-            # Allow parent field for all issue types when explicitly provided
-            elif "parent" in kwargs:
-                self._prepare_parent_fields(fields, kwargs)
+            self._prepare_parent_fields(fields, kwargs)
 
             # Process **kwargs using the dynamic field map
             self._process_additional_fields(fields, kwargs_copy)
@@ -955,6 +936,20 @@ class IssuesMixin(
             raise ValueError("Project key is required for epic preparation")
         self.prepare_epic_fields(fields, summary, kwargs, project_key)
 
+    @staticmethod
+    def _add_create_components(fields: dict[str, Any], components: object) -> None:
+        """Accept the same component names and IDs for single and bulk creates."""
+        if not isinstance(components, list):
+            return
+        valid = []
+        for comp in components:
+            if isinstance(comp, str) and comp.strip():
+                valid.append({"name": comp.strip()})
+            elif isinstance(comp, dict) and ("id" in comp or "name" in comp):
+                valid.append(comp)
+        if valid:
+            fields["components"] = valid
+
     def _prepare_parent_fields(
         self, fields: dict[str, Any], kwargs: dict[str, Any]
     ) -> None:
@@ -969,18 +964,14 @@ class IssuesMixin(
             ValueError: If parent issue key is not specified for a subtask
         """
         if "parent" in kwargs:
-            parent_key = kwargs.get("parent")
+            parent_key = kwargs.pop("parent")
             if parent_key:
                 fields["parent"] = {"key": parent_key}
-            # Remove parent from kwargs to avoid double processing
-            kwargs.pop("parent", None)
-        elif "issuetype" in fields and fields["issuetype"]["name"].lower() in (
-            "subtask",
-            "sub-task",
-        ):
-            # Only raise error if issue type is subtask and parent is missing
+            return
+        issue_type = fields.get("issuetype", {}).get("name", "")
+        if self._normalize_issue_type_name(issue_type) == "subtask":
             raise ValueError(
-                "Issue type is a sub-task but parent issue key or id not specified. Please provide a 'parent' parameter with the parent issue key."
+                "Issue type is a sub-task. Please provide a 'parent' issue key."
             )
 
     def _prepare_epic_link_fields(
@@ -2008,6 +1999,41 @@ class IssuesMixin(
             logger.error(f"Error transitioning issue {issue_key}: {str(e)}")
             raise
 
+    @staticmethod
+    def _batch_issue_input(item: object) -> dict[str, Any]:
+        """Flatten one batch item without modifying the caller's data."""
+        if not isinstance(item, dict):
+            raise ValueError("Each batch item must be an object.")
+        values = item.copy()
+        extra = values.pop("additional_fields", None)
+        if isinstance(extra, str):
+            try:
+                extra = json.loads(extra) if extra.strip() else {}
+            except json.JSONDecodeError as exc:
+                raise ValueError("additional_fields is not valid JSON.") from exc
+        elif extra is None:
+            extra = {}
+        if not isinstance(extra, dict):
+            raise ValueError("additional_fields must contain a JSON object.")
+
+        # Compare parent keys after normalizing both input forms.
+        extras = extra.copy()
+        for source in (values, extras):
+            if "parent" in source:
+                parent = source["parent"]
+                key = parent.get("key") if isinstance(parent, dict) else parent
+                if not isinstance(key, str) or not key.strip():
+                    raise ValueError("A parent must specify an issue key.")
+                source["parent"] = key.strip()
+        if "project_key" in extras and "project_key" not in values:
+            raise ValueError("Provide project_key on the batch item.")
+        for name, value in extras.items():
+            if name in values and values[name] != value:
+                message = f"Conflicting values for {name} in the batch item."
+                raise ValueError(message)
+            values[name] = value
+        return values
+
     def batch_create_issues(
         self,
         issues: list[dict[str, Any]],
@@ -2022,7 +2048,10 @@ class IssuesMixin(
                 - issue_type (str): Type of issue
                 - description (str, optional): Issue description
                 - assignee (str, optional): Username of assignee
-                - components (list[str], optional): List of component names
+                - components (optional): List of names or component objects
+                - parent (optional): Parent key or an object containing the key
+                - additional_fields (optional): Object or JSON object string.
+                  Duplicate entries must agree with the top-level values.
                 - **kwargs: Additional fields specific to your Jira instance
             validate_only: If True, only validates the issues without creating them
 
@@ -2037,81 +2066,43 @@ class IssuesMixin(
         if not issues:
             return []
 
-        # Prepare issues for bulk creation
+        # Reject the whole batch on a local error, including in the last row.
         issue_updates = []
         unresolved_assignees: list[str] = []
-        for issue_data in issues:
-            try:
-                # Extract and validate required fields
-                project_key = issue_data.pop("project_key", None)
-                summary = issue_data.pop("summary", None)
-                issue_type = issue_data.pop("issue_type", None)
-                description = issue_data.pop("description", "")
-                assignee = issue_data.pop("assignee", None)
-                components = issue_data.pop("components", None)
+        for item in issues:
+            issue_data = self._batch_issue_input(item)
+            project_key = issue_data.pop("project_key", None)
+            summary = issue_data.pop("summary", None)
+            issue_type = issue_data.pop("issue_type", None)
+            if not all(
+                isinstance(value, str) and value.strip()
+                for value in (project_key, summary, issue_type)
+            ):
+                raise ValueError(
+                    "Missing required fields for issue. Provide project_key, "
+                    "summary and issue_type as non-empty strings."
+                )
 
-                # Validate required fields
-                if not all([project_key, summary, issue_type]):
-                    raise ValueError(
-                        f"Missing required fields for issue: {project_key=}, {summary=}, {issue_type=}"
-                    )
-
-                # Prepare fields dictionary
-                fields = {
-                    "project": {"key": project_key},
-                    "summary": summary,
-                    "issuetype": {"name": issue_type},
-                }
-
-                # Add optional fields
-                if description:
-                    fields["description"] = self._markdown_to_jira(description)
-
-                # Add assignee if provided
-                if assignee:
-                    try:
-                        # _get_account_id now returns the correct identifier (accountId for cloud, name for server)
-                        assignee_identifier = self._get_account_id(assignee)
-                        self._add_assignee_to_fields(fields, assignee_identifier)
-                    except ValueError as e:
-                        # Collect instead of raising: the handler below skips an
-                        # issue that fails once an earlier one is prepared, which
-                        # would drop it while the call reports success.
-                        unresolved_assignees.append(f"'{summary}': {e}")
-
-                # Add components if provided
-                if components:
-                    if isinstance(components, list):
-                        valid_components = [
-                            comp_name.strip()
-                            for comp_name in components
-                            if isinstance(comp_name, str) and comp_name.strip()
-                        ]
-                        if valid_components:
-                            fields["components"] = [
-                                {"name": comp_name} for comp_name in valid_components
-                            ]
-
-                # Add any remaining custom fields
-                self._process_additional_fields(fields, issue_data)
-                self.ensure_issue_relations_allowed(fields)
-
-                if validate_only:
-                    # For validation, just log the issue that would be created
-                    logger.info(
-                        f"Validated issue creation: {project_key} - {summary} ({issue_type})"
-                    )
-                    continue
-
-                # Add to bulk creation list
+            fields: dict[str, Any] = {
+                "project": {"key": project_key},
+                "summary": summary,
+                "issuetype": {"name": issue_type},
+            }
+            self._prepare_parent_fields(fields, issue_data)
+            if description := issue_data.pop("description", None):
+                fields["description"] = self._markdown_to_jira(description)
+            if assignee := issue_data.pop("assignee", None):
+                try:
+                    identifier = self._get_account_id(assignee)
+                    self._add_assignee_to_fields(fields, identifier)
+                except ValueError as exc:
+                    unresolved_assignees.append(f"'{summary}': {exc}")
+            self._add_create_components(fields, issue_data.pop("components", None))
+            if issue_data:
+                self._process_additional_fields(fields, issue_data, raise_errors=True)
+            self.ensure_issue_relations_allowed(fields)
+            if not validate_only:
                 issue_updates.append({"fields": fields})
-
-            except ScopeViolationError:
-                raise
-            except Exception as e:
-                logger.error(f"Failed to prepare issue for creation: {str(e)}")
-                if not issue_updates:
-                    raise
 
         # Same rule as create_issue and update_issue: an explicit assignee that
         # cannot be resolved must fail loudly. Nothing has been sent to Jira yet,
