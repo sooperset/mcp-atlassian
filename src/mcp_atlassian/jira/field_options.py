@@ -111,7 +111,7 @@ class FieldOptionsMixin(JiraClient):
             context_id = global_ctx.id if global_ctx else contexts[0].id
 
         # Paginate through all options
-        all_options: list[FieldOption] = []
+        entries: list[tuple[FieldOption, str | None]] = []
         start_at = 0
         max_results = 100
 
@@ -129,7 +129,11 @@ class FieldOptionsMixin(JiraClient):
                 values = response.get("values", [])
                 for item in values:
                     if isinstance(item, dict):
-                        all_options.append(FieldOption.from_api_response(item))
+                        parent = item.get("optionId")
+                        option = FieldOption.from_api_response(item)
+                        entries.append(
+                            (option, str(parent) if parent is not None else None)
+                        )
 
                 total = response.get("total", len(values))
                 start_at += len(values)
@@ -143,7 +147,16 @@ class FieldOptionsMixin(JiraClient):
                 )
                 break
 
-        return all_options
+        # A child can precede its parent or arrive on a different page.
+        roots = {opt.id: opt for opt, ref in entries if ref is None and opt.id}
+        options = []
+        for option, ref in entries:
+            if ref is not None and ref in roots:
+                roots[ref].child_options.append(option)
+            else:
+                # Preserve unmatched rows if pagination stopped early.
+                options.append(option)
+        return options
 
     def _get_field_options_server(
         self,
