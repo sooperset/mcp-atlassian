@@ -49,6 +49,7 @@
             "group": "Getting Started",
             "pages": [
               "docs/index",
+              "docs/agent-setup",
               "docs/installation",
               "docs/authentication"
             ]
