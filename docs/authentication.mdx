@@ -27,42 +27,39 @@ CONFLUENCE_API_TOKEN=replace-with-api-token
 Cloud prefers OAuth over these Basic credentials. Remove unused OAuth settings
 when switching to an API token.
 
-## Service Account (Cloud)
+## Service account (Cloud)
 
-For AI agents and automations that should act under a dedicated bot identity instead of a personal account.
+Use a scoped API token for a service account or a personal account on a
+build with Cloud ID support (added after v0.25.1). For a dedicated account,
+create one under **Directory > Service accounts** in
+[Atlassian Administration](https://admin.atlassian.com) and grant it access
+to the products it needs.
 
-<Steps>
-  <Step title="Create Service Account">
-    Go to [Atlassian Admin](https://admin.atlassian.com) → **Directory** → **Service accounts** and create a new service account
-  </Step>
-  <Step title="Generate API Token">
-    Generate an API token for the service account and select the Jira or Confluence scopes it needs
-  </Step>
-  <Step title="Get Cloud ID">
-    Copy the site ID from Atlassian Administration, or visit `https://your-company.atlassian.net/_edge/tenant_info` and copy the `cloudId` value
-  </Step>
-</Steps>
+Create a token with the scopes for your operations. Copy `cloudId` from
+`https://your-company.atlassian.net/_edge/tenant_info`. Add it to the
+username and token settings for the account. For example, to connect only Jira
+without a site URL, use
 
-**Environment variables:**
-```bash
-ATLASSIAN_CLOUD_ID=your-cloud-id-uuid
-JIRA_URL=https://your-company.atlassian.net
-JIRA_USERNAME=bot@serviceaccount.atlassian.com
-JIRA_API_TOKEN=service_account_api_token
-CONFLUENCE_URL=https://your-company.atlassian.net/wiki
-CONFLUENCE_USERNAME=bot@serviceaccount.atlassian.com
-CONFLUENCE_API_TOKEN=service_account_api_token
+```dotenv
+JIRA_CLOUD_ID=replace-with-site-id
+JIRA_USERNAME=bot@example.com
+JIRA_API_TOKEN=replace-with-scoped-token
 ```
 
-Confluence Cloud requests use REST v2, so a scoped token needs granular scopes such as `read:page:confluence`, `write:page:confluence`, `read:space:confluence` and `read:attachment:confluence`. Comments and labels need their own.
+For Confluence use `CONFLUENCE_CLOUD_ID`, `CONFLUENCE_USERNAME` and
+`CONFLUENCE_API_TOKEN`. Include the [granular scopes](#confluence-cloud-granular-scopes)
+needed by the v2 endpoints. If both products share a site, set
+`ATLASSIAN_CLOUD_ID` once. A nonblank product-specific ID takes precedence.
 
-<Note>
-- The Cloud ID sends username and API token (Basic) requests to the `api.atlassian.com` gateway, the only place scoped tokens work. A scoped token on a personal account works the same way.
-- OAuth, personal access token and mTLS requests ignore it. So does a service whose URL is Server/Data Center, so you can run Jira Cloud next to Confluence Data Center.
-- `JIRA_CLOUD_ID` and `CONFLUENCE_CLOUD_ID` take precedence over `ATLASSIAN_CLOUD_ID`. Use them when Jira and Confluence are on different Cloud sites.
-- `JIRA_URL` and `CONFLUENCE_URL` are optional with a Cloud ID. Keep them for browser links in results, which need your site address.
-</Note>
+The server sends Basic credentials to `https://api.atlassian.com/ex/jira/{cloudId}`
+or `https://api.atlassian.com/ex/confluence/{cloudId}/wiki`. Keep `JIRA_URL`
+and `CONFLUENCE_URL` if you want browser links in the results. Use the site
+URLs from the previous example, never the gateway URLs as site addresses.
 
+A Server/Data Center URL keeps that product on its own server, even with a
+shared Cloud ID. PATs, certificate-only connections and OAuth ignore this
+routing setting. Cloud OAuth uses `ATLASSIAN_OAUTH_CLOUD_ID`. The separate
+Jira Forms API also needs that variable when using an API token.
 
 ## Server and Data Center
 
@@ -118,7 +115,8 @@ each user separately. Certificate-only HTTP access would require
 ## Check the connection
 
 Run this with the path to your file. Look for `OK` and the expected user
-for each configured URL.
+for each configured product. The check also works with a Cloud ID and
+credentials alone on builds that support scoped API tokens.
 
 ```bash
 uvx mcp-atlassian --env-file /path/to/atlassian.env --check
