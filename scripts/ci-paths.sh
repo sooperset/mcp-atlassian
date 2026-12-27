@@ -22,11 +22,11 @@ fi
 
 case "$1" in
   docs)
-    # Keep generated pages and COUNT_RULES in generate_tool_docs.py covered.
+    # Check settings even when a renamed flag or variable contains no digit.
     # A changed line containing any digit triggers the check, including deletions.
-    if ! git diff --quiet --no-renames "$BASE" HEAD -- docs/tools docs/tools-reference.mdx ||
+    if ! git diff --quiet --no-renames "$BASE" HEAD -- docs/tools docs/tools-reference.mdx docs/configuration.mdx ||
        ! git diff --quiet --no-renames --text -G'[0-9]' "$BASE" HEAD -- \
-           README.md docs/configuration.mdx docs.json; then
+           README.md docs.json; then
       exit 0
     fi
     ;;

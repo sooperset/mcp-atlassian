@@ -50,3 +50,7 @@ jobs:
     - name: Check generated tool documentation
       if: steps.paths.outputs.docs_only != 'true'
       run: uv run --frozen --all-extras --dev python scripts/generate_tool_docs.py --check
+
+    - name: Check environment variables and command-line options
+      if: steps.paths.outputs.docs_only != 'true'
+      run: uv run --frozen --all-extras --dev python scripts/check_config_docs.py
