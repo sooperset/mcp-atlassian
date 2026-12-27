@@ -7,9 +7,9 @@ For automatic setup, [give your agent one sentence](/docs/agent-setup). For a lo
 
 ## 1. Create a private settings file
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run `uvx --version`. The first launch downloads the package. This guide pins version 0.25.1 so the test and the client run the same release.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run `uvx --version`. The first launch downloads the package. Use the same version for the connection check and the client. The examples use [v0.25.1](https://github.com/sooperset/mcp-atlassian/releases/tag/v0.25.1).
 
-Save a file named `.env` outside your project, readable only by your account. On Cloud, [create an API token](https://id.atlassian.com/manage-profile/security/api-tokens) and replace the sample values below. Keep just the products you use. The standard Confluence Cloud URL ends in `/wiki`.
+Save a file named `.env` outside your project, readable only by your account. For a Cloud token without scopes, [create an API token](https://id.atlassian.com/manage-profile/security/api-tokens) and replace the sample values below. Keep just the products you use. The standard Confluence Cloud URL ends in `/wiki`.
 
 ```dotenv
 JIRA_URL=https://your-company.atlassian.net
@@ -31,7 +31,7 @@ CONFLUENCE_PERSONAL_TOKEN=replace-with-your-confluence-pat
 READ_ONLY_MODE=true
 ```
 
-See [Authentication](/docs/authentication) for scoped tokens, OAuth, basic authentication and client certificates. Keep secrets out of command arguments, shared client files and version control.
+For a [scoped token](/docs/authentication#service-account-cloud), use a build with Cloud ID support, added after v0.25.1. [Authentication](/docs/authentication) also covers OAuth, passwords and client certificates. Keep secrets out of command arguments, shared client files and version control.
 
 ## 2. Check the connection
 
@@ -41,11 +41,11 @@ Replace `/full/path/to/.env` everywhere with the absolute path to your file. Quo
 uvx mcp-atlassian@0.25.1 --env-file /full/path/to/.env --check
 ```
 
-Look for `OK` and the expected account for **each** product. The command signs in once per configured URL and exits. It returns 0 if all checks pass and 1 if any fail or neither URL is set. If one is missing, check that product's URL. For a failure, [look up the message](/docs/troubleshooting).
+Look for `OK` and the expected account for **each** product. The command checks each configured service once and exits. It returns 0 if all checks pass and 1 if any fail or no service is configured. Builds with Cloud ID support also check scoped tokens configured without a site URL. If a check fails, [look up the message](/docs/troubleshooting).
 
 ## 3. Add your client
 
-Use one of the formats below. Merge the entry with existing servers. If your client cannot find `uvx`, use its absolute path.
+Choose your client below. Keep any other servers in its configuration. If your client cannot find `uvx`, use its absolute path.
 
 ### Claude Code
 
@@ -69,7 +69,7 @@ args = ["mcp-atlassian@0.25.1", "--env-file", "/full/path/to/.env"]
 
 ### Claude Desktop, Cursor and other JSON clients
 
-Use this format in clients that read `mcpServers`. In [Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers), open **Settings > Developer > Edit Config**. In [Cursor](https://cursor.com/docs/context/mcp), use `~/.cursor/mcp.json` for all projects or `.cursor/mcp.json` for one. In Windsurf, open the MCP configuration from the server settings.
+Use this format in clients that read `mcpServers`. In [Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers), open **Settings > Developer > Edit Config**. In [Cursor](https://cursor.com/docs/context/mcp), use `~/.cursor/mcp.json` for all projects or `.cursor/mcp.json` for one. In Windsurf, use the same `mcpServers` entry in the MCP settings.
 
 ```json
 {
@@ -161,9 +161,12 @@ Use the absolute path to that environment's `mcp-atlassian` executable as the cl
 
 ### From source
 
-In a [source checkout](https://github.com/sooperset/mcp-atlassian/tree/v0.25.1), run these commands from the repository root.
+Run these commands from the root of your [source checkout](https://github.com/sooperset/mcp-atlassian).
 
 ```bash
 uv sync --frozen --all-extras --dev
 uv run --frozen mcp-atlassian --help
 ```
+
+For a client running from source, use the absolute path to `.venv/bin/mcp-atlassian`
+(`.venv\Scripts\mcp-atlassian.exe` on Windows) with the same arguments as for pip.
