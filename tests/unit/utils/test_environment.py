@@ -6,7 +6,10 @@ from unittest.mock import patch
 
 import pytest
 
-from mcp_atlassian.utils.environment import get_available_services
+from mcp_atlassian.utils.environment import (
+    get_available_services,
+    get_missing_service_settings,
+)
 from tests.utils.assertions import assert_log_contains
 from tests.utils.mocks import MockEnvironment
 
@@ -648,3 +651,165 @@ class TestMockEnvironmentCleanEnv:
         monkeypatch.setenv(var_name, "leaked-from-developer-shell")
         with MockEnvironment.clean_env():
             assert os.environ.get(var_name) is None
+
+
+CLOUD_URL = "https://company.atlassian.net"
+SERVER_URL = "https://jira.company.com"
+CLOUD_OAUTH = {
+    "ATLASSIAN_OAUTH_CLIENT_ID": "id",
+    "ATLASSIAN_OAUTH_CLIENT_SECRET": "secret",
+    "ATLASSIAN_OAUTH_REDIRECT_URI": "http://localhost:8080/callback",
+    "ATLASSIAN_OAUTH_SCOPE": "read:jira-work",
+}
+
+
+class TestGetMissingServiceSettings:
+    """Test cases for get_missing_service_settings function."""
+
+    @pytest.mark.parametrize(
+        ("env", "expected"),
+        [
+            pytest.param(
+                {"JIRA_URL": CLOUD_URL, "JIRA_API_TOKEN": "t"},
+                ["JIRA_USERNAME"],
+                id="cloud-no-username",
+            ),
+            pytest.param(
+                {"JIRA_URL": CLOUD_URL, "JIRA_API_TOKEN_COMMAND": "get-token"},
+                ["JIRA_USERNAME"],
+                id="cloud-token-command-no-username",
+            ),
+            pytest.param(
+                {
+                    "JIRA_URL": CLOUD_URL,
+                    "JIRA_USERNAME": "u",
+                    "JIRA_PERSONAL_TOKEN": "t",
+                },
+                ["JIRA_API_TOKEN"],
+                id="cloud-personal-token",
+            ),
+            pytest.param(
+                {"JIRA_URL": CLOUD_URL, "JIRA_API_TOKEN": "t", "JIRA_USERNAME": ""},
+                ["JIRA_USERNAME"],
+                id="empty-value",
+            ),
+            pytest.param(
+                {"JIRA_URL": CLOUD_URL, **CLOUD_OAUTH},
+                ["ATLASSIAN_OAUTH_CLOUD_ID"],
+                id="cloud-oauth-no-cloud-id",
+            ),
+            pytest.param(
+                {
+                    "JIRA_URL": CLOUD_URL,
+                    "JIRA_USERNAME": "u",
+                    "JIRA_API_TOKEN": "t",
+                    **CLOUD_OAUTH,
+                },
+                ["ATLASSIAN_OAUTH_CLOUD_ID"],
+                id="cloud-oauth-outranks-complete-basic-auth",
+            ),
+            pytest.param(
+                {
+                    "JIRA_URL": CLOUD_URL,
+                    "JIRA_OAUTH_CLIENT_ID": "id",
+                    "ATLASSIAN_OAUTH_CLIENT_SECRET": "secret",
+                    "ATLASSIAN_OAUTH_CLOUD_ID": "cloud",
+                },
+                ["ATLASSIAN_OAUTH_REDIRECT_URI", "ATLASSIAN_OAUTH_SCOPE"],
+                id="cloud-oauth-no-redirect-or-scope",
+            ),
+            pytest.param(
+                {"JIRA_URL": CLOUD_URL, "ATLASSIAN_OAUTH_ACCESS_TOKEN": "t"},
+                ["ATLASSIAN_OAUTH_CLOUD_ID"],
+                id="cloud-access-token-no-cloud-id",
+            ),
+            pytest.param(
+                {"JIRA_URL": SERVER_URL, "JIRA_USERNAME": "u"},
+                ["JIRA_API_TOKEN"],
+                id="server-no-api-token",
+            ),
+            pytest.param(
+                {"JIRA_PERSONAL_TOKEN": "t"},
+                ["JIRA_URL"],
+                id="no-url",
+            ),
+            pytest.param(
+                {"JIRA_API_TOKEN": "t"},
+                ["JIRA_URL", "JIRA_USERNAME"],
+                id="no-url-or-username",
+            ),
+            pytest.param(
+                {"JIRA_CLOUD_ID": "cloud", "JIRA_API_TOKEN": "t"},
+                ["JIRA_USERNAME"],
+                id="cloud-id-replaces-url",
+            ),
+            pytest.param(
+                {"ATLASSIAN_CLOUD_ID": "cloud", "JIRA_USERNAME": "u"},
+                ["JIRA_API_TOKEN"],
+                id="shared-cloud-id-replaces-url",
+            ),
+            pytest.param(
+                {"ATLASSIAN_CLOUD_ID": "cloud", "JIRA_PERSONAL_TOKEN": "t"},
+                ["JIRA_URL"],
+                id="cloud-id-does-not-fit-personal-token",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("site_alone_is_incomplete", [True, False])
+    def test_names_settings_of_the_closest_login_method(
+        self, env, expected, site_alone_is_incomplete
+    ):
+        with MockEnvironment.clean_env(), patch.dict(os.environ, env):
+            assert (
+                get_missing_service_settings(
+                    "jira", site_alone_is_incomplete=site_alone_is_incomplete
+                )
+                == expected
+            )
+
+    @pytest.mark.parametrize(
+        ("env", "expected"),
+        [
+            ({"JIRA_URL": CLOUD_URL}, ["JIRA_USERNAME", "JIRA_API_TOKEN"]),
+            ({"JIRA_CLOUD_ID": "cloud"}, ["JIRA_USERNAME", "JIRA_API_TOKEN"]),
+            ({"JIRA_URL": SERVER_URL}, ["JIRA_PERSONAL_TOKEN"]),
+        ],
+    )
+    def test_site_alone_depends_on_the_caller(self, env, expected):
+        with MockEnvironment.clean_env(), patch.dict(os.environ, env):
+            assert get_missing_service_settings("jira") == expected
+            assert (
+                get_missing_service_settings("jira", site_alone_is_incomplete=False)
+                == []
+            )
+
+    @pytest.mark.parametrize(
+        "env",
+        [
+            pytest.param({}, id="unset"),
+            pytest.param(CLOUD_OAUTH, id="oauth-shared-with-confluence"),
+            pytest.param(
+                {"ATLASSIAN_CLOUD_ID": "cloud"}, id="cloud-id-shared-with-confluence"
+            ),
+            pytest.param(
+                {"JIRA_URL": CLOUD_URL, "ATLASSIAN_OAUTH_ENABLE": "true"},
+                id="tokens-in-requests",
+            ),
+            pytest.param(
+                {"JIRA_USERNAME": "u", "ATLASSIAN_EXTERNAL_AUTH_ENABLE": "true"},
+                id="external-auth",
+            ),
+        ],
+    )
+    def test_silent_when_unset_or_credentials_come_later(self, env):
+        with MockEnvironment.clean_env(), patch.dict(os.environ, env):
+            assert get_missing_service_settings("jira") == []
+
+    @pytest.mark.parametrize("scenario", ["oauth_cloud", "mtls_server"])
+    def test_complete_configuration_has_nothing_missing(self, env_scenarios, scenario):
+        with (
+            MockEnvironment.clean_env(),
+            patch.dict(os.environ, env_scenarios[scenario]),
+        ):
+            assert get_missing_service_settings("jira") == []
+            assert get_missing_service_settings("confluence") == []

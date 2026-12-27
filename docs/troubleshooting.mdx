@@ -24,6 +24,9 @@ test a read through the client instead. The check cannot use those credentials.
    exits if neither product is configured. On builds with
    [scoped token support](/docs/authentication), a Cloud ID can replace the
    site URL for both startup and `--check`.
+   If a product has only some of its settings, the server skips that product.
+   Its MCP instructions and its log then name what to add, for example
+   `Missing: JIRA_USERNAME`.
 3. With `TOOL_LIST_PROFILE=compact`, check the descriptions of
    `run_read_tool` and `run_write_tool` for a missing operation.
    If it is absent from both, check the product,

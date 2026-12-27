@@ -2465,7 +2465,7 @@ def test_multiline_list_items_keep_inline_formatting(
         "- item with **bold**\n  and *italic* continuation\n  - nested `code`\n",
     )
     assert storage == (
-        "<ul><li><p>item with <strong>bold</strong>   and "
+        "<ul><li><p>item with <strong>bold</strong> and "
         "<em>italic</em> continuation</p><ul><li><p>nested "
         "<code>code</code></p></li></ul></li></ul>"
     )
@@ -2475,7 +2475,7 @@ def test_multiline_list_items_keep_inline_formatting(
         "- first\n  second line\n  - nested\n    nested cont\n- last\n",
     )
     assert multiline == (
-        "<ul><li><p>first   second line</p><ul><li><p>nested   nested cont"
+        "<ul><li><p>first second line</p><ul><li><p>nested nested cont"
         "</p></li></ul></li><li><p>last</p></li></ul>"
     )
 

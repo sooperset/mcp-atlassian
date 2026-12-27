@@ -48,7 +48,10 @@ from mcp_atlassian.utils.credential_command import (
     get_resolver,
 )
 from mcp_atlassian.utils.env import is_env_truthy
-from mcp_atlassian.utils.environment import get_available_services
+from mcp_atlassian.utils.environment import (
+    get_available_services,
+    get_missing_service_settings,
+)
 from mcp_atlassian.utils.io import (
     configure_file_root_for_transport,
     is_read_only_mode,
@@ -161,6 +164,29 @@ async def health_check(request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
+def _skipped_services_notice(
+    skipped_services: list[str], *, is_stdio: bool
+) -> str | None:
+    """Tell the client which services lack settings, by name and without values."""
+    notices = []
+    for service in skipped_services:
+        # Over HTTP a site alone can be deliberate: clients send credentials later.
+        missing = get_missing_service_settings(
+            service, site_alone_is_incomplete=is_stdio
+        )
+        if missing:
+            notices.append(
+                f"{service.title()} was skipped at startup because its "
+                f"configuration is incomplete. Missing: {', '.join(missing)}."
+            )
+    if not notices:
+        return None
+    notices.append(
+        "Add what is missing to the MCP server's environment and restart it."
+    )
+    return " ".join(notices)
+
+
 @asynccontextmanager
 async def main_lifespan(app: FastMCP[MainAppContext]) -> AsyncIterator[dict[str, Any]]:
     logger.info("Main Atlassian MCP server lifespan starting...")
@@ -256,12 +282,28 @@ async def main_lifespan(app: FastMCP[MainAppContext]) -> AsyncIterator[dict[str,
     logger.info(f"Enabled tools filter: {enabled_tools or 'All tools enabled'}")
     logger.info(f"Enabled toolsets filter: {sorted(enabled_toolsets)}")
 
+    skipped_services = []
+    if loaded_jira_config is None and not has_deferred_jira_auth:
+        skipped_services.append("jira")
+    if loaded_confluence_config is None and not has_deferred_confluence_auth:
+        skipped_services.append("confluence")
+    notice = _skipped_services_notice(
+        skipped_services, is_stdio=getattr(app, "_is_stdio", False) is True
+    )
+    original_instructions = app.instructions
+    if notice:
+        logger.warning(notice)
+        app.instructions = (
+            f"{original_instructions}\n\n{notice}" if original_instructions else notice
+        )
+
     try:
         yield {"app_lifespan_context": app_context}
     except Exception as e:
         logger.error(f"Error during lifespan: {e}", exc_info=True)
         raise
     finally:
+        app.instructions = original_instructions
         logger.info("Main Atlassian MCP server lifespan shutting down...")
         # Perform any necessary cleanup here
         try:
@@ -279,6 +321,7 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
     """Custom FastMCP server class for Atlassian integration with tool filtering."""
 
     _active_streamable_http_path: str | None = None
+    _is_stdio: bool = False
 
     async def run_stdio_async(
         self,
@@ -292,6 +335,7 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
                 "Set JIRA_URL or CONFLUENCE_URL (or ATLASSIAN_CLOUD_ID for a scoped "
                 "API token) and the corresponding credentials."
             )
+        self._is_stdio = True
         await super().run_stdio_async(show_banner, log_level, stateless)
 
     @staticmethod
