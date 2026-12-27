@@ -246,6 +246,11 @@ def _warn_unrestricted_header_urls() -> None:
     help="Run OAuth 2.0 setup wizard for Atlassian Cloud",
 )
 @click.option(
+    "--check",
+    is_flag=True,
+    help="Check the Jira and Confluence credentials, then exit",
+)
+@click.option(
     "--transport",
     type=click.Choice(["stdio", "sse", "streamable-http"]),
     default="stdio",
@@ -381,6 +386,7 @@ def main(
     verbose: int,
     env_file: str | None,
     oauth_setup: bool,
+    check: bool,
     transport: str,
     stateless: bool,
     port: int,
@@ -667,6 +673,14 @@ def main(
         os.environ["JIRA_SSL_VERIFY"] = str(jira_ssl_verify).lower()
     if click_ctx and was_option_provided(click_ctx, "jira_projects_filter"):
         os.environ["JIRA_PROJECTS_FILTER"] = jira_projects_filter
+
+    if check:
+        from mcp_atlassian.check import run_check
+
+        if current_logging_level > logging.INFO:
+            # The report already says what failed. Use -v to see the log too.
+            logging.disable(logging.CRITICAL)
+        sys.exit(run_check())
 
     from mcp_atlassian.utils.io import configure_file_root_for_transport
 
