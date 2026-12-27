@@ -213,17 +213,18 @@ async def test_no_service_has_no_helpers(monkeypatch):
     async with Client(main_mcp) as client:
         assert await client.list_tools() == []
         assert (await client.call_tool_mcp(SEARCH, {"query": "groups"})).isError
+        assert (await run(client, READ, WATCHERS, ISSUE)).isError
 
 
 async def test_helper_description_respects_the_current_catalog(monkeypatch):
-    monkeypatch.setenv("ENABLED_TOOLS", WATCHERS)
+    hidden = "jira_get_worklog,jira_get_agile_boards,jira_get_project_versions"
+    monkeypatch.setenv("ENABLED_TOOLS", f"{WATCHERS},{hidden}")
     async with Client(main_mcp) as client:
         tools = {t.name: t for t in await client.list_tools()}
         assert set(tools) == {SEARCH, READ}
         assert "jira_watchers" in tools[SEARCH].description
         assert "confluence_labels" not in tools[SEARCH].description
         assert "jira_links" not in tools[SEARCH].description
-        assert (await run(client, READ, WATCHERS, ISSUE)).isError
 
 
 @pytest.fixture
@@ -348,12 +349,13 @@ async def test_upload_respects_the_configured_directory(monkeypatch, wiki, tmp_p
         {"TOOLSETS": "jira_comments"},
         {"TOOLSETS": "jira_transitions"},
         {"ENABLED_TOOLS": "jira_search,jira_get_issue"},
+        {"ENABLED_TOOLS": WATCHERS},
+        {"ENABLED_TOOLS": f"jira_search,{WATCHERS}"},
+        {"ENABLED_TOOLS": f"{WATCHERS},jira_get_worklog"},
         {"ENABLED_TOOLS": f"jira_search,{ADD}", "READ_ONLY_MODE": "true"},
     ],
 )
-async def test_compact_omits_helpers_when_every_target_is_visible(
-    monkeypatch, settings
-):
+async def test_compact_never_lists_more_than_the_permitted_tools(monkeypatch, settings):
     for key, value in settings.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("TOOL_LIST_PROFILE")
@@ -373,8 +375,9 @@ async def test_compact_omits_helpers_when_every_target_is_visible(
         assert (await run(client, WRITE, ADD, ISSUE)).isError
 
 
-async def test_one_hidden_target_still_needs_discovery(monkeypatch):
-    monkeypatch.setenv("ENABLED_TOOLS", f"jira_search,{WATCHERS}")
+async def test_helpers_appear_once_they_shorten_the_list(monkeypatch):
+    hidden = f"{WATCHERS},jira_get_worklog,jira_get_link_types"
+    monkeypatch.setenv("ENABLED_TOOLS", f"jira_search,{hidden}")
     async with Client(main_mcp) as client:
         assert {t.name for t in await client.list_tools()} == {
             "jira_search",
