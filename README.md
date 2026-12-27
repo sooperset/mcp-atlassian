@@ -7,7 +7,7 @@
 
 Let your AI assistant search, read and update **Jira** and **Confluence**. Works with Atlassian Cloud and with Server/Data Center, in any client that supports the [Model Context Protocol](https://modelcontextprotocol.io).
 
-https://github.com/user-attachments/assets/35303504-14c6-4ae4-913b-7c25ea511c3e
+https://github.com/user-attachments/assets/d6b21933-48f3-4596-9447-94a36c853342
 
 ## Set up
 
