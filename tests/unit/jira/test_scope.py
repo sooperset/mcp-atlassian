@@ -1283,10 +1283,16 @@ def _growth_ratio(run: Any, small: Any, large: Any) -> float:
     import time
     from statistics import median
 
-    def elapsed(arg: Any) -> float:
+    def per_call(arg: Any) -> float:
+        # A single run can take less than one Windows CPU clock tick (15.625 ms).
         started = time.thread_time()
-        run(arg)
-        return time.thread_time() - started
+        count = 0
+        while True:
+            run(arg)
+            count += 1
+            elapsed = time.thread_time() - started
+            if elapsed >= 0.15:
+                return elapsed / count
 
     run(small)
     run(large)
@@ -1294,9 +1300,9 @@ def _growth_ratio(run: Any, small: Any, large: Any) -> float:
     gc.disable()
     try:
         ratios = []
-        for _ in range(5):
-            baseline = elapsed(small)
-            ratios.append(elapsed(large) / max(baseline, 1e-6))
+        for _ in range(3):
+            baseline = per_call(small)
+            ratios.append(per_call(large) / baseline)
         return median(ratios)
     finally:
         if enabled:
