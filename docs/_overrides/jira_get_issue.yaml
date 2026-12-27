@@ -1,10 +1,9 @@
 example: |
   {"issue_key": "PROJ-123", "fields": "summary,status,assignee", "comment_limit": 5, "include": "remote_links,transitions"}
 tips: |
-  Use `fields: "*all"` to get all fields including custom ones. Use `expand: "renderedFields"` for rendered HTML content. Use `include: "all"` to inline common enrichments that otherwise require separate tool calls. The response includes `browse_url`, a direct link to the issue in the Jira web UI.
+  Request `environment` or `attachment` explicitly when you need them. Use `fields: "*all"` for all fields. Set `JIRA_URL` for a `browse_url` link in issue and search results.
 
-  Set `use_display_names: true` to get human-readable keys for custom fields instead of opaque IDs like `customfield_XXXXX`. If a display name conflicts with another output key, that custom field keeps its raw ID so no value is lost.
-
-  The `environment` system field is returned (as plain text; Cloud ADF is converted) when you request it via `fields`, for example `fields: "summary,environment"` or `fields: "*all"`. It is not part of the default field set and is omitted when empty.
-platform_notes: |
-  Custom field IDs differ between Cloud and Server/DC. Use `jira_search_fields` to discover field IDs.
+  With `use_display_names: true`, a custom field keeps its ID if its display name would overwrite another key.
+parameters:
+  comment_limit: "Maximum comments to include (0 to 100, default 10). Use 0 to skip comments."
+  include: "Comma-separated sections. Choose `remote_links`, `transitions`, `watchers`, `changelog`, `comments`, `worklogs`, `epic_summary` or `all`. Use `jira_get_transitions` for transition field details."

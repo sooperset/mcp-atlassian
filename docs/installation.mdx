@@ -1,194 +1,187 @@
 ---
-title: "Installation"
-description: "Install and configure MCP Atlassian using uvx, Docker, pip, or from source"
+title: "Install by hand"
+description: "Check your credentials, then add the same local server to your MCP client."
 ---
 
-MCP Atlassian can be installed using several methods. Choose the one that best fits your workflow.
+For automatic setup, [give your agent one sentence](/docs/agent-setup). For a local installation, use the steps below. A client starts its own copy of the server over standard input and output (stdio). You do not need a listening port or a second terminal.
 
-## uvx (Recommended)
+## 1. Create a private settings file
 
-The simplest way to run MCP Atlassian without permanent installation using [uvx](https://docs.astral.sh/uv/guides/tools/):
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run `uvx --version`. The first launch downloads the package.
 
-```bash
-# Run directly (downloads on first use, cached for subsequent runs)
-uvx mcp-atlassian --help
+Save a file named `.env` outside your project, readable only by your account. For a Cloud token without scopes, [create an API token](https://id.atlassian.com/manage-profile/security/api-tokens) and replace the sample values below. Keep just the products you use. The standard Confluence Cloud URL ends in `/wiki`.
 
-# Run with a specific Python version if needed
-uvx --python=3.12 mcp-atlassian --help
+```dotenv
+JIRA_URL=https://your-company.atlassian.net
+JIRA_USERNAME=you@example.com
+JIRA_API_TOKEN=replace-with-your-token
+CONFLUENCE_URL=https://your-company.atlassian.net/wiki
+CONFLUENCE_USERNAME=you@example.com
+CONFLUENCE_API_TOKEN=replace-with-your-token
+READ_ONLY_MODE=true
 ```
 
-### IDE Configuration with uvx
+On Server or Data Center use the actual base URLs, including any context path. For personal access tokens (PATs), use this file instead.
 
-<Tabs>
-  <Tab title="Claude Desktop">
-    Edit your config file:
-    - **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
-    - **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
-    - **Linux**: `~/.config/Claude/claude_desktop_config.json`
-
-    ```json
-    {
-      "mcpServers": {
-        "mcp-atlassian": {
-          "command": "uvx",
-          "args": ["mcp-atlassian"],
-          "env": {
-            "CONFLUENCE_URL": "https://your-company.atlassian.net/wiki",
-            "CONFLUENCE_USERNAME": "your.email@company.com",
-            "CONFLUENCE_API_TOKEN": "your_confluence_api_token",
-            "JIRA_URL": "https://your-company.atlassian.net",
-            "JIRA_USERNAME": "your.email@company.com",
-            "JIRA_API_TOKEN": "your_jira_api_token"
-          }
-        }
-      }
-    }
-    ```
-  </Tab>
-  <Tab title="Cursor">
-    Open **Settings** → **MCP** → **+ Add new global MCP server**, then use the same JSON configuration.
-  </Tab>
-
-  <Tab title="GitHub Copilot (VS Code and CLI)" id="github-copilot">
-
-    See also [the GitHub Copilot documentation](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers#editing-the-configuration-file).
-
-    MCP server configuration can be stored in either of these files:
-
-    - The global configuration file `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`).
-
-    - A Workspace-specific configuration file named `.mcp.json` in the workspace root.
-      > IMPORTANT: Don't include secret tokens to this file if is committed in a repository. To avoid including secrets
-      > in the `mcp-config.json` file (for example, `JIRA_PERSONAL_TOKEN`), you can reference them with the `${NAME}`
-      > syntax. All secrets you wish to reference must be added to the environment variables for your user and will then
-      > require a restart of the IDE to take effect.
-
-    Both configuration files expect a top-level `mcpServers` object.
-
-    ```json
-    {
-      "mcpServers": {
-        "mcp-atlassian": {
-          "type": "stdio",
-          "command": "uvx",
-          "args": ["mcp-atlassian"],
-          "env": {
-            "JIRA_URL": "https://jira.your-company.com",
-            "JIRA_PERSONAL_TOKEN": "${JIRA_PERSONAL_TOKEN}",
-            "CONFLUENCE_URL": "https://confluence.your-company.com",
-            "CONFLUENCE_PERSONAL_TOKEN": "${CONFLUENCE_PERSONAL_TOKEN}"
-          },
-          "tools": ["*"]
-        }
-      }
-    }
-    ```
-
-  </Tab>
-  <Tab title="Autohand Code">
-    ```bash
-    autohand mcp add mcp-atlassian env \
-      JIRA_URL=https://your-company.atlassian.net \
-      JIRA_USERNAME=your.email@company.com \
-      JIRA_API_TOKEN=your_api_token \
-      CONFLUENCE_URL=https://your-company.atlassian.net/wiki \
-      CONFLUENCE_USERNAME=your.email@company.com \
-      CONFLUENCE_API_TOKEN=your_api_token \
-      uvx mcp-atlassian
-    ```
-
-    Add `--scope project` after `add` to keep the configuration in the current
-    project. See [Autohand Code](https://github.com/autohandai/code-cli/) for
-    current installation and CLI details.
-  </Tab>
-</Tabs>
-
-## Docker
-
-Docker provides an isolated environment and is recommended for production deployments or when you need specific version control.
-
-```bash
-# Pull the latest image
-docker pull ghcr.io/sooperset/mcp-atlassian:latest
-
-# Run with environment variables
-docker run --rm -i \
-  -e JIRA_URL=https://your-company.atlassian.net \
-  -e JIRA_USERNAME=your.email@company.com \
-  -e JIRA_API_TOKEN=your_api_token \
-  ghcr.io/sooperset/mcp-atlassian:latest
+```dotenv
+JIRA_URL=https://jira.example.org
+JIRA_PERSONAL_TOKEN=replace-with-your-jira-pat
+CONFLUENCE_URL=https://confluence.example.org
+CONFLUENCE_PERSONAL_TOKEN=replace-with-your-confluence-pat
+READ_ONLY_MODE=true
 ```
 
-### IDE Configuration with Docker
+For a [scoped token](/docs/authentication#service-account-cloud), use a build with Cloud ID support, added after v0.25.1. [Authentication](/docs/authentication) also covers OAuth, passwords and client certificates. Keep secrets out of command arguments, shared client files and version control.
+
+To fetch tokens from a password manager, replace the token lines with
+`JIRA_API_TOKEN_COMMAND` and `CONFLUENCE_API_TOKEN_COMMAND`. Keep the usernames.
+Each command must print only its token. A nonempty inline token wins if both
+are set. See [`.env.example`](https://github.com/sooperset/mcp-atlassian/blob/main/.env.example)
+for the available settings.
+
+## 2. Check the connection
+
+If you use token commands, go to step 3 and test with a read in step 4.
+`--check` does not run those commands. The server runs them on first use.
+
+Replace `/full/path/to/.env` everywhere with the absolute path to your file. Quote paths containing spaces in a shell. In JSON use forward slashes or double each backslash on Windows.
+
+```bash
+uvx mcp-atlassian@latest --env-file /full/path/to/.env --check
+```
+
+Look for `OK` and the expected account for **each** product. The command checks each configured service once and exits. It returns 0 if all checks pass and 1 if any fail or no service is configured. Builds with Cloud ID support also check scoped tokens configured without a site URL. If a check fails, [look up the message](/docs/troubleshooting).
+
+## 3. Add your client
+
+Choose your client below. Keep any other servers in its configuration. If your client cannot find `uvx`, use its absolute path.
+
+### Claude Code
+
+```bash
+claude mcp add --scope user mcp-atlassian -- uvx mcp-atlassian --env-file /full/path/to/.env
+```
+
+### Codex
+
+```bash
+codex mcp add mcp-atlassian -- uvx mcp-atlassian --env-file /full/path/to/.env
+```
+
+Or add this table to [your Codex configuration](https://developers.openai.com/codex/mcp/) in `~/.codex/config.toml`.
+
+```toml
+[mcp_servers.mcp-atlassian]
+command = "uvx"
+args = ["mcp-atlassian", "--env-file", "/full/path/to/.env"]
+```
+
+### Claude Desktop, Cursor and other JSON clients
+
+Use this format in clients that read `mcpServers`. In [Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers), open **Settings > Developer > Edit Config**. In [Cursor](https://cursor.com/docs/context/mcp), use `~/.cursor/mcp.json` for all projects or `.cursor/mcp.json` for one. In Windsurf, use the same `mcpServers` entry in the MCP settings.
+
+```json
+{
+  "mcpServers": {
+    "mcp-atlassian": {
+      "command": "uvx",
+      "args": ["mcp-atlassian", "--env-file", "/full/path/to/.env"]
+    }
+  }
+}
+```
+
+### GitHub Copilot
+
+For **[VS Code](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)**, use the user profile's `mcp.json` or the workspace file `.vscode/mcp.json`.
+
+```json
+{
+  "servers": {
+    "mcp-atlassian": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["mcp-atlassian", "--env-file", "/full/path/to/.env"]
+    }
+  }
+}
+```
+
+For **[Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers)**, use `~/.copilot/mcp-config.json` or a project `.mcp.json`.
+
+```json
+{
+  "mcpServers": {
+    "mcp-atlassian": {
+      "type": "local",
+      "command": "uvx",
+      "args": ["mcp-atlassian", "--env-file", "/full/path/to/.env"],
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+### Autohand Code
+
+Register a [local server](https://docs.autohand.ai/working-with-autohand-code/cli-reference) for your account.
+
+```bash
+autohand mcp add -t stdio -s user mcp-atlassian uvx mcp-atlassian --env-file /full/path/to/.env
+```
+
+## 4. Try it
+
+Restart the client or start a new session. Ask for your open Jira issues or search for a known Confluence page. Remove `READ_ONLY_MODE=true` and restart only when you want to allow changes. [Choose which tools to enable](/docs/configuration#tool-filtering).
+
+## Update or pin the version
+
+`uvx mcp-atlassian` can keep using a version it downloaded earlier. To update, run the check in step 2 again with `@latest`, then restart the client.
+
+To stay on a [release](https://github.com/sooperset/mcp-atlassian/releases) you have reviewed, put its number in both the check and the client configuration, for example `mcp-atlassian@0.25.1`. A pinned server gets no fixes until you change the number.
+
+## Other ways to run the server
+
+### Docker
+
+Use literal values in the file. Docker reads it on the host and does not expand references like `${JIRA_URL}`. Test first, then use the client command without `--check`. Keep `-i` so the server can read from the client.
+
+```bash
+docker run --rm -i --env-file /full/path/to/.env ghcr.io/sooperset/mcp-atlassian:latest --check
+```
 
 ```json
 {
   "mcpServers": {
     "mcp-atlassian": {
       "command": "docker",
-      "args": [
-        "run", "-i", "--rm",
-        "-e", "CONFLUENCE_URL",
-        "-e", "CONFLUENCE_USERNAME",
-        "-e", "CONFLUENCE_API_TOKEN",
-        "-e", "JIRA_URL",
-        "-e", "JIRA_USERNAME",
-        "-e", "JIRA_API_TOKEN",
-        "ghcr.io/sooperset/mcp-atlassian:latest"
-      ],
-      "env": {
-        "CONFLUENCE_URL": "https://your-company.atlassian.net/wiki",
-        "CONFLUENCE_USERNAME": "your.email@company.com",
-        "CONFLUENCE_API_TOKEN": "your_confluence_api_token",
-        "JIRA_URL": "https://your-company.atlassian.net",
-        "JIRA_USERNAME": "your.email@company.com",
-        "JIRA_API_TOKEN": "your_jira_api_token"
-      }
+      "args": ["run", "--rm", "-i", "--env-file", "/full/path/to/.env", "ghcr.io/sooperset/mcp-atlassian:latest"]
     }
   }
 }
 ```
 
-See [Configuration](/docs/configuration) for more Docker options including environment files.
+For a shared service, follow [Docker deployment](/docs/advanced/docker-production).
 
-## pip
+### pip
 
-Install directly with pip for development or when you need the package in your Python environment:
+In a Python 3.10 or newer virtual environment, install the package. Use `"mcp-atlassian[wpad]"` as the package name if your network needs automatic proxy configuration.
 
 ```bash
-pip install mcp-atlassian
-
-# Include this extra when PAC/WPAD proxy routing is enabled
-pip install "mcp-atlassian[wpad]"
-
-# Run the server
-mcp-atlassian --help
+python -m pip install mcp-atlassian
+mcp-atlassian --env-file /full/path/to/.env --check
 ```
 
-## uv
+Use the absolute path to that environment's `mcp-atlassian` executable as the client command. Keep just `["--env-file", "/full/path/to/.env"]` as its arguments.
 
-If you're using [uv](https://docs.astral.sh/uv/) for package management:
+### From source
 
-```bash
-# Add to your project
-uv add mcp-atlassian
-
-# Include this extra when PAC/WPAD proxy routing is enabled
-uv add "mcp-atlassian[wpad]"
-
-# Run
-uv run mcp-atlassian --help
-```
-
-## From Source
-
-For development or contributing:
+Run these commands from the root of your [source checkout](https://github.com/sooperset/mcp-atlassian).
 
 ```bash
-git clone https://github.com/sooperset/mcp-atlassian.git
-cd mcp-atlassian
 uv sync --frozen --all-extras --dev
-uv run mcp-atlassian --help
+uv run --frozen mcp-atlassian --help
 ```
 
-See [CONTRIBUTING.md](https://github.com/sooperset/mcp-atlassian/blob/main/CONTRIBUTING.md) for development setup details.
+For a client running from source, use the absolute path to `.venv/bin/mcp-atlassian`
+(`.venv\Scripts\mcp-atlassian.exe` on Windows) with the same arguments as for pip.

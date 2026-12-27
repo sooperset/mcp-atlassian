@@ -1,103 +1,51 @@
 ---
-title: "CQL Guide"
-description: "Master Confluence Query Language for searching content with MCP Atlassian"
+title: "Search Confluence with CQL"
+description: "Search by text or narrow the results by space, label, date or page hierarchy."
 ---
 
-CQL (Confluence Query Language) is used by `confluence_search` to find content. You can also use simple text queries that automatically use `siteSearch`.
+Call `confluence_search` with plain text to find content across the spaces
+you can read.
 
-## Basic Syntax
-
-CQL queries follow the pattern: `field operator value`
-
-```
-type = page AND space = "DEV"
+```json
+{"query": "project architecture", "limit": 10}
 ```
 
-## Common Operators
+The server tries `siteSearch` first and retries with `text` if that search
+raises an error. An empty result alone does not trigger a retry.
 
-| Operator | Description | Example |
-|----------|-------------|---------|
-| `=` | Exact match | `type = "page"` |
-| `!=` | Not equal | `type != "comment"` |
-| `~` | Contains text | `title ~ "meeting notes"` |
-| `IN` | Match any in list | `space IN ("DEV", "TEAM")` |
-| `>`, `<`, `>=`, `<=` | Comparison | `created >= "2024-01-01"` |
+## Narrow the search
 
-## Common Fields
+Pass a Confluence Query Language (CQL) expression in `query`. This example
+looks for pages in the DEV space with meeting notes in the title.
 
-| Field | Description | Example |
-|-------|-------------|---------|
-| `type` | Content type | `type = "page"` or `type = "blogpost"` |
-| `space` | Space key | `space = "DEV"` |
-| `title` | Page title | `title ~ "architecture"` |
-| `text` | Full text search | `text ~ "API documentation"` |
-| `label` | Content label | `label = "approved"` |
-| `creator` | Created by | `creator = "john.doe"` |
-| `created` | Creation date | `created >= "2024-01-01"` |
-| `lastModified` | Last modified | `lastModified >= "2024-06-01"` |
-| `ancestor` | Parent page ID | `ancestor = "12345678"` |
-| `parent` | Direct parent ID | `parent = "12345678"` |
-
-## Search Types
-
-### CQL Query
-Pass a CQL string directly:
-```
-type=page AND space=DEV AND title~"Meeting Notes"
+```json
+{
+  "query": "type = page AND space = DEV AND title ~ \"meeting notes\" ORDER BY lastModified DESC",
+  "limit": 10
+}
 ```
 
-### Simple Text Search
-Pass plain text — `confluence_search` auto-detects and uses `siteSearch`:
-```
-project documentation architecture
-```
+| Find | CQL |
+| --- | --- |
+| Pages with a label | `type = page AND label = "architecture"` |
+| Pages in either space | `type = page AND space IN ("DEV", "TEAM")` |
+| Pages edited this week | `type = page AND lastModified >= startOfWeek()` |
+| Pages you created | `type = page AND creator = currentUser()` |
+| Direct children of a page | `type = page AND parent = "12345678"` |
+| Descendants at any depth | `type = page AND ancestor = "12345678"` |
+| Content in a personal space | `space = "~username"` |
 
-## Practical Patterns
+Use the actual space key from your site. Keep the quotes around personal
+space keys that start with `~`.
 
-### Pages in a Space
-```
-type = page AND space = "DEV" ORDER BY lastModified DESC
-```
+## If a search fails or returns too much
 
-### Recently Modified Content
-```
-type = page AND lastModified >= "2024-06-01" ORDER BY lastModified DESC
-```
-
-### Content with Specific Label
-```
-type = page AND label = "architecture" ORDER BY title ASC
-```
-
-### Personal Space Search
-```
-space = "~username" AND type = page
-```
-
-<Warning>
-Personal space keys starting with `~` must be quoted in CQL: `space = "~username"`
-</Warning>
-
-### Pages Under a Parent
-```
-ancestor = "12345678" AND type = page ORDER BY title ASC
-```
-
-### Full Text Search in Space
-```
-space = "DEV" AND text ~ "database migration" ORDER BY lastModified DESC
-```
-
-## Tips
-
-<Tip>
-For simple searches, just pass plain text to `confluence_search` — it uses `siteSearch` by default, which mimics the Confluence web UI search.
-</Tip>
-
-<Tip>
-Use `siteSearch` for relevance-ranked results: `siteSearch ~ "important concept"`
-</Tip>
-
-<Warning>
-CQL syntax can differ slightly between Cloud and Server/DC. Test your queries if migrating between platforms.
-</Warning>
+- The server treats queries containing `=`, `~`, `>`, `<`, ` AND `, ` OR ` or
+  `currentUser()` as CQL. To search for text containing one of these, write
+  the expression explicitly, for example `text ~ "research AND development"`.
+- Set `spaces_filter` to a comma-separated list such as `DEV,TEAM` to narrow
+  the results. The server still applies `CONFLUENCE_SPACES_FILTER` even if
+  you pass an empty string.
+- Set `limit` from 1 to 50. The default is 10 and the server can impose a
+  lower cap. This tool has no page offset or cursor. Split large searches
+  by space or date.

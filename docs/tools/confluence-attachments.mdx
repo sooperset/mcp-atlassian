@@ -5,21 +5,18 @@ description: "Upload, download, list, and manage page attachments"
 
 ### Upload Attachment
 
+`confluence_upload_attachment` (write, disabled by `READ_ONLY_MODE=true`)
+
 Upload an attachment to Confluence content (page or blog post).
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `content_id` | `string` | Yes | The ID of the Confluence content (page or blog post) to attach the file to. Page IDs can be found in the page URL or by using the search/get_page tools. Example: '123456789' |
-| `file_path` | `string` | No | Full path to the file to upload. Can be absolute (e.g., '/home/user/document.pdf' or 'C:\Users\name\file.docx') or relative to the current working directory (e.g., './uploads/document.pdf'). If a file with the same name already exists, a new version will be created. Requires the server to be able to read the path; for remote or containerized servers use 'content_base64' instead. Provide either 'file_path' or 'content_base64', not both. |
+| `file_path` | `string` | No | Path inside the server's file directory, absolute or relative to that directory. |
 | `content_base64` | `string` | No | (Optional) Base64-encoded file content to upload directly, without the server reading from disk. Use this when the server cannot access host file paths (e.g. a remote or containerized MCP server). Requires 'filename'. Provide either 'file_path' or 'content_base64', not both. |
-| `filename` | `string` | No | (Optional) Attachment filename, including extension (e.g. 'report.pdf'). Required when using 'content_base64'; it determines the attachment title and file type. Ignored when 'file_path' is used. |
+| `filename` | `string` | No | Required with `content_base64`. When you use `file_path` the server uses the file's name. |
 | `comment` | `string` | No | (Optional) A comment describing this attachment or version. Visible in the attachment history. Example: 'Updated Q4 2024 figures' |
 | `minor_edit` | `boolean` | No | (Optional) Whether this is a minor edit. If true, watchers are not notified. Default is false. |
-**Examples:**
 
 ```json
 {"content_id": "12345678", "file_path": "/path/to/diagram.png", "comment": "Updated architecture diagram"}
@@ -30,23 +27,21 @@ Upload an attachment to Confluence content (page or blog post).
 ```
 
 <Tip>
-Supports any file type. If an attachment with the same name exists, it's updated (new version created).
+Replace the sample path with a file inside the [server's file directory](/docs/http-transport#server-side-file-paths). Use the second example for a file on the client.
 </Tip>
 
 ---
 
 ### Upload Multiple Attachments
 
+`confluence_upload_attachments` (write, disabled by `READ_ONLY_MODE=true`)
+
 Upload multiple attachments to Confluence content in a single operation.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `content_id` | `string` | Yes | The ID of the Confluence content (page or blog post) to attach files to. Example: '123456789'. If uploading multiple files with the same names, new versions will be created automatically. |
-| `file_paths` | `string` | Yes | Comma-separated list of file paths to upload. Can be absolute or relative paths. Examples: './file1.pdf,./file2.png' or 'C:\docs\report.docx,D:\image.jpg'. All files uploaded with same comment/minor_edit settings. |
+| `file_paths` | `string` | Yes | Comma-separated paths inside the server's file directory, for example `guide.pdf,diagram.png`. |
 | `comment` | `string` | No | (Optional) Comment for all uploaded attachments. Visible in version history. Example: 'Q4 2024 batch upload' |
 | `minor_edit` | `boolean` | No | (Optional) Whether this is a minor edit. If true, watchers are not notified. Default is false. |
 
@@ -54,9 +49,9 @@ Upload multiple attachments to Confluence content in a single operation.
 
 ### Get Content Attachments
 
-List all attachments for a Confluence content item (page or blog post).
+`confluence_get_attachments`
 
-**Parameters:**
+List all attachments for a Confluence content item (page or blog post).
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -64,44 +59,35 @@ List all attachments for a Confluence content item (page or blog post).
 | `start` | `integer` | No | (Optional) Starting index for pagination. Use 0 for the first page. To get the next page, add the 'limit' value to 'start'. Default: 0 |
 | `limit` | `integer` | No | (Optional) Maximum number of attachments to return per request (1-100). Use pagination (start/limit) for large attachment lists. Default: 50 |
 | `filename` | `string` | No | (Optional) Filter results to only attachments matching this filename. Exact match only. Example: 'report.pdf' |
-| `media_type` | `string` | No | (Optional) Filter by MIME type. **Note**: Confluence API returns 'application/octet-stream' for most binary files (PNG, JPG, PDF) instead of specific MIME types like 'image/png'. For more reliable filtering, use the 'filename' parameter. Examples: 'application/octet-stream' (binary files), 'application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' (for .docx) |
-**Example:**
+| `media_type` | `string` | No | Exact MIME type. Use `filename` instead if the server reports a generic type for the file. |
 
 ```json
-{"content_id": "12345678", "media_type": "application/octet-stream"}
+{"content_id": "12345678", "media_type": "image/png"}
 ```
-
-<Tip>
-Use `media_type="application/octet-stream"` for binary files (Confluence returns this for most files including images). Use `filename` parameter for specific files.
-</Tip>
-
-<Warning>
-Confluence API returns generic MIME types — use the `mediaTypeDescription` field for human-readable type info.
-</Warning>
 
 ---
 
 ### Download Attachment
 
-Download an attachment from Confluence as an embedded resource.
+`confluence_download_attachment`
 
-**Parameters:**
+Download an attachment from Confluence as an embedded resource.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `attachment_id` | `string` | Yes | The ID of the attachment to download (e.g., 'att123456789'). Find attachment IDs using get_attachments tool. Example workflow: get_attachments(content_id) → use returned ID here. |
+| `attachment_id` | `string` | Yes | Use the ID returned by `confluence_get_attachments`. |
 
 <Note>
-On Confluence Cloud, attachment downloads automatically use the v1 REST endpoint (the legacy `/download/` link was removed and returns 401 for API/scoped tokens). Set `CONFLUENCE_ATTACHMENT_DOWNLOAD_USE_V1` explicitly only to override the automatic Cloud/Server/DC choice.
+With the content and attachment IDs available, Cloud defaults to the v1 REST download endpoint. Server/Data Center uses the original link. Override the choice with `CONFLUENCE_ATTACHMENT_DOWNLOAD_USE_V1`.
 </Note>
 
 ---
 
 ### Download All Content Attachments
 
-Download all attachments for a Confluence content item as embedded resources.
+`confluence_download_content_attachments`
 
-**Parameters:**
+Download all attachments for a Confluence content item as embedded resources.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -111,30 +97,32 @@ Download all attachments for a Confluence content item as embedded resources.
 
 ### Delete Attachment
 
+`confluence_delete_attachment` (write, disabled by `READ_ONLY_MODE=true`)
+
 Permanently delete an attachment from Confluence.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `attachment_id` | `string` | Yes | The ID of the attachment to delete. Attachment IDs can be found using the get_attachments tool. Example: 'att123456789'. **Warning**: This permanently deletes the attachment and all its versions. |
+| `attachment_id` | `string` | Yes | Check the filename and ID in `confluence_get_attachments` before deleting the file. |
+
+<Note>
+Deletion affects all versions of the attachment. Save a copy first if you need one. A refused deletion returns a tool error. Check whether the attachment still exists before retrying.
+</Note>
 
 ---
 
 ### Get Page Images
 
-Get all images attached to a Confluence page as inline image content.
+`confluence_get_page_images`
 
-**Parameters:**
+Get all images attached to a Confluence page as inline image content.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `content_id` | `string` | Yes | The ID of the Confluence page or blog post to retrieve images from. Example: '123456789' |
 
 <Note>
-On Confluence Cloud, images are fetched via the v1 REST endpoint automatically (the legacy `/download/` link was removed and returns 401 for API/scoped tokens). Override with `CONFLUENCE_ATTACHMENT_DOWNLOAD_USE_V1`.
+Image downloads follow the same `CONFLUENCE_ATTACHMENT_DOWNLOAD_USE_V1` setting as other attachments.
 </Note>
 
 ---

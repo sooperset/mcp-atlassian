@@ -1,4 +1,4 @@
 example: |
-  {"keyword": "story points", "issue_type": "Story", "project_key": "PROJ"}
+  {"keyword": "story points", "limit": 5}
 tips: |
-  Use this to discover custom field IDs before using them in `jira_create_issue` or `jira_update_issue`.
+  Use the returned field ID in `jira_get_field_options` to look up allowed values.

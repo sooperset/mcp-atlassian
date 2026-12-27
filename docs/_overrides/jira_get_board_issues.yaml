@@ -1,0 +1,3 @@
+parameters:
+  jql: "Filter the board with a JQL expression such as `assignee = currentUser()`."
+  start_at: "Zero-based offset on both deployments. On Cloud the server follows page tokens to reach the offset."

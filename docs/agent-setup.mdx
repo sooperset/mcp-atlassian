@@ -1,139 +1,103 @@
 ---
-title: "Set Up with an AI Agent"
-description: "Instructions an AI agent follows to install MCP Atlassian, connect it to Jira and Confluence, and check that it works"
+title: "Set up with an agent"
+description: "Have an agent configure a local client and verify the account for each product."
 ---
 
-Paste this into Claude Code, Codex, Cursor or another agent that can run commands on your computer:
+Paste this into an agent that can run commands on your computer.
 
-```text
+```text wrap
 Set up mcp-atlassian for me by following https://mcp-atlassian.soomiles.com/docs/agent-setup.md
 ```
 
-The agent does the installation. You give it your site address and paste one API token into a file. The rest of this page is written for the agent.
+Give the agent your site address. Enter tokens only in the private file it
+creates. The remaining steps are for the agent.
 
-## Rules for the agent
+## 1. Confirm the connection details
 
-- **Never ask for the token in the chat.** The user pastes it into the file from step 3. Do not open, print or search that file after that. The check in step 4 tells you whether it works.
-- Do as much as you can yourself. The user should only answer step 1 and paste the token.
-- Do not change other MCP servers in the client's configuration.
+Ask once for the products to connect, their base URLs, the deployment
+(Cloud or Server/Data Center), the Cloud sign-in email and whether to allow
+writes. Default to read-only. Ask for each Server/Data Center URL including
+its context path. Never ask for a token in chat.
 
-## 1. Ask once
+Run `uvx --version`. If needed, [install uv](https://docs.astral.sh/uv/getting-started/installation/)
+for the user's system.
 
-Ask for these in one message:
+## 2. Prepare a private file
 
-1. The address of their Jira or Confluence site. An address ending in `.atlassian.net` is **Cloud**. Any other address is usually **Server/Data Center**.
-2. For Cloud, the email address they sign in with.
-3. Whether the agent may make changes, or only read. If they do not say, use read-only and tell them how to change it.
-
-Set up both Jira and Confluence unless the user says they use only one.
-
-## 2. Install uv if it is missing
-
-Run `uvx --version`. If the command does not exist, install [uv](https://docs.astral.sh/uv/getting-started/installation/) in the way that page describes for the user's system. `uvx` downloads MCP Atlassian when it first runs, so there is nothing else to install.
-
-## 3. Create the settings file
-
-Create `.config/mcp-atlassian/.env` in the user's home folder. If it already exists, ask before you replace it. On macOS and Linux, make it readable only by the user:
+Create `.config/mcp-atlassian/.env` in the user's home directory. If it
+exists, ask before replacing it. On macOS or Linux, for a new file, run
 
 ```bash
 mkdir -p ~/.config/mcp-atlassian
 (umask 077 && touch ~/.config/mcp-atlassian/.env)
-chmod 600 ~/.config/mcp-atlassian/.env
 ```
 
-**Cloud.** One token works for both products, so the user pastes it once:
+On Windows use a private folder in the user's profile. Fill in the settings
+for the requested products only. Keep `READ_ONLY_MODE=true` unless the user
+approved writes.
 
-```bash
+### Cloud
+
+For both products on the same site with the same account and unscoped API
+token, use this file. The server expands references to earlier lines.
+
+```dotenv
 JIRA_URL=https://your-company.atlassian.net
-JIRA_USERNAME=your.email@company.com
+JIRA_USERNAME=you@example.com
 JIRA_API_TOKEN=PASTE_TOKEN_HERE
-
 CONFLUENCE_URL=${JIRA_URL}/wiki
 CONFLUENCE_USERNAME=${JIRA_USERNAME}
 CONFLUENCE_API_TOKEN=${JIRA_API_TOKEN}
-
 READ_ONLY_MODE=true
 ```
 
-**Server/Data Center.** Each product has its own address and its own token:
+For Confluence alone, use literal values for its three settings, including
+the URL ending in `/wiki`. For a [scoped token or service account](/docs/authentication#service-account-cloud),
+use the Cloud ID and a version that supports it.
 
-```bash
-JIRA_URL=https://jira.your-company.com
+### Server or Data Center
+
+Use a separate personal access token for each product.
+
+```dotenv
+JIRA_URL=https://jira.example.org
 JIRA_PERSONAL_TOKEN=PASTE_JIRA_TOKEN_HERE
-
-CONFLUENCE_URL=https://confluence.your-company.com
+CONFLUENCE_URL=https://confluence.example.org
 CONFLUENCE_PERSONAL_TOKEN=PASTE_CONFLUENCE_TOKEN_HERE
-
 READ_ONLY_MODE=true
 ```
 
-Leave out the lines of a product the user does not have. Leave out `READ_ONLY_MODE` if they want the agent to make changes.
+## 3. Let the user enter the tokens
 
-Then open the file in the user's editor, open the token page, and ask the user to paste the token over the placeholder and save:
+Open the file in the user's editor. Direct them to
+[Cloud API tokens](https://id.atlassian.com/manage-profile/security/api-tokens)
+or **Profile > Personal Access Tokens** on their server. Ask them to replace
+the placeholders and save. Never open, search or print the file after that.
 
-- Cloud: https://id.atlassian.com/manage-profile/security/api-tokens → **Create API token**
-- Server/Data Center: profile picture → **Profile** → **Personal Access Tokens** → **Create token**
+## 4. Check the account
 
-## 4. Check the connection
-
-Use the full path of the file. A path with `~` does not work in every client.
+Use the absolute path to the file. `@latest` downloads the newest release,
+which the client then uses.
 
 ```bash
 uvx mcp-atlassian@latest --env-file /full/path/to/.env --check
 ```
 
-Every line must say `OK`:
+Expect exit code 0 and one `OK` line per requested product, for example
 
 ```text
 Jira: OK, connected to https://your-company.atlassian.net as Ada Lovelace
 Confluence: OK, connected to https://your-company.atlassian.net/wiki as Ada Lovelace
 ```
 
-| Result | What to do |
-|--------|------------|
-| `HTTP 401` or `HTTP 403` | Ask the user to check the email address and paste a new token. On Cloud, a wrong token gives 401 from Jira and 403 from Confluence. |
-| `HTTP 404` or `could not be reached` | Check the address. A company site may need a VPN. |
-| `certificate could not be verified` | See [Troubleshooting](/docs/troubleshooting). |
-| Only one product fails | The account may not have that product. Ask, then remove its lines. |
+Check the account names and make sure no product is missing. If a check
+fails, use [Troubleshooting](/docs/troubleshooting) and have the user correct
+the private file. Repeat the check before registering the server.
 
-Do not go on until the check passes.
+## 5. Connect the client
 
-## 5. Add the server to the client
-
-Use the same full path.
-
-<Tabs>
-  <Tab title="Claude Code">
-    ```bash
-    claude mcp add --scope user mcp-atlassian -- uvx mcp-atlassian --env-file /full/path/to/.env
-    ```
-  </Tab>
-  <Tab title="Codex">
-    ```bash
-    codex mcp add mcp-atlassian -- uvx mcp-atlassian --env-file /full/path/to/.env
-    ```
-  </Tab>
-  <Tab title="Other clients">
-    Add this entry to the client's MCP configuration and keep the servers that are already there. [Installation](/docs/installation) lists where the file is.
-
-    ```json
-    {
-      "mcpServers": {
-        "mcp-atlassian": {
-          "command": "uvx",
-          "args": ["mcp-atlassian", "--env-file", "/full/path/to/.env"]
-        }
-      }
-    }
-    ```
-  </Tab>
-</Tabs>
-
-## 6. Finish
-
-Tell the user:
-
-- which account is connected, and whether it can only read or also make changes
-- that most clients need a restart, or a new session, before the tools appear
-- one thing to try, such as "Show the Jira issues assigned to me"
-- that they can remove access at any time by deleting the token on the page from step 3
+Follow the [client instructions](/docs/installation#3-add-your-client).
+Keep existing servers and use the same absolute path. Tell the user which
+accounts connected and whether writes are enabled. Start a new session or
+restart the client, then try a read such as “Find my open Jira issues.”
+To revoke access, the user can delete the token where they created it.

@@ -1,6 +1,6 @@
 example: |
   {"project_key": "PROJ", "issue_type": "Task", "summary": "Implement new feature", "description": "## Requirements\n\n- Feature A\n- Feature B"}
 tips: |
-  Use Markdown in the description — it's automatically converted to ADF (Cloud) or wiki markup (Server/DC). On Jira Cloud, mention users with `[~accountid:ACCOUNT_ID]` or `@[Display Name](accountid:ACCOUNT_ID)`. Use `{expand:Title}` and `{expand}` around content to create a collapsible section on Jira Cloud. For epics, provide `epic_name` parameter.
-platform_notes: |
-  Cloud uses ADF format internally (auto-converted from Markdown). Server/DC uses wiki markup.
+  Check `jira_get_project_issue_types` and `jira_get_create_fields` for required fields. Pass additional fields as a JSON string in `additional_fields`.
+notes: |
+  Cloud converts Markdown to Atlassian Document Format. Mention a user with `[~accountid:ACCOUNT_ID]` or `@[Display Name](accountid:ACCOUNT_ID)`. Put `{expand:Title}` before and `{expand}` after content to make it collapsible. A Markdown image becomes a link to its URL. Upload the file separately to attach it. Server/Data Center converts Markdown to Jira wiki markup by default.

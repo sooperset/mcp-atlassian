@@ -5,9 +5,9 @@ description: "Create, read, update, delete pages, and navigate page trees"
 
 ### Get Page
 
-Get content of a specific Confluence page by its ID, or by its title and space key.
+`confluence_get_page`
 
-**Parameters:**
+Get content of a specific Confluence page by its ID, or by its title and space key.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -16,25 +16,22 @@ Get content of a specific Confluence page by its ID, or by its title and space k
 | `space_key` | `string` | No | The key of the Confluence space where the page resides (e.g., 'DEV', 'TEAM'). Required if using 'title'. |
 | `include_metadata` | `boolean` | No | Whether to include page metadata such as creation date, last update, version, and labels. |
 | `convert_to_markdown` | `boolean` | No | Whether to convert page to markdown (true) or return raw Confluence storage XHTML (false). Storage output preserves macros and task metadata for safe round-tripping, but CAUTION: it significantly increases token usage in AI responses. |
-**Example:**
 
 ```json
 {"page_id": "12345678", "include_metadata": true}
 ```
 
 <Tip>
-Content is returned in Markdown format by default. Set `convert_to_markdown` to `false` to retrieve exact Confluence storage XHTML when macro preservation matters. Use `include_metadata` for labels, version info, and last modified date. When Confluence supplies version details, the response metadata includes `version_author` (the author display name) and `version_date` (the raw ISO 8601 version timestamp).
+Use `page_id` or supply both `title` and `space_key`. Set `convert_to_markdown` to `false` for storage XHTML, for example when editing macros. When available, `version_author` and `version_date` identify the last edit.
 </Tip>
 
 ---
 
 ### Create Page
 
+`confluence_create_page` (write, disabled by `READ_ONLY_MODE=true`)
+
 Create a new Confluence page.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -46,72 +43,54 @@ Create a new Confluence page.
 | `enable_heading_anchors` | `boolean` | No | (Optional) Whether to enable automatic heading anchor generation. Only applies when content_format is 'markdown' |
 | `include_content` | `boolean` | No | (Optional) Whether to include page content in the response. Defaults to false since callers already have the content at create time |
 | `emoji` | `string` | No | (Optional) Page title emoji (icon shown in navigation). Can be any emoji character like '📝', '🚀', '📚'. Set to null/None to remove. |
-| `content_file` | `string` | No | (Optional) Absolute or relative filesystem path to read the page body from (UTF-8). Use this instead of 'content' when the body is too large to pass comfortably as a tool argument. Mutually exclusive with 'content'. |
+| `content_file` | `string` | No | UTF-8 file inside the server's file directory. Omit `content` when using this option. |
 | `page_width` | `string` | No | (Optional) Page layout width. Options: 'full-width', 'default'. Defaults to null (Confluence default). |
 | `table_layout` | `string` | No | (Optional) Table width preset applied to all markdown tables. Options: 'full-width' (1800 px), 'wide' (960 px), 'default' (760 px). Only applies when content_format is 'markdown'. |
 | `subtype` | `string` | No | (Optional) Confluence page subtype. Use 'live' to create a Confluence Live Doc. Only supported for Confluence Cloud. |
-**Example:**
 
 ```json
-{"space_key": "DEV", "title": "Architecture Decision Record", "content": "## Context\n\nWe need to decide...", "parent_id": "98765432", "subtype": "live"}
+{"space_key": "DEV", "title": "Release checklist", "content": "- Before release\n  - Check the deployment", "parent_id": "98765432"}
 ```
 
 <Tip>
-Use Markdown for content — it's auto-converted to Confluence storage format. Specify `parent_id` to create as a child page. Set `subtype` to `live` on Confluence Cloud to create a Live Doc.
+Use two spaces before a nested list item in Markdown. Set `subtype` to `live` for a Cloud Live Doc.
 </Tip>
-
-<Note>
-Exactly one of `content` or `content_file` must be provided.
-</Note>
 
 ---
 
 ### Update Page
 
+`confluence_update_page` (write, disabled by `READ_ONLY_MODE=true`)
+
 Update an existing Confluence page.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `page_id` | `string` | Yes | The ID of the page to update |
 | `title` | `string` | Yes | The new title of the page |
 | `content` | `string` | No | The new content of the page. Format depends on content_format parameter and may be Markdown (default), wiki markup, storage format, or XHTML storage format. Either 'content' or 'content_file' must be provided, but not both. |
-| `is_minor_edit` | `boolean` | No | Whether this is a minor edit |
+| `is_minor_edit` | `boolean` | No | Mark the edit as minor on Server/Data Center. Cloud REST v2 ignores this flag. |
 | `version_comment` | `string` | No | Optional comment for this version |
-| `parent_id` | `string` | No | Optional the new parent page ID |
+| `parent_id` | `string` | No | New parent page ID. |
 | `content_format` | `string` | No | (Optional) The format of the content parameter. Options: 'markdown' (default), 'wiki', 'storage', or 'xhtml'. Use 'xhtml' when providing Confluence XHTML storage format (same as 'storage'). Wiki format uses Confluence wiki markup syntax |
 | `enable_heading_anchors` | `boolean` | No | (Optional) Whether to enable automatic heading anchor generation. Only applies when content_format is 'markdown' |
 | `include_content` | `boolean` | No | (Optional) Whether to include page content in the response. Defaults to false since callers already have the content at update time |
 | `emoji` | `string` | No | (Optional) Page title emoji (icon shown in navigation). Can be any emoji character like '📝', '🚀', '📚'. Set to null/None to remove. |
-| `content_file` | `string` | No | (Optional) Absolute or relative filesystem path to read the new page body from (UTF-8). Use this instead of 'content' when the body is too large to pass comfortably as a tool argument. Mutually exclusive with 'content'. |
+| `content_file` | `string` | No | UTF-8 file inside the server's file directory. Omit `content` when using this option. |
 | `page_width` | `string` | No | (Optional) Page layout width. Options: 'full-width', 'default'. Defaults to null (preserve existing). |
 | `table_layout` | `string` | No | (Optional) Table width preset applied to all markdown tables. Options: 'full-width' (1800 px), 'wide' (960 px), 'default' (760 px). Only applies when content_format is 'markdown'. |
-**Example:**
 
 ```json
-{"page_id": "12345678", "title": "Updated Title", "content": "## Updated Content\n\nNew information...", "is_minor_edit": true}
+{"page_id": "12345678", "title": "Release checklist", "content": "## Before release\n\nCheck the deployment."}
 ```
-
-<Tip>
-Set `is_minor_edit: true` to skip notification emails. The page version is auto-incremented.
-</Tip>
-
-<Note>
-Exactly one of `content` or `content_file` must be provided.
-</Note>
 
 ---
 
 ### Delete Page
 
+`confluence_delete_page` (write, disabled by `READ_ONLY_MODE=true`)
+
 Delete an existing Confluence page.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -121,9 +100,9 @@ Delete an existing Confluence page.
 
 ### Get Page Children
 
-Get child pages and folders of a specific Confluence page.
+`confluence_get_page_children`
 
-**Parameters:**
+Get child pages and folders of a specific Confluence page.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -139,9 +118,9 @@ Get child pages and folders of a specific Confluence page.
 
 ### Get Space Page Tree
 
-Get page hierarchy for a Confluence space as a flat list.
+`confluence_get_space_page_tree`
 
-**Parameters:**
+Get page hierarchy for a Confluence space as a flat list.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -152,9 +131,9 @@ Get page hierarchy for a Confluence space as a flat list.
 
 ### Get Page History
 
-Get a historical version of a specific Confluence page.
+`confluence_get_page_history`
 
-**Parameters:**
+Get a historical version of a specific Confluence page.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -166,75 +145,61 @@ Get a historical version of a specific Confluence page.
 
 ### Update Page Section
 
+`confluence_update_page_section` (write, disabled by `READ_ONLY_MODE=true`)
+
 Update a single section of a Confluence page without affecting the rest.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `page_id` | `string` | Yes | The ID of the page to update |
 | `heading_text` | `string` | Yes | Exact text of the heading that starts the section to replace. Matching is case-sensitive. The page title is not a section: passing it is refused so the whole page is not overwritten. Use confluence_get_page with convert_to_markdown=false to inspect exact heading text when unsure. |
-| `new_content` | `string` | Yes | Replacement content for the section body. Do NOT include the heading itself — only the body beneath it. Format is controlled by content_format. |
+| `new_content` | `string` | Yes | Replacement content for the section body. Do NOT include the heading itself - only the body beneath it. Format is controlled by content_format. |
 | `content_format` | `string` | No | (Optional) Format of new_content. Options: 'markdown' (default) or 'storage' (raw Confluence storage XML). Use 'storage' to insert macros or elements that markdown cannot express. |
-| `is_minor_edit` | `boolean` | No | Whether this is a minor edit |
+| `is_minor_edit` | `boolean` | No | Mark the edit as minor on Server/Data Center. Cloud REST v2 ignores this flag. |
 | `version_comment` | `string` | No | Optional comment for this version |
-**Example:**
 
 ```json
 {"page_id": "12345678", "heading_text": "Weekly Update", "new_content": "- Shipped v2.1\n- Started v2.2 planning", "version_comment": "Weekly sync"}
 ```
 
 <Tip>
-Use this instead of `confluence_update_page` when the page contains macros, layouts, task lists, or other Confluence-specific elements you don't want to lose. The tool fetches the page as raw storage XML, surgically replaces only the target section, and writes the full XML back — so everything outside the section is preserved exactly.
+Match the first section heading exactly, including case. An `h1` matching the page title is skipped. Supply only the new section body.
 </Tip>
 
-<Warning>
-`heading_text` must match the heading exactly as it appears in Confluence (case-sensitive, no surrounding emoji — emoji in headings are stripped automatically). If the heading is not found, a `ValueError` is raised without updating the page.
-
-The section ends at the next same-or-higher heading, including a heading nested in a following excerpt, expand, or layout macro. That wrapper is left intact. Info panels and other macros are not boundaries. Lower-level sibling headings (an `h3` after an `h2`) are still part of the section.
-</Warning>
+<Note>
+The section includes lower-level headings. It ends at the next heading of the same or higher level, even inside a following excerpt, expand or layout macro. Other macros do not mark that boundary.
+</Note>
 
 ---
 
 ### Move Page
 
+`confluence_move_page` (write, disabled by `READ_ONLY_MODE=true`)
+
 Move a Confluence page to a new parent or space.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `page_id` | `string` | Yes | ID of the page to move |
-| `target_parent_id` | `string` | No | Target parent page ID. If omitted with target_space_key, moves to space root. |
-| `target_space_key` | `string` | No | Target space key for cross-space moves |
+| `target_parent_id` | `string` | No | Target page ID. Use it on Cloud to identify the destination. |
+| `target_space_key` | `string` | No | Destination space on Server/Data Center. Cloud uses the target page ID. |
 | `position` | `string` | No | Position: 'append' (default, move as child of target), 'above' or 'before' (move before target as sibling), or 'below' or 'after' (move after target as sibling) |
-**Example:**
 
 ```json
 {"page_id": "12345678", "target_parent_id": "98765432"}
 ```
 
-<Tip>
-Use `target_space_key` to move pages between spaces. Omit `target_parent_id` with a space key to move to the space root.
-</Tip>
-
-<Warning>
-At least one of `target_parent_id` or `target_space_key` must be provided.
-</Warning>
+<Note>
+Supply a target page or a space key. On Server/Data Center, use just the space key to move to the space root. On Cloud, a space key alone does not identify the destination in the move request.
+</Note>
 
 ---
 
 ### Copy Page
 
+`confluence_copy_page` (write, disabled by `READ_ONLY_MODE=true`)
+
 Copy a Confluence page to a new location.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -243,19 +208,22 @@ Copy a Confluence page to a new location.
 | `new_title` | `string` | Yes | Title for the new copied page |
 | `destination_parent_id` | `string` | No | (Optional) Parent page ID in the destination space. When omitted the page is created at the space root. |
 | `copy_attachments` | `boolean` | No | (Optional) Whether to copy attachments to the new page. Defaults to true. Only supported on Confluence Cloud. |
-**Example:**
 
 ```json
 {"source_page_id": "12345678", "destination_space_key": "DOCS", "new_title": "Copied Runbook", "destination_parent_id": "98765432"}
 ```
 
+<Note>
+Check the destination permissions. The copy omits the source restrictions and labels. Cloud copies attachments by default. Server/Data Center recreates the page body without attachments.
+</Note>
+
 ---
 
 ### Get Page Restrictions
 
-Get view and edit restrictions for a Confluence page.
+`confluence_get_page_restrictions`
 
-**Parameters:**
+Get view and edit restrictions for a Confluence page.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -265,45 +233,42 @@ Get view and edit restrictions for a Confluence page.
 
 ### Set Page Restrictions
 
+`confluence_set_page_restrictions` (write, disabled by `READ_ONLY_MODE=true`)
+
 Set view and edit restrictions on a Confluence page.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `page_id` | `string` | Yes | The ID of the page to restrict |
-| `read_users` | `array` | No | (Optional) Account IDs (Cloud) or usernames (Server/DC) allowed to view the page. Empty list = unrestricted. |
+| `read_users` | `array` | No | Account IDs (Cloud) or usernames (Server/Data Center) allowed to view the page. |
 | `read_groups` | `array` | No | (Optional) Group names allowed to view the page. |
 | `edit_users` | `array` | No | (Optional) Account IDs (Cloud) or usernames (Server/DC) allowed to edit the page. |
 | `edit_groups` | `array` | No | (Optional) Group names allowed to edit the page. |
 
 <Warning>
-Omitting all restriction lists or passing empty lists removes all page restrictions.
+This replaces all existing restrictions. Read them first with `confluence_get_page_restrictions` and include every entry to retain. Omitting all four lists or passing only empty lists removes all page restrictions.
 </Warning>
 
 ---
 
 ### Get Page Version Diff
 
-Get a unified diff between two versions of a Confluence page.
+`confluence_get_page_diff`
 
-**Parameters:**
+Get a unified diff between two versions of a Confluence page.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `page_id` | `string` | Yes | Confluence page ID (numeric ID, can be found in the page URL). For example, in 'https://example.atlassian.net/wiki/spaces/TEAM/pages/123456789/Page+Title', the page ID is '123456789'. |
 | `from_version` | `integer` | Yes | Source version number |
 | `to_version` | `integer` | Yes | Target version number |
-**Example:**
 
 ```json
 {"page_id": "12345678", "from_version": 1, "to_version": 3}
 ```
 
 <Tip>
-Use `confluence_get_page_history` to discover available version numbers. The diff is in unified format, showing additions and removals between versions.
+Use the version numbers from the page history in Confluence. To read one version, call `confluence_get_page_history` with `page_id` and `version`.
 </Tip>
 
 ---
