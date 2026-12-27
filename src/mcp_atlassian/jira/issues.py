@@ -36,6 +36,30 @@ _EPIC_LINK_ALIASES = frozenset({"epickey", "epic_link", "epiclink", "epic link"}
 _EPIC_NAME_FIELD_SCHEMA = "com.pyxis.greenhopper.jira:gh-epic-label"
 
 
+class BatchCreateResult(list[JiraIssue]):
+    """Created issues, including keys whose details could not be retrieved."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.errors: list[dict[str, Any]] = []
+
+
+def _bulk_create_error(item: dict[str, Any]) -> dict[str, Any]:
+    """Preserve Jira's zero-based input index and both kinds of error text."""
+    details = item.get("elementErrors") or {}
+    messages = list(details.get("errorMessages") or [])
+    messages.extend(
+        f"{field}: {message}"
+        for field, message in (details.get("errors") or {}).items()
+    )
+    reason = "; ".join(messages) or item.get("error") or item.get("message")
+    return {
+        "stage": "create",
+        "index": item.get("failedElementNumber"),
+        "error": reason or "Jira rejected the issue without a reason",
+    }
+
+
 class IssuesMixin(
     ScopeMixin,
     AttachmentsOperationsProto,
@@ -2050,7 +2074,7 @@ class IssuesMixin(
         self,
         issues: list[dict[str, Any]],
         validate_only: bool = False,
-    ) -> list[JiraIssue]:
+    ) -> BatchCreateResult:
         """Create multiple Jira issues in a batch.
 
         Args:
@@ -2068,7 +2092,7 @@ class IssuesMixin(
             validate_only: If True, only validates the issues without creating them
 
         Returns:
-            List of created JiraIssue objects
+            Created issues and any creation or refetch errors.
 
         Raises:
             ValueError: If any required fields are missing or invalid, or if an
@@ -2076,7 +2100,7 @@ class IssuesMixin(
             MCPAtlassianAuthenticationError: If authentication fails
         """
         if not issues:
-            return []
+            return BatchCreateResult()
 
         # Reject the whole batch on a local error, including in the last row.
         issue_updates = []
@@ -2127,63 +2151,73 @@ class IssuesMixin(
             raise ValueError(msg)
 
         if validate_only:
-            return []
+            return BatchCreateResult()
 
+        # Jira returns 201 for partial success and 400 if every row failed.
+        has_adf = any(
+            self._contains_adf_document(update["fields"]) for update in issue_updates
+        )
         try:
-            # Call Jira's bulk create endpoint, using v3 when any field is ADF.
-            has_adf = any(
-                self._contains_adf_document(issue_update["fields"])
-                for issue_update in issue_updates
-            )
             if has_adf and self.config.is_cloud:
                 response = self._post_api3(
                     "issue/bulk", {"issueUpdates": issue_updates}
                 )
             else:
                 response = self.jira.create_issues(issue_updates)
-            if not isinstance(response, dict):
-                msg = f"Unexpected return value type from `jira.create_issues`: {type(response)}"
-                logger.error(msg)
-                raise TypeError(msg)
+        except HTTPError as exc:
+            if exc.response is None or exc.response.status_code != 400:
+                raise
+            try:
+                response = exc.response.json()
+            except ValueError:
+                raise exc from None
+            errors = response.get("errors") if isinstance(response, dict) else None
+            if (
+                not isinstance(errors, list)
+                or not errors
+                or not all(
+                    isinstance(error, dict) and "failedElementNumber" in error
+                    for error in errors
+                )
+            ):
+                raise
 
-            # Process results
-            created_issues = []
-            for issue_info in response.get("issues", []):
-                issue_key = issue_info.get("key")
-                if issue_key:
-                    try:
-                        # Fetch the full issue data
-                        issue_data = self.jira.get_issue(path_segment(issue_key))
-                        if not isinstance(issue_data, dict):
-                            msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
-                            logger.error(msg)
-                            raise TypeError(msg)
+        if not isinstance(response, dict):
+            raise TypeError(f"Unexpected bulk creation response: {type(response)}")
 
-                        created_issues.append(
-                            JiraIssue.from_api_response(
-                                issue_data,
-                                base_url=self.config.url
-                                if hasattr(self, "config")
-                                else None,
-                                **output_scope_kwargs(self),
-                            )
-                        )
-                    except Exception as e:
-                        logger.error(
-                            f"Error fetching created issue {issue_key}: {str(e)}"
-                        )
+        result = BatchCreateResult()
+        for error in response.get("errors") or []:
+            result.errors.append(_bulk_create_error(error))
 
-            # Log any errors from the bulk creation
-            errors = response.get("errors", [])
-            if errors:
-                for error in errors:
-                    logger.error(f"Bulk creation error: {error}")
-
-            return created_issues
-
-        except Exception as e:
-            logger.error(f"Error in bulk issue creation: {str(e)}")
-            raise
+        for issue_info in response.get("issues") or []:
+            issue_key = issue_info.get("key")
+            if not issue_key:
+                result.errors.append(
+                    {"stage": "create", "error": "Missing issue key in Jira response"}
+                )
+                continue
+            try:
+                data = self.jira.get_issue(path_segment(issue_key))
+                if not isinstance(data, dict) or data.get("key") != issue_key:
+                    raise ValueError("Unexpected issue returned by Jira")
+                issue = JiraIssue.from_api_response(
+                    data, base_url=self.config.url, **output_scope_kwargs(self)
+                )
+            except Exception as exc:
+                # Creation already succeeded. Do not lose the key or invent
+                # default fields (such as an unassigned assignee) on read failure.
+                issue = JiraIssue(
+                    id=str(issue_info.get("id", "")), key=issue_key, requested_fields=[]
+                )
+                result.errors.append(
+                    {
+                        "stage": "refetch",
+                        "issue_key": issue_key,
+                        "error": str(exc) or type(exc).__name__,
+                    }
+                )
+            result.append(issue)
+        return result
 
     def batch_get_changelogs(
         self, issue_ids_or_keys: list[str], fields: list[str] | None = None
