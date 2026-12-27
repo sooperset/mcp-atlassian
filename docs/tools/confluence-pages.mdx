@@ -14,7 +14,7 @@ Get content of a specific Confluence page by its ID, or by its title and space k
 | `page_id` | `string` | No | Confluence page ID, full page URL, or tiny link. For example: '123456789', 'https://example.atlassian.net/wiki/spaces/TEAM/pages/123456789/Page+Title', or 'https://example.atlassian.net/wiki/x/N4CIO'. Provide this OR both 'title' and 'space_key'. If page_id is provided, title and space_key will be ignored. |
 | `title` | `string` | No | The exact title of the Confluence page. Use this with 'space_key' if 'page_id' is not known. |
 | `space_key` | `string` | No | The key of the Confluence space where the page resides (e.g., 'DEV', 'TEAM'). Required if using 'title'. |
-| `include_metadata` | `boolean` | No | Whether to include page metadata such as creation date, last update, version, and labels. |
+| `include_metadata` | `boolean` | No | Include page metadata such as dates and version when available. Labels are checked separately with confluence_get_labels. |
 | `convert_to_markdown` | `boolean` | No | Whether to convert page to markdown (true) or return raw Confluence storage XHTML (false). Storage output preserves macros and task metadata for safe round-tripping, but CAUTION: it significantly increases token usage in AI responses. |
 
 ```json
@@ -22,7 +22,7 @@ Get content of a specific Confluence page by its ID, or by its title and space k
 ```
 
 <Tip>
-Use `page_id` or supply both `title` and `space_key`. Set `convert_to_markdown` to `false` for storage XHTML, for example when editing macros. When available, `version_author` and `version_date` identify the last edit.
+Use `page_id` or supply both `title` and `space_key`. Set `convert_to_markdown` to `false` for storage XHTML, for example when editing macros. When available, `version_author` and `version_date` identify the last edit. Metadata reports `labels_checked: false`. Call `confluence_get_labels` to read labels.
 </Tip>
 
 ---

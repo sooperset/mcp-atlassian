@@ -591,7 +591,7 @@ async def test_move_page_failure_is_a_tool_error(client, mock_confluence_fetcher
 
 
 @pytest.mark.anyio
-async def test_get_page(client, mock_confluence_fetcher):
+async def test_get_page(client, mock_confluence_fetcher, confluence_sub_mcp):
     """Test the get_page tool with default parameters."""
     response = await client.call_tool("confluence_get_page", {"page_id": "123456"})
 
@@ -602,6 +602,13 @@ async def test_get_page(client, mock_confluence_fetcher):
     result_data = json.loads(response.content[0].text)
     assert "metadata" in result_data
     assert result_data["metadata"]["title"] == "Test Page Mock Title"
+    assert result_data["metadata"]["labels_checked"] is False
+    assert "labels" not in result_data["metadata"]
+    mock_confluence_fetcher.get_page_labels.assert_not_called()
+    page = await confluence_sub_mcp.get_tool("get_page")
+    option = page.parameters["properties"]["include_metadata"]
+    assert "separately" in option["description"]
+    assert "confluence_get_labels" in option["description"]
     assert "content" in result_data["metadata"]
     assert "value" in result_data["metadata"]["content"]
     assert "This is a test page content" in result_data["metadata"]["content"]["value"]
