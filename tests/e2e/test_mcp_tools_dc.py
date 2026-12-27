@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+import requests
 from fastmcp import Client
 from fastmcp.client import FastMCPTransport
 from mcp.types import CallToolResult, TextContent
@@ -17,7 +18,7 @@ from mcp.types import CallToolResult, TextContent
 from mcp_atlassian.confluence import ConfluenceFetcher
 from mcp_atlassian.servers import main_mcp
 
-from .conftest import DCInstanceInfo
+from .conftest import DCInstanceInfo, DCResourceTracker
 
 pytestmark = [pytest.mark.dc_e2e, pytest.mark.anyio]
 
@@ -563,3 +564,94 @@ class TestMCPConfluenceTools:
                     "confluence_delete_page",
                     {"page_id": page_id},
                 )
+
+
+def _issue_fields(info: DCInstanceInfo, summary: str) -> dict[str, str]:
+    return {
+        "project_key": info.project_key,
+        "summary": f"{summary} {uuid.uuid4().hex[:8]}",
+        "issue_type": "Task",
+    }
+
+
+class TestMCPJiraWrites:
+    """Jira writes whose result depends on the real Data Center server."""
+
+    async def test_batch_create_reports_rejected_rows(
+        self,
+        mcp_client: Client,
+        dc_instance: DCInstanceInfo,
+        resource_tracker: DCResourceTracker,
+    ) -> None:
+        good = _issue_fields(dc_instance, "E2E batch")
+        bad = {**good, "issue_type": "No such type"}
+
+        result = await call_tool(
+            mcp_client, "jira_batch_create_issues", {"issues": json.dumps([good, bad])}
+        )
+        data = json.loads(result.content[0].text)
+        for issue in data["issues"]:
+            resource_tracker.add_jira_issue(issue["key"])
+        assert len(data["issues"]) == data["success_count"] == 1
+        assert [error["index"] for error in data["errors"]] == [1]
+        assert data["errors"][0]["error"]
+
+        result = await call_tool(
+            mcp_client, "jira_batch_create_issues", {"issues": json.dumps([bad])}
+        )
+        data = json.loads(result.content[0].text)
+        assert data["issues"] == []
+        assert [error["index"] for error in data["errors"]] == [0]
+
+    async def test_literal_asterisks_and_underscores_survive(
+        self,
+        mcp_client: Client,
+        dc_instance: DCInstanceInfo,
+        resource_tracker: DCResourceTracker,
+    ) -> None:
+        literals = ["0 * * * *", "src/**/*.py", "2 ** 3 ** 4", "Name: ______"]
+        text = "\n\n".join([*literals, "**bold** and *italic*"])
+        fields = _issue_fields(dc_instance, "E2E literals")
+
+        result = await call_tool(
+            mcp_client, "jira_create_issue", {**fields, "description": text}
+        )
+        key = json.loads(result.content[0].text)["issue"]["key"]
+        resource_tracker.add_jira_issue(key)
+
+        result = await call_tool(
+            mcp_client, "jira_get_issue", {"issue_key": key, "fields": "description"}
+        )
+        assert json.loads(result.content[0].text)["description"] == text
+
+        rendered = requests.get(
+            f"{dc_instance.jira_url}/rest/api/2/issue/{key}",
+            params={"fields": "description", "expand": "renderedFields"},
+            auth=(dc_instance.admin_username, dc_instance.admin_password),
+            timeout=30,
+        ).json()["renderedFields"]["description"]
+        assert "<b>bold</b>" in rendered
+        assert "<em>italic</em>" in rendered
+        for literal in literals:
+            assert literal in rendered
+
+
+async def test_compact_list_runs_hidden_tools(
+    dc_env: dict[str, str], dc_instance: DCInstanceInfo
+) -> None:
+    env = {**dc_env, "TOOL_LIST_PROFILE": "compact"}
+    with patch.dict(os.environ, env, clear=False):
+        async with Client(FastMCPTransport(main_mcp)) as client:
+            listed = {tool.name: tool for tool in await client.list_tools()}
+            hidden = "jira_get_project_versions"
+            assert hidden not in listed
+            assert hidden in listed["run_read_tool"].description
+
+            call = {"name": hidden, "arguments": {}}
+            error = await client.call_tool_mcp("run_read_tool", call)
+            assert error.isError
+            assert json.loads(error.content[1].text)["name"] == hidden
+
+            call["arguments"] = {"project_key": dc_instance.project_key}
+            result = await client.call_tool_mcp("run_read_tool", call)
+            assert not result.isError
