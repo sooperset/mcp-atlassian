@@ -1243,6 +1243,8 @@ def _split_line_ending(raw: str) -> tuple[str, str]:
 
 def _indent_width(whitespace: str) -> int:
     """Column width of leading spaces and tabs, with tabs at 4-column stops."""
+    if "\t" not in whitespace:
+        return len(whitespace)
     width = 0
     for char in whitespace:
         if char == "\t":
@@ -1254,9 +1256,7 @@ def _indent_width(whitespace: str) -> int:
 
 def _leading_indent(line: str) -> tuple[int, int]:
     """Return the indent width of ``line`` and the index of its first non-indent."""
-    index = 0
-    while index < len(line) and line[index] in " \t":
-        index += 1
+    index = len(line) - len(line.lstrip(" \t"))
     return _indent_width(line[:index]), index
 
 
