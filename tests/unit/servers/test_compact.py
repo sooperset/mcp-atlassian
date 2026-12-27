@@ -118,7 +118,9 @@ async def test_keyword_and_exact_search(monkeypatch):
     monkeypatch.setattr(ErrorPreservingFastMCP, "_call_tool_mcp", dispatch)
     async with Client(main_mcp) as client:
         initial = await client.list_tools()
-        hits = (await search(client, "list sprints on a board"))["tools"]
+        result = await search(client, "list sprints on a board")
+        assert "runner" in result["hint"] and "arguments" in result["hint"]
+        hits = result["tools"]
         assert 1 <= len(hits) <= 5
         assert hits[0]["name"] == "jira_get_sprints_from_board"
         assert (await search(client, hits[0]["name"]))["tools"] == hits[:1]

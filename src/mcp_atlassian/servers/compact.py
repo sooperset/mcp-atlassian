@@ -189,7 +189,12 @@ async def search(
         )
         results.append({**entry, "runner": _runner(tool)})
     payload: dict[str, Any] = {"tools": results}
-    if not results:
+    if results:
+        payload["hint"] = (
+            "Discovery only. Call the chosen runner with the tool's name and "
+            "an arguments object matching its inputSchema."
+        )
+    else:
         payload["hint"] = "Query 'groups', then search for a returned group name."
     return [TextContent(type="text", text=json.dumps(payload, separators=(",", ":")))]
 
