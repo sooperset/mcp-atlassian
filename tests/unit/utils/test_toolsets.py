@@ -33,6 +33,19 @@ class TestGetEnabledToolsets:
         result = get_enabled_toolsets()
         assert result == expected
 
+    @pytest.mark.parametrize("value", [None, "", " , , "])
+    def test_implicit_selection_has_no_deprecation_warning(
+        self, value, monkeypatch, caplog
+    ):
+        """The shipping default is valid and has no scheduled switch date."""
+        if value is None:
+            monkeypatch.delenv("TOOLSETS", raising=False)
+        else:
+            monkeypatch.setenv("TOOLSETS", value)
+        with caplog.at_level("WARNING", logger="mcp_atlassian.utils.toolsets"):
+            assert get_enabled_toolsets() == set(ALL_TOOLSETS)
+        assert not caplog.records
+
     def test_all_keyword(self, monkeypatch):
         """Test 'all' keyword returns all 25 toolset names."""
         monkeypatch.setenv("TOOLSETS", "all")

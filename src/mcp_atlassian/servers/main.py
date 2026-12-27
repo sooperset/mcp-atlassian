@@ -448,6 +448,10 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
                 state = self._app_context()
                 if state and state.compact_tool_list:
                     visible = compact.PINNED | compact.HELPERS
+                    # When filters leave no hidden targets, omit the helpers
+                    # from discovery only. Cached clients can still call them.
+                    if all(t.name in visible for t in result.root.tools):
+                        visible = compact.PINNED
                     result.root.tools = [
                         t for t in result.root.tools if t.name in visible
                     ]
