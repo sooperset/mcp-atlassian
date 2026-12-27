@@ -783,8 +783,7 @@ COUNT_RULES = (
     CountRule(
         "docs/configuration.mdx",
         re.compile(
-            r"default will change from all toolsets to (\d+)\s+core toolsets?"
-            r"\s+only",
+            r"`TOOLSETS=default` limits calls to (\d+)\s+core toolsets?",
             re.IGNORECASE,
         ),
         "core_toolsets",

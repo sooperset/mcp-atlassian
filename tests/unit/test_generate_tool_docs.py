@@ -373,8 +373,7 @@ def _write_count_documents(root: Path, counts: ToolCounts) -> None:
     (root / "docs" / "configuration.mdx").write_text(
         f"# Restrict to core tools only (~{counts.core_tools} tools across "
         f"{counts.core_toolsets} core toolsets)\n"
-        f"In v0.22.0, the default will change from all toolsets to "
-        f"{counts.core_toolsets} core toolsets only.\n",
+        f"`TOOLSETS=default` limits calls to {counts.core_toolsets} core toolsets.\n",
         encoding="utf-8",
     )
 
@@ -403,8 +402,8 @@ def _write_count_documents(root: Path, counts: ToolCounts) -> None:
         ),
         (
             "docs/configuration.mdx",
-            "to 6 core toolsets only",
-            "to 30 core toolsets only",
+            "limits calls to 6 core toolsets",
+            "limits calls to 30 core toolsets",
             "core_toolsets",
         ),
     ],
@@ -465,8 +464,8 @@ def test_check_mode_rejects_stale_warning_core_toolset_count(
     path = tmp_path / "docs" / "configuration.mdx"
     path.write_text(
         path.read_text(encoding="utf-8").replace(
-            "to 6 core toolsets only",
-            "to 30 core toolsets only",
+            "limits calls to 6 core toolsets",
+            "limits calls to 30 core toolsets",
         ),
         encoding="utf-8",
     )

@@ -458,16 +458,17 @@ migrate to their replacement tools. Use `TOOLSETS=legacy` to expose only those
 tools, or combine it with another selection such as `TOOLSETS=default,legacy`.
 It is not included in `TOOLSETS=default`.
 
-When both `TOOLSETS` and `ENABLED_TOOLS` are set, they intersect — a tool must pass
-both filters. If `TOOLSETS` is not set, all toolsets are currently enabled.
+Leaving `TOOLSETS` unset or blank enables all groups, just like `TOOLSETS=all`.
+When both `TOOLSETS` and `ENABLED_TOOLS` are set, a tool must pass both filters.
 
 <Warning>
-In v0.22.0, the default will change from all toolsets to 6 core toolsets only.
-Set `TOOLSETS=all` explicitly to preserve current behavior.
+`TOOLSETS=default` limits calls to 6 core toolsets. For example, it blocks sprint
+tools even when called by name. To shorten the list while keeping all permitted
+calls, use the [compact tool list](#compact-tool-list).
 </Warning>
 
 <Note>
-Unknown toolset names are silently ignored. If **all** names are unknown, no tools are
+Unknown toolset names produce a warning. If **all** names are unknown, no tools are
 enabled (fail-closed behavior to prevent accidental exposure).
 </Note>
 
