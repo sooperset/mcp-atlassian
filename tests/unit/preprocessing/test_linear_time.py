@@ -200,7 +200,6 @@ MARKDOWN_TO_JIRA_INPUTS = {
     "many_inline_code_braces": "`{a}` " * 10000,
     "blank_lines": "\n" * 16000,
     "blank_lines_before_number": "\n" * 16000 + "1",
-    "many_tables": "|a|\n|-|\nx\n" * 50000,
 }
 
 

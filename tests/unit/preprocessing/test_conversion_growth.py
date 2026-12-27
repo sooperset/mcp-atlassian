@@ -16,6 +16,8 @@ _MORE_GROWTH_CASES = {
         "'a' + '\\n' * k + '9' * k",
         100000,
     ),
+    # Quadratic growth before #1886 shows only at tens of thousands of tables.
+    "md_many_tables": ("jira_write", "'|a|\\n|-|\\nx\\n' * k", 20000),
 }
 
 
