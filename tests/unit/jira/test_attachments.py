@@ -2074,6 +2074,46 @@ class TestUploadPathTraversalRegression:
         )
 
 
+class TestDeleteAttachment:
+    """Tests for deleting a Jira attachment by id."""
+
+    @pytest.fixture
+    def attachments_mixin(self, jira_fetcher):
+        return jira_fetcher
+
+    def test_delete_attachment_success(self, attachments_mixin):
+        """A successful deletion reports the id it removed."""
+        attachments_mixin.jira.remove_attachment = MagicMock(return_value=None)
+
+        result = attachments_mixin.delete_attachment("10001")
+
+        assert result["success"] is True
+        assert result["attachment_id"] == "10001"
+        attachments_mixin.jira.remove_attachment.assert_called_once_with("10001")
+
+    def test_delete_attachment_without_id(self, attachments_mixin):
+        """A missing id is rejected before any API call."""
+        attachments_mixin.jira.remove_attachment = MagicMock()
+
+        result = attachments_mixin.delete_attachment("")
+
+        assert result["success"] is False
+        assert "No attachment ID provided" in result["error"]
+        attachments_mixin.jira.remove_attachment.assert_not_called()
+
+    def test_delete_attachment_api_error(self, attachments_mixin):
+        """An API failure surfaces as a failed result, not an exception."""
+        attachments_mixin.jira.remove_attachment = MagicMock(
+            side_effect=Exception("403 Forbidden")
+        )
+
+        result = attachments_mixin.delete_attachment("10001")
+
+        assert result["success"] is False
+        assert result["attachment_id"] == "10001"
+        assert "403 Forbidden" in result["error"]
+
+
 # --- the opened file is the validated file -------------------------------------
 
 

@@ -2,13 +2,16 @@
 
 Internal-only guard (JIRA_INTERNAL_ONLY_PROJECTS) coverage map:
 
-- Guarded routes: add_comment (here), edit_comment (here),
-  transition_issue's comment argument (transitions.py), and
+- Guarded routes: add_comment (here), edit_comment (here), delete_comment
+  (here), transition_issue's comment argument (transitions.py), and
   create_issue_link's comment payload (links.py).
 - Known non-covered route: add_worklog's comment (worklog.py) is left
   unguarded by design — worklog entries are not portal-visible to JSM
   customers by default, so a worklog comment does not carry the
   customer-visible-leak risk this guard exists for.
+- Attachments are not covered: uploading them (attachments.py) and deleting
+  them through update_issue's delete_attachments change no comment text, and
+  the guard does not look at them.
 - Audited non-routes: FormattingMixin.add_comment_to_transition_data has
   no production caller (the transition path uses
   TransitionsMixin._add_comment_to_transition_data, whose caller is
@@ -383,8 +386,10 @@ class CommentsMixin(JiraClient):
         if owner is None or owner.group(1) not in issue_refs:
             raise not_found
 
-    def _enforce_internal_only_edit(self, issue_key: str, comment_id: str) -> None:
-        """Reject edit_comment calls that would modify a public comment on a
+    def _enforce_internal_only_edit(
+        self, issue_key: str, comment_id: str, action: str = "edit"
+    ) -> None:
+        """Reject edit/delete calls that would modify a public comment on a
         project listed in JIRA_INTERNAL_ONLY_PROJECTS.
 
         This closes the gap the client-side PreToolUse hook cannot cover:
@@ -395,6 +400,7 @@ class CommentsMixin(JiraClient):
         Args:
             issue_key: The issue key (e.g. 'CC-123')
             comment_id: The ID of the comment being edited
+            action: The verb used in the rejection message ('edit'/'delete')
 
         Raises:
             ValueError: If the project is internal-only and the target
@@ -408,8 +414,8 @@ class CommentsMixin(JiraClient):
                 f"Comment {comment_id} on issue {issue_key} is PUBLIC "
                 f"(customer-visible). {issue_key}'s project is configured "
                 "as internal-only (JIRA_INTERNAL_ONLY_PROJECTS), so "
-                "automation may not edit public comments there — a human "
-                "must edit client-facing content directly in Jira. Post a "
+                f"automation may not {action} public comments there — a human "
+                f"must {action} client-facing content directly in Jira. Post a "
                 "new internal note (public=False) instead if you need to "
                 "add information."
             )
@@ -783,4 +789,46 @@ class CommentsMixin(JiraClient):
                 f"Error editing comment {comment_id} on issue {issue_key}: {str(e)}"
             )
             msg = f"Error editing comment: {str(e)}"
+            raise Exception(msg) from e
+
+    def delete_comment(self, issue_key: str, comment_id: str) -> bool:
+        """
+        Delete a comment from an issue.
+
+        Args:
+            issue_key: The issue key (e.g. 'PROJ-123')
+            comment_id: The ID of the comment to delete
+
+        Returns:
+            True if the comment was deleted successfully
+
+        Raises:
+            ValueError: If the comment belongs to another issue while a
+                project restriction is configured, or if issue_key's project
+                is listed in JIRA_INTERNAL_ONLY_PROJECTS and the target
+                comment is currently public (customer-visible)
+            Exception: If there is an error deleting the comment
+        """
+        self._ensure_comment_on_issue(issue_key, comment_id)
+        # Removing a customer-visible comment changes what the portal shows
+        # just as editing one does, so the guard covers this route too.
+        self._enforce_internal_only_edit(issue_key, comment_id, action="delete")
+
+        try:
+            resource = (
+                f"issue/{path_segment(issue_key)}/comment/{path_segment(comment_id)}"
+            )
+            # Use v3 on Cloud for consistency with the other comment writes;
+            # the library exposes no comment-deletion helper, so issue a raw
+            # DELETE.
+            if self.config.is_cloud:
+                self._delete_api3(resource)
+            else:
+                self.jira.delete(self.jira.resource_url(resource))
+            return True
+        except Exception as e:
+            logger.error(
+                f"Error deleting comment {comment_id} on issue {issue_key}: {str(e)}"
+            )
+            msg = f"Error deleting comment: {str(e)}"
             raise Exception(msg) from e
