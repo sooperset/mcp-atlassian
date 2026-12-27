@@ -158,11 +158,11 @@ Create multiple Jira issues in a batch.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `issues` | `string` | Yes | JSON array of issue objects. Each object should contain: - project_key (required): The project key (e.g., 'PROJ') - summary (required): Issue summary/title - issue_type (required): Type of issue (e.g., 'Task', 'Bug') - description (optional): Issue description in Markdown format - assignee (optional): Assignee username or email - components (optional): Array of component names or ID objects - parent (required for subtasks): Issue key or object with a key - additional_fields (optional): Object or JSON object string. Values repeated at the top level must agree. Example: [ `{"project_key": "PROJ", "summary": "Issue 1", "issue_type": "Task"}`, `{"project_key": "PROJ", "summary": "Issue 2", "issue_type": "Bug", "components": ["Frontend"]}` ] |
+| `issues` | `string` | Yes | Encode the array as a JSON string. Include `project_key`, `summary` and `issue_type` for each issue, plus `parent` for subtasks. You can also supply `description`, `assignee`, `components` and `additional_fields`. If you repeat a field inside `additional_fields`, both values must match. |
 | `validate_only` | `boolean` | No | If true, only validates the issues without creating them |
 
 <Tip>
-Run with `validate_only: true` first. Invalid rows stop submission. Jira can still reject individual rows after submission. Compare the result with the issues on the site before retrying.
+Start with [a validation call](/docs/guides/common-workflows#create-several-issues). Invalid rows stop submission. Jira can still reject individual rows after submission. Compare the result with the issues on the site before retrying.
 </Tip>
 
 ---
