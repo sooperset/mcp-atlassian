@@ -1,7 +1,6 @@
 """Attachment operations for Jira API."""
 
 import logging
-import mimetypes
 import os
 import re
 from pathlib import Path
@@ -22,9 +21,15 @@ from ..utils.media import (
     ATTACHMENT_MAX_BYTES,
     AttachmentBudget,
     AttachmentTooLargeError,
+    guess_attachment_type,
     read_capped,
 )
-from ..utils.ssrf_adapter import ensure_attachment_origin, loggable_url, url_origin
+from ..utils.ssrf_adapter import (
+    ensure_attachment_origin,
+    loggable_error,
+    loggable_url,
+    url_origin,
+)
 from ..utils.urls import make_ssrf_redirect_hook, path_segment
 from .client import JiraClient
 from .protocols import AttachmentsOperationsProto
@@ -167,7 +172,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         """
         # Jira stores the Content-Type of the file part as the attachment's
         # mimeType; without one the attachment has no MIME type at all.
-        mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        mime_type = guess_attachment_type(filename)
         base_url = self.jira.resource_url("issue")
         return self.jira.post(
             f"{base_url}/{path_segment(issue_key)}/attachments",
@@ -395,7 +400,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         except MCPAtlassianAuthenticationError:
             raise
         except Exception as e:
-            logger.error(f"Error downloading attachment: {str(e)}")
+            logger.error(f"Error downloading attachment: {loggable_error(e)}")
             return False
 
     def fetch_attachment_content(self, url: str) -> bytes | None:
@@ -439,7 +444,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         except MCPAtlassianAuthenticationError:
             raise
         except Exception as e:
-            logger.error(f"Error fetching attachment: {str(e)}")
+            logger.error(f"Error fetching attachment: {loggable_error(e)}")
             return None
 
     def get_issue_attachments(self, issue_key: str) -> list[JiraAttachment]:
@@ -579,10 +584,8 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 continue
             if data is not None:
                 budget.spend(len(data))
-                content_type = (
-                    attachment.content_type
-                    or mimetypes.guess_type(attachment.filename)[0]
-                    or "application/octet-stream"
+                content_type = attachment.content_type or guess_attachment_type(
+                    attachment.filename
                 )
                 fetched.append(
                     {
@@ -955,3 +958,34 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             "uploaded": uploaded,
             "failed": failed,
         }
+
+    def delete_attachment(self, attachment_id: str) -> dict[str, Any]:
+        """
+        Delete a Jira attachment by its ID.
+
+        Args:
+            attachment_id: The numeric ID of the attachment to delete
+
+        Returns:
+            A dictionary describing the result of the deletion
+        """
+        if not attachment_id:
+            logger.error("No attachment ID provided for deletion")
+            return {"success": False, "error": "No attachment ID provided"}
+
+        try:
+            logger.info(f"Deleting attachment {attachment_id}")
+            self.jira.remove_attachment(path_segment(attachment_id))
+            return {
+                "success": True,
+                "attachment_id": attachment_id,
+                "message": f"Attachment {attachment_id} deleted successfully",
+            }
+        except Exception as e:
+            error_msg = str(e)
+            logger.error(f"Error deleting attachment {attachment_id}: {error_msg}")
+            return {
+                "success": False,
+                "attachment_id": attachment_id,
+                "error": error_msg,
+            }

@@ -1,0 +1,9 @@
+examples:
+  - |
+    {"issue_key": "PROJ-123", "comment_id": "10001", "body": "Fixed in the next release."}
+  - |
+    {"issue_key": "PROJ-123", "comment_id": "10001", "action": "delete"}
+parameters:
+  action: "Use `edit` (default) with a body. To delete, pass `delete` and omit both `body` and `visibility`."
+notes: |
+  The second example permanently removes the comment. Check the ID on the issue before running it. A successful deletion returns `deleted_comment_id`. Projects in `JIRA_INTERNAL_ONLY_PROJECTS` block edits and deletions of public comments.

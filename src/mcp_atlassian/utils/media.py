@@ -65,6 +65,14 @@ _TEXT_EXTENSIONS = (
 )
 
 
+def guess_attachment_type(filename: str) -> str:
+    """Guess the MIME type when the API supplied none."""
+    # Windows registry entries can override the standard ZIP media type.
+    if filename.lower().endswith(".zip"):
+        return "application/zip"
+    return mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+
 def is_image_attachment(
     media_type: str | None, filename: str | None
 ) -> tuple[bool, str]:
@@ -273,6 +281,6 @@ def fetch_and_encode_attachment(
     encoded = base64.b64encode(data_bytes).decode("ascii")
 
     if mime_type is None:
-        mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        mime_type = guess_attachment_type(filename)
 
     return encoded, mime_type, actual_size

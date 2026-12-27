@@ -1,10 +1,13 @@
 """Unit tests for the SearchMixin class."""
 
 import re
+from typing import Any
 from unittest.mock import ANY, MagicMock, call, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
+from atlassian import Confluence
 from requests import HTTPError
 
 from mcp_atlassian.confluence.search import SearchMixin
@@ -68,6 +71,25 @@ class TestSearchMixin:
         assert result[0].id == "123456789"
         assert result[0].title == "Test Page"
         assert result[0].content == "Processed content"
+
+    def test_incomplete_emoji_does_not_discard_search_results(
+        self, mock_config: Any, mock_atlassian_confluence: MagicMock
+    ) -> None:
+        """Process each excerpt through the HTML parser and serialize the pages."""
+        search_mixin = SearchMixin(config=mock_config)
+        mock_atlassian_confluence.cql.return_value = {
+            "results": [
+                {
+                    "content": {"id": str(index), "type": "page", "title": "Notes"},
+                    "excerpt": text,
+                }
+                for index, text in enumerate(["주간📋\ud83d", "\udccc내용", "📅"], 1)
+            ]
+        }
+        pages = search_mixin.search("type=page")
+        assert [p.content.strip() for p in pages] == ["주간📋", "내용", "📅"]
+        for page in pages:
+            assert page.model_dump_json().encode("utf-8")
 
     def test_search_expands_content_metadata(self, search_mixin):
         """Search results should carry created/updated/author and version metadata.
@@ -265,6 +287,50 @@ class TestSearchMixin:
             ValueError, match="Error processing search results.*malformed response"
         ):
             search_mixin.search("invalid query")
+
+    @pytest.mark.parametrize(
+        ("url", "mime", "recover"),
+        [
+            ("https://example.atlassian.net/wiki", "text/html", True),
+            ("https://example.atlassian.net/wiki", "application/json", False),
+            ("https://wiki.example.org", "text/html", False),
+        ],
+    )
+    def test_search_endpoint_error(
+        self, search_mixin: SearchMixin, url: str, mime: str, *, recover: bool
+    ) -> None:
+        """Only a Cloud HTML error should switch to the flat content endpoint."""
+        search_mixin.config.url = url
+        search_mixin.config.spaces_filter = "QA"
+        api = Confluence(url=url, cloud=search_mixin.config.is_cloud)
+        search_mixin.confluence = api
+        error = requests.Response()
+        error.status_code = 400
+        error.headers["Content-Type"] = mime
+        error._content = (
+            b"<html>Bad request</html>" if mime == "text/html" else b'{"message":"bad"}'
+        )
+        ok = requests.Response()
+        ok.status_code = 200
+        ok._content = b'{"results":[{"type":"page","id":"7","title":"Checklist"}]}'
+        with patch.object(api._session, "request", side_effect=[error, ok]) as send:
+            if not recover:
+                with pytest.raises(RuntimeError, match="query cannot be parsed"):
+                    search_mixin.search("type=page")
+                assert send.call_count == 1
+                return
+            pages = search_mixin.search("type=page", limit=3)
+        assert [p.title for p in pages] == ["Checklist"]
+        first, retry = [urlsplit(c.kwargs["url"]) for c in send.call_args_list]
+        assert first.path.endswith("/rest/api/search")
+        assert retry.path.endswith("/rest/api/content/search")
+        params = parse_qs(retry.query)
+        assert (
+            params["cql"]
+            == parse_qs(first.query)["cql"]
+            == ["(type=page) AND (space = QA)"]
+        )
+        assert params["limit"] == ["3"]
 
     def test_search_request_exception(self, search_mixin):
         """Test handling of RequestException during search."""
@@ -757,6 +823,8 @@ class TestSearchMixin:
                 {
                     "user": {
                         "accountId": "test-account-id",
+                        "username": "obsolete",
+                        "userKey": "legacy",
                         "displayName": "Test User",
                         "email": "test@example.com",
                         "isExternalCollaborator": False,
@@ -780,6 +848,10 @@ class TestSearchMixin:
         assert hasattr(results[0], "title")
         assert hasattr(results[0], "entity_type")
         assert results[0].user.account_id == "test-account-id"
+        assert results[0].username is results[0].user_key is None
+        cloud_user = results[0].to_simplified_dict()["user"]
+        assert "username" not in cloud_user
+        assert "user_key" not in cloud_user
         assert results[0].user.display_name == "Test User"
         assert results[0].title == "Test User"
         assert results[0].entity_type == "user"
@@ -1172,6 +1244,13 @@ class TestSearchUserServerDC:
         simplified = result.to_simplified_dict()
         assert simplified["title"] == "John Doe"
         assert simplified["user"]["display_name"] == "John Doe"
+        assert result.username == "jdoe"
+        assert result.user_key == "abc123"
+        assert simplified["user"]["account_id"] is None
+        assert "username" not in simplified["user"]
+        assert "user_key" not in simplified["user"]
+        assert "username" not in result.model_dump()
+        assert "user_key" not in result.model_dump()
 
     def test_server_dc_user_is_active_defaults_true(self, server_search_mixin):
         """Server/DC users without accountStatus should default to active."""

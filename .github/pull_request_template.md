@@ -1,31 +1,7 @@
-<!-- Thank you for your contribution! Please provide a brief summary. -->
+## What changed and why?
 
-## Description
+<!-- Link a related issue if there is one. Flag breaking changes or migration steps. -->
 
-<!-- What does this PR do? Why is it needed? -->
-<!-- Link related issues: Fixes #<issue_number> -->
+## How did you verify it?
 
-Fixes: #
-
-## Changes
-
-<!-- Briefly list the key changes made. -->
-
--
--
--
-
-## Testing
-
-<!-- How did you test these changes? (e.g., unit tests, integration tests, manual checks) -->
-
-- [ ] Unit tests added/updated
-- [ ] Integration tests passed
-- [ ] Manual checks performed: `[briefly describe]`
-
-## Checklist
-
-- [ ] Code follows project style guidelines (linting passes).
-- [ ] Tests added/updated for changes.
-- [ ] All tests pass locally.
-- [ ] Documentation updated (if needed).
+<!-- Give the command or steps and the result. Mention any relevant gaps. -->

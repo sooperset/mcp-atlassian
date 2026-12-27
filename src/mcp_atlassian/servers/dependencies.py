@@ -167,8 +167,8 @@ def _validation_cache_scope(config: JiraConfig | ConfluenceConfig) -> str:
 
     Cloud OAuth requests share the same API hostname, so the configured URL
     does not identify the tenant. Use the effective Cloud ID for Cloud OAuth,
-    the OAuth base URL for Data Center OAuth, and the configured URL for other
-    authentication modes.
+    the OAuth base URL for Data Center OAuth, the gateway URL for scoped API
+    tokens, and the configured URL for other authentication modes.
     """
     oauth_config = getattr(config, "oauth_config", None)
     cloud_id = getattr(oauth_config, "cloud_id", None)
@@ -177,6 +177,8 @@ def _validation_cache_scope(config: JiraConfig | ConfluenceConfig) -> str:
         return f"cloud-oauth\x00{cloud_id}"
     if config.auth_type == "oauth" and isinstance(oauth_base_url, str):
         return f"dc-oauth\x00{oauth_base_url}"
+    if getattr(config, "uses_cloud_gateway", False) is True:
+        return f"gateway\x00{config.api_url}"
     url = getattr(config, "url", "")
     return f"url\x00{url if isinstance(url, str) else ''}"
 
@@ -860,14 +862,30 @@ def _create_user_config_for_fetcher(
             )
         global_oauth_cfg = base_config.oauth_config
 
-        # Determine if this is DC OAuth (base_url set, no cloud_id)
+        # A request Cloud ID selects the gateway even on a DC deployment.
         is_dc_oauth = getattr(global_oauth_cfg, "is_data_center", False) is True
-
-        # Use provided cloud_id or fall back to global config cloud_id
-        effective_cloud_id = cloud_id if cloud_id else global_oauth_cfg.cloud_id
-        effective_base_url = (
-            getattr(global_oauth_cfg, "base_url", None) if is_dc_oauth else None
-        )
+        effective_cloud_id = cloud_id or global_oauth_cfg.cloud_id
+        effective_base_url = None
+        if is_dc_oauth:
+            if cloud_id:
+                # Jira uses url for direct REST calls. Confluence uses it for
+                # browser links, and a Cloud ID alone gives us no site URL.
+                common_args.update(
+                    url=(
+                        f"https://api.atlassian.com/ex/jira/{cloud_id}"
+                        if isinstance(base_config, JiraConfig)
+                        else ""
+                    ),
+                    custom_headers=None,
+                    passthrough_headers=[],
+                    ssl_verify=True,
+                    client_cert=None,
+                    client_key=None,
+                    client_key_password=None,
+                )
+            else:
+                effective_cloud_id = None
+                effective_base_url = global_oauth_cfg.base_url
 
         if not effective_cloud_id and not effective_base_url:
             raise ValueError(
@@ -891,7 +909,7 @@ def _create_user_config_for_fetcher(
             access_token=user_access_token,
             refresh_token=None,
             expires_at=None,
-            cloud_id=effective_cloud_id if not is_dc_oauth else None,
+            cloud_id=effective_cloud_id,
             base_url=effective_base_url,
         )
         common_args.update(
@@ -906,6 +924,13 @@ def _create_user_config_for_fetcher(
         user_pat = credentials.get("personal_access_token")
         if not user_pat:
             raise ValueError("PAT missing in credentials for user auth_type 'pat'")
+        if not base_config.url:
+            prefix = "JIRA" if isinstance(base_config, JiraConfig) else "CONFLUENCE"
+            error_msg = (
+                f"{prefix}_URL is required for personal access tokens. A Cloud ID "
+                "only routes username and API token authentication."
+            )
+            raise ValueError(error_msg)
 
         # Log warning if cloud_id is provided with PAT auth (not typically needed)
         if cloud_id:

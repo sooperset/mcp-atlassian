@@ -403,13 +403,13 @@ def function_{i}():
         assert content_size > 50000  # 50KB is enough for performance testing
 
         # Test conversion performance
-        start_time = time.time()
+        start_time = time.monotonic()
         markdown = jira_preprocessor.jira_to_markdown(large_content)
-        markdown_time = time.time() - start_time
+        markdown_time = time.monotonic() - start_time
 
-        start_time = time.time()
+        start_time = time.monotonic()
         jira_result = jira_preprocessor.markdown_to_jira(markdown)
-        jira_time = time.time() - start_time
+        jira_time = time.monotonic() - start_time
 
         # Performance assertions (should complete in reasonable time)
         assert markdown_time < 10.0  # Should complete within 10 seconds
@@ -787,11 +787,11 @@ def function_{i}():
         assert content_size > 50000  # 50KB is enough for performance testing
 
         # Test processing performance
-        start_time = time.time()
+        start_time = time.monotonic()
         processed_html, processed_markdown = (
             confluence_preprocessor.process_html_content(large_content)
         )
-        processing_time = time.time() - start_time
+        processing_time = time.monotonic() - start_time
 
         # Performance assertion
         assert processing_time < 15.0  # Should complete within 15 seconds
@@ -1128,6 +1128,44 @@ Emojis: 😀 😎 🚀 💻 ✅ ❌ ⚡ 🔥"""
         assert len(confluence_result) > 0
 
 
+def test_rowspan_keeps_later_values_under_their_headers() -> None:
+    source = (
+        "<table><tbody><tr><th>Day</th><th>Lead</th><th>Backup</th><th>Room</th></tr>"
+        '<tr><td>Mon</td><td colspan="2" rowspan="2">Sam</td>'
+        '<td rowspan="0">West</td></tr>'
+        "<tr><td>Tue</td></tr>"
+        "<tr><td>Wed</td><td>Jo</td><td>Lee</td></tr></tbody></table>"
+    )
+    html, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert 'rowspan="2"' in html
+    assert markdown.splitlines()[-2:] == ["| Tue |  |  |  |", "| Wed | Jo | Lee |  |"]
+
+
+def test_rowspan_padding_ends_at_the_next_row_group() -> None:
+    source = (
+        '<table><thead><tr><th rowspan="5">Site</th><th>Shift</th></tr>'
+        "<tr><th>Time</th></tr></thead><tbody>"
+        '<tr><td rowspan="2">Lab</td><td>9</td></tr>'
+        "<tr><td>10|11</td></tr></tbody></table>"
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert markdown.splitlines()[-3:] == [
+        "|  | Time |",
+        "| Lab | 9 |",
+        r"|  | 10\|11 |",
+    ]
+
+
+def test_separate_rowspans_keep_intervening_values_in_place() -> None:
+    source = (
+        '<table><tr><td rowspan="2">A</td><td>B</td>'
+        '<td rowspan="2">C</td><td>D</td></tr>'
+        "<tr><td>E</td><td>F</td></tr></table>"
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert markdown.splitlines()[-1] == "|  | E |  | F |"
+
+
 class TestTaskLists:
     """Tests for GFM task list → ac:task-list conversion."""
 
@@ -1159,13 +1197,13 @@ class TestTaskLists:
         result = self._convert("- [ ] Todo item")
         assert "<ac:task-list>" in result
         assert "<ac:task-status>incomplete</ac:task-status>" in result
-        assert "Todo item" in result
+        assert "<ac:task-body>Todo item</ac:task-body>" in result
 
     def test_checked_item_becomes_complete_task(self):
         """- [x] item converts to ac:task with status complete."""
         result = self._convert("- [x] Done item")
         assert "<ac:task-status>complete</ac:task-status>" in result
-        assert "Done item" in result
+        assert "<ac:task-body>Done item</ac:task-body>" in result
 
     def test_uppercase_x_treated_as_complete(self):
         """- [X] (uppercase) is also treated as complete."""
@@ -1208,6 +1246,36 @@ class TestTaskLists:
         result = self._convert("Keep\u200b this space")
         assert "Keep\u200b this space" in result
 
+    def test_apply_task_lists_classmethod_directly(self):
+        """_apply_task_lists can be called as a classmethod."""
+        html = "<ul><li>[ ] Todo</li><li>[x] Done</li></ul>"
+        result = ConfluencePreprocessor._apply_task_lists(html)
+        assert "<ac:task-list>" in result
+        assert "<ac:task-status>incomplete</ac:task-status>" in result
+        assert "<ac:task-status>complete</ac:task-status>" in result
+        assert "<ul>" not in result
+
+    def test_non_task_ul_not_modified(self):
+        """A plain <ul> with no checkbox markers is left untouched."""
+        html = "<ul><li>Alpha</li><li>Beta</li></ul>"
+        result = ConfluencePreprocessor._apply_task_lists(html)
+        assert result == html
+
+    def test_inline_markup_is_preserved_in_task_body(self):
+        """Inline storage markup remains inside the converted task body."""
+        html = "<ul><li>[ ] Review <strong>important</strong> notes</li></ul>"
+        result = ConfluencePreprocessor._apply_task_lists(html)
+        assert (
+            "<ac:task-body>Review <strong>important</strong> notes</ac:task-body>"
+            in result
+        )
+
+    def test_nested_task_list_is_left_unchanged(self):
+        """The post-processor does not partially convert nested HTML lists."""
+        html = "<ul><li>[ ] Parent<ul><li>[x] Child</li></ul></li></ul>"
+        result = ConfluencePreprocessor._apply_task_lists(html)
+        assert result == html
+
     def test_nested_task_list_is_converted_by_md2conf(self):
         """md2conf converts nested Markdown task items to task macros."""
         result = self._convert("- [ ] Parent\n    - [x] Child")
@@ -1216,10 +1284,51 @@ class TestTaskLists:
         assert result.count("<ac:task>") == 2
         assert "<ac:task-status>incomplete</ac:task-status>" in result
         assert "<ac:task-status>complete</ac:task-status>" in result
-        assert "Parent" in result
-        assert "Child" in result
+        assert "<ac:task-body>Parent<ac:task-list>" in result
+        assert "<ac:task-body>Child</ac:task-body>" in result
         assert "[ ]" not in result
         assert "[x]" not in result
+
+    def test_marker_without_following_space_is_left_unchanged(self):
+        """Text resembling a checkbox without GFM spacing is not converted."""
+        html = "<ul><li>[ ]not a GFM task</li></ul>"
+        result = ConfluencePreprocessor._apply_task_lists(html)
+        assert result == html
+
+    def test_task_list_fallback_obeys_conversion_option(self, monkeypatch):
+        def fail_conversion(*args, **kwargs):
+            raise ValueError("storage conversion failed")
+
+        monkeypatch.setattr(
+            "mcp_atlassian.preprocessing.confluence._STORAGE_CONVERTER",
+            fail_conversion,
+        )
+
+        converted = self._convert("- [ ] Todo\n- [x] **Done**")
+        assert "<ac:task-status>incomplete</ac:task-status>" in converted
+        assert "<ac:task-status>complete</ac:task-status>" in converted
+        assert "<ac:task-body>Todo" in converted
+        assert "<strong>Done</strong>" in converted
+
+        unconverted = self._convert(
+            "- [ ] Todo\n- [x] **Done**", apply_task_lists=False
+        )
+        assert "<ul>" in unconverted
+        assert "[ ] Todo" in unconverted
+        assert "[x] <strong>Done</strong>" in unconverted
+        assert "<ac:task-list>" not in unconverted
+
+    def test_task_list_storage_keeps_nested_body_and_inline_formatting(self):
+        result = self._convert("- [ ] Parent **bold**\n    - [x] Child *italic*")
+        parent_body = "<ac:task-body>Parent <strong>bold</strong><ac:task-list>"
+        child_body = (
+            "<ac:task-status>complete</ac:task-status>"
+            "<ac:task-body>Child <em>italic</em></ac:task-body>"
+        )
+        assert parent_body in result
+        assert child_body in result
+        assert result.count("</ac:task-body>") == 2
+        assert result.count("</ac:task-list>") == 2
 
     def test_task_lists_and_table_layout_are_both_applied(self):
         """Task-list conversion composes with the table layout post-processor."""

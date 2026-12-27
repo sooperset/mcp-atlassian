@@ -9,29 +9,18 @@ Server/Data Center instances do not support this API.
 
 import logging
 from datetime import datetime
-from typing import Any
 
 from requests.exceptions import HTTPError
 
 from ..models.confluence.analytics import PageViews, PageViewsBatchResponse
 from ..utils.urls import path_segment
+from .client import ConfluenceClient
 
 logger = logging.getLogger("mcp-atlassian")
 
 
-class AnalyticsMixin:
-    """Mixin providing Confluence page view analytics functionality.
-
-    This mixin requires the class to have:
-    - self.confluence: Atlassian Confluence client
-    - self.config: ConfluenceConfig instance
-    - self.v2_adapter: Optional ConfluenceV2Adapter for OAuth
-    """
-
-    # Type hints for attributes expected from the base class
-    confluence: Any
-    config: Any
-    v2_adapter: Any
+class AnalyticsMixin(ConfluenceClient):
+    """Confluence Cloud page view analytics."""
 
     def get_page_views(
         self,
@@ -50,10 +39,11 @@ class AnalyticsMixin:
             PageViews with view statistics
 
         Raises:
-            ValueError: If the page is not found or API fails
-            HTTPError: If authentication fails (401/403 are propagated)
+            ValueError: If analytics is unavailable or the response lacks a count
+            HTTPError: If the analytics request fails
         """
-        if not self.config.is_cloud:
+        adapter = self._v2_adapter
+        if adapter is None:
             raise ValueError(
                 "Page view analytics is only available for Confluence Cloud. "
                 "Server/Data Center instances do not support the Analytics API."
@@ -63,60 +53,33 @@ class AnalyticsMixin:
         page_title = None
         if include_title:
             try:
-                page_info = self.confluence.get_page_by_id(
-                    path_segment(page_id), expand="title"
-                )
+                page_info = adapter.get_page(page_id, expand="title")
                 page_title = page_info.get("title")
             except Exception as e:
                 logger.warning(f"Could not fetch title for page {page_id}: {e}")
 
-        # Get view statistics using v2 adapter or direct API
-        try:
-            if hasattr(self, "v2_adapter") and self.v2_adapter:
-                views_data = self.v2_adapter.get_page_views(page_id)
-            else:
-                views_data = self._get_page_views_direct(page_id)
+        views_data = self._get_page_views_direct(page_id)
+        if not isinstance(views_data, dict) or "count" not in views_data:
+            raise ValueError(f"Missing view count for page {page_id}")
 
-            # Parse the response
-            total_views = views_data.get("count", 0)
+        # Parse last viewed timestamp if available
+        last_viewed = None
+        last_seen_str = views_data.get("lastSeen")
+        if last_seen_str:
+            try:
+                # Try parsing ISO format timestamp
+                last_viewed = datetime.fromisoformat(
+                    last_seen_str.replace("Z", "+00:00")
+                )
+            except (ValueError, AttributeError):
+                pass
 
-            # Parse last viewed timestamp if available
-            last_viewed = None
-            last_seen_str = views_data.get("lastSeen")
-            if last_seen_str:
-                try:
-                    # Try parsing ISO format timestamp
-                    last_viewed = datetime.fromisoformat(
-                        last_seen_str.replace("Z", "+00:00")
-                    )
-                except (ValueError, AttributeError):
-                    pass
-
-            return PageViews(
-                page_id=page_id,
-                page_title=page_title,
-                total_views=total_views,
-                last_viewed=last_viewed,
-            )
-
-        except HTTPError as e:
-            # Propagate auth errors
-            if e.response is not None and e.response.status_code in [401, 403]:
-                raise
-            logger.warning(f"Failed to get views for page {page_id}: {e}")
-            # Return zero views on error (non-auth)
-            return PageViews(
-                page_id=page_id,
-                page_title=page_title,
-                total_views=0,
-            )
-        except Exception as e:
-            logger.warning(f"Unexpected error getting views for page {page_id}: {e}")
-            return PageViews(
-                page_id=page_id,
-                page_title=page_title,
-                total_views=0,
-            )
+        return PageViews(
+            page_id=page_id,
+            page_title=page_title,
+            total_views=views_data["count"],
+            last_viewed=last_viewed,
+        )
 
     def _get_page_views_direct(
         self,
@@ -134,7 +97,7 @@ class AnalyticsMixin:
             HTTPError: If the API request fails
         """
         url = (
-            f"{self.confluence.url}/rest/api/analytics/content/"
+            f"{self._v1_rest_base_url()}/rest/api/analytics/content/"
             f"{path_segment(page_id)}/views"
         )
         response = self.confluence._session.get(url)

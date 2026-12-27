@@ -467,12 +467,18 @@ def run_oauth_setup() -> int:
         or default_redirect
     )
 
-    default_scope = os.getenv(
-        "ATLASSIAN_OAUTH_SCOPE",
-        "read:jira-work write:jira-work read:confluence-space.summary offline_access",
+    default_scope = os.getenv("ATLASSIAN_OAUTH_SCOPE", "").strip() or (
+        "read:jira-work write:jira-work read:confluence-space.summary offline_access"
+    )
+    print(
+        "Use only API scopes enabled for your app, plus offline_access for refresh.\n"
+        "For Confluence Cloud, add the scopes you need for user validation, "
+        "search, pages and spaces:\n"
+        "read:confluence-user search:confluence read:page:confluence "
+        "read:space:confluence"
     )
     scope = (
-        _prompt_for_input("OAuth Scopes (space-separated)", "ATLASSIAN_OAUTH_SCOPE")
+        _prompt_for_input(f"OAuth Scopes (space-separated) [{default_scope}]")
         or default_scope
     )
 

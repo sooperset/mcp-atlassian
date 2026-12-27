@@ -3,7 +3,7 @@ import threading
 from unittest.mock import MagicMock
 
 import pytest
-from md2conf.converter import markdown_to_html as md2conf_markdown_to_html
+from md2conf.markdown import markdown_to_html as md2conf_markdown_to_html
 
 from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor, _DequeBlocks
 from mcp_atlassian.preprocessing.confluence import (
@@ -335,6 +335,31 @@ def test_jira_to_markdown_list_markers_are_not_emphasis(
     preprocessor_with_jira, wiki, expected
 ):
     """Preserve list depth and format emphasis within the item body (#1651)."""
+    assert preprocessor_with_jira.jira_to_markdown(wiki) == expected
+
+
+@pytest.mark.parametrize(
+    ("wiki", "expected"),
+    [
+        ("0 * * * *", "0 * * * *"),
+        ("*.py and *.ts", "*.py and *.ts"),
+        ("a _ b _ c", "a _ b _ c"),
+        ("5 * * * * runs *now* or _later_", "5 * * * * runs **now** or *later*"),
+        ("*open\nclose*", "*open\nclose*"),
+        ("src/**/*.py", "src/**/*.py"),
+        ("2 ** 3 ** 4", "2 ** 3 ** 4"),
+        ("Password: ****", "Password: ****"),
+        ("Name: ______ Date: ______", "Name: ______ Date: ______"),
+        ("src/**/*.py is *bold*", "src/**/*.py is **bold**"),
+        ("*.log, build/**", "*.log, build/**"),
+        ("*.py and src/**/foo.ts", "*.py and src/**/foo.ts"),
+        ("*.md in docs/**/ is *bold*", "*.md in docs/**/ is **bold**"),
+    ],
+)
+def test_jira_to_markdown_keeps_literal_delimiters(
+    preprocessor_with_jira, wiki, expected
+):
+    """Repeated delimiters and ones with inner whitespace are literal text."""
     assert preprocessor_with_jira.jira_to_markdown(wiki) == expected
 
 
@@ -873,6 +898,48 @@ def test_markdown_to_jira_bold_without_space_still_converts(preprocessor_with_ji
     assert preprocessor_with_jira.markdown_to_jira("*italic text*") == "_italic text_"
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "0 * * * *",
+        "*.py and *.ts",
+        "2 * 3 * 4",
+        "2 ** 3 ** 4",
+        "2**8 = 256",
+        "src/**/*.py",
+        "a _ b _ c",
+        "Name: ______ Date: ______",
+        "Password: ****",
+    ],
+)
+def test_markdown_to_jira_keeps_literal_delimiters(preprocessor_with_jira, text):
+    """Delimiters that cannot open and close emphasis are literal text."""
+    assert preprocessor_with_jira.markdown_to_jira(text) == text
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        ("5 * * * * runs **now**", "5 * * * * runs *now*"),
+        ("*a* and 2 * 3 * 4 and __b__", "_a_ and 2 * 3 * 4 and *b*"),
+        ("- a\n  * b with *em*", "* a\n** b with _em_"),
+        ("*a **b** c*", "_a **b** c_"),
+        ("|cron|\n|---|\n|0 * * * *|", "||cron||\n|0 * * * *|"),
+        ("foo*bar*baz (*x*) **`c`**", "foo_bar_baz (_x_) *{{c}}*"),
+        ("*.py files are **important**", "*.py files are *important*"),
+        ("*.py files are *important*", "*.py files are _important_"),
+        ("*.py files are ***important***", "*.py files are *important*"),
+        ("src/**/*.py is **important**", "src/**/*.py is *important*"),
+        ("*a **b*** and *c*", "_a **b**_ and _c_"),
+    ],
+)
+def test_markdown_to_jira_emphasis_next_to_literal_delimiters(
+    preprocessor_with_jira, markdown, expected
+):
+    """Literal delimiters do not stop real emphasis from converting."""
+    assert preprocessor_with_jira.markdown_to_jira(markdown) == expected
+
+
 def test_markdown_to_jira_preserves_intraword_underscores(preprocessor_with_jira):
     """Intraword underscores are literal per CommonMark, not emphasis.
 
@@ -925,6 +992,18 @@ def test_markdown_to_jira_word_boundary_underscore_still_italicizes(
     assert preprocessor_with_jira.markdown_to_jira("__bold text__") == "*bold text*"
 
 
+def test_literal_braces_in_mixed_markdown(
+    preprocessor_with_jira: JiraPreprocessor,
+) -> None:
+    """Quote the same braces according to each context in a single write."""
+    assert preprocessor_with_jira.markdown_to_jira(
+        'Send {"ok": 1} or `{x: {}}` to [{user}](https://host/{user})'
+    ) == (
+        r'Send \{"ok": 1\} or {{&#123;x: &#123;&#125;&#125;}}'
+        r" to [\{user\}|https://host/{user}]"
+    )
+
+
 def test_markdown_to_jira_underscore_in_inline_code_untouched(preprocessor_with_jira):
     """Underscores inside inline code spans stay inside monospace, unescaped."""
     assert (
@@ -962,6 +1041,91 @@ def test_markdown_to_jira_preserves_underscores_in_url_targets(
     assert (
         preprocessor_with_jira.markdown_to_jira("<https://example.com/foo_bar>")
         == "[https://example.com/foo_bar]"
+    )
+
+
+def test_markdown_to_jira_escapes_bare_curly_braces(preprocessor_with_jira):
+    """Bare curly braces in plain text are escaped so Jira does not parse macros."""
+    convert = preprocessor_with_jira.markdown_to_jira
+    assert (
+        convert('Filter {a: 1} and JSON {"key": "val"} in text')
+        == r'Filter \{a: 1\} and JSON \{"key": "val"\} in text'
+    )
+    assert (
+        convert("Use {code} or {color:red} here")
+        == r"Use \{code\} or \{color:red\} here"
+    )
+    assert (
+        convert("Empty {} and unpaired { or }") == r"Empty \{\} and unpaired \{ or \}"
+    )
+    assert convert("open { only") == r"open \{ only"
+    assert convert("close } only") == r"close \} only"
+    # Odd number of preceding backslashes means the brace is already escaped.
+    assert convert(r"Already \{a: 1\}") == r"Already \{a: 1\}"
+    assert convert(r"Escaped \\\{a\\\}") == r"Escaped \\\{a\\\}"
+    # Even number of preceding backslashes leaves the brace unescaped.
+    assert convert(r"Literal \\{a\\}") == r"Literal \\\{a\\\}"
+    assert convert("**{a}**") == r"*\{a\}*"
+    # Synthetic {color} wrappers stay intact while braces inside the text are escaped.
+    assert (
+        convert('<span style="color:#ff0000">{x}</span>')
+        == r"{color:#ff0000}\{x\}{color}"
+    )
+    assert (
+        convert('<span style="color:#ff0000">red</span>') == "{color:#ff0000}red{color}"
+    )
+    assert convert("| k |\n|---|\n| {b} |") == "||k||\n|\\{b\\}|"
+
+
+def test_markdown_to_jira_escapes_braces_in_inline_code(preprocessor_with_jira):
+    """Inline code braces use HTML entities so they do not break {{...}} spans."""
+    convert = preprocessor_with_jira.markdown_to_jira
+    assert (
+        convert('Selector `{"id": "default"}`')
+        == 'Selector {{&#123;"id": "default"&#125;}}'
+    )
+    assert (
+        convert("Inline `{client_ping: 'client_ping'}`")
+        == "Inline {{&#123;client_ping: 'client_ping'&#125;}}"
+    )
+    assert (
+        convert("`{`, `}`, and `{{nested}}`")
+        == "{{&#123;}}, {{&#125;}}, and {{&#123;&#123;nested&#125;&#125;}}"
+    )
+    assert convert("`plain_code`") == "{{plain_code}}"
+    assert convert('| k |\n|---|\n| `{"d": 1}` |') == '||k||\n|{{&#123;"d": 1&#125;}}|'
+    assert (
+        convert("[`{a}`](https://example.com)")
+        == "[{{&#123;a&#125;}}|https://example.com]"
+    )
+
+
+def test_markdown_to_jira_preserves_braces_in_code_blocks_urls_and_disabled(
+    preprocessor_with_jira,
+    preprocessor_with_jira_markup_translation_disabled,
+):
+    """Fenced code blocks, URL targets, and disabled-translation inputs stay raw."""
+    convert = preprocessor_with_jira.markdown_to_jira
+    assert convert('```json\n{"a": 1}\n```') == '{code:json}\n{"a": 1}\n{code}'
+    assert (
+        convert("[api](https://example.com/users/{id})")
+        == "[api|https://example.com/users/{id}]"
+    )
+    assert (
+        convert("[{id}](https://example.com/users/{id})")
+        == r"[\{id\}|https://example.com/users/{id}]"
+    )
+    assert (
+        convert("<https://example.com/users/{id}>")
+        == "[https://example.com/users/{id}]"
+    )
+    assert (
+        convert("![alt {x}](https://example.com/{id}.png)")
+        == r"!https://example.com/{id}.png|alt=alt \{x\}!"
+    )
+    raw = 'Use {code} and `{"a": 1}`'
+    assert (
+        preprocessor_with_jira_markup_translation_disabled.markdown_to_jira(raw) == raw
     )
 
 
@@ -1981,6 +2145,36 @@ def test_repeated_user_mentions_are_looked_up_once():
     assert markdown.count("@Key key-1") == 10
 
 
+@pytest.mark.parametrize("cloud", [True, False])
+def test_legacy_mentions_only_query_username_and_key_on_server(cloud: bool) -> None:
+    client = _counting_user_client()
+    client.cloud = cloud
+    html = (
+        '<p><ac:link><ri:user ri:userkey="old" /></ac:link> '
+        '<ac:link><ri:user ri:username="bob" /></ac:link> '
+        '<ac:link><ri:user ri:account-id="id" ri:userkey="old" /></ac:link> '
+        '<ac:structured-macro ac:name="profile"><ac:parameter ac:name="user">'
+        '<ri:user ri:username="bob" /></ac:parameter></ac:structured-macro></p>'
+    )
+
+    url = "https://example.atlassian.net/wiki" if cloud else "https://wiki.example.test"
+    _, text = ConfluencePreprocessor(url).process_html_content(
+        html, confluence_client=client
+    )
+
+    client.get_user_details_by_accountid.assert_called_once_with("id")
+    assert "@Name id" in text
+    if cloud:
+        client.get_user_details_by_userkey.assert_not_called()
+        client.get_user_details_by_username.assert_not_called()
+        assert r"@user\_old" in text and "@bob" in text
+        assert "User Profile: bob" in text
+    else:
+        client.get_user_details_by_userkey.assert_called_once_with("old")
+        client.get_user_details_by_username.assert_called_once_with("bob")
+        assert "@Key old" in text and text.count("@User bob") == 2
+
+
 def test_distinct_user_lookups_per_document_are_capped():
     """Past the cap, mentions keep their stored identifier and cost nothing."""
     from mcp_atlassian.preprocessing.base import MAX_USER_LOOKUPS_PER_CALL
@@ -2175,3 +2369,241 @@ def test_deque_blocks_pop_matches_list(index: int) -> None:
         expected_error,
         reference,
     )
+
+
+def _storage(preprocessor: ConfluencePreprocessor, markdown: str) -> str:
+    return str(preprocessor.markdown_to_confluence_storage(markdown))
+
+
+@pytest.mark.parametrize(
+    ("two_space", "four_space"),
+    [
+        ("- outer\n  - inner\n", "- outer\n    - inner\n"),
+        (
+            "- level 1\n  - level 2\n    - level 3\n",
+            "- level 1\n    - level 2\n        - level 3\n",
+        ),
+        (
+            "- outer bullet\n  1. first\n  2. second\n- next bullet\n",
+            "- outer bullet\n    1. first\n    2. second\n- next bullet\n",
+        ),
+        (
+            "1. outer\n  - inner\n  - inner two\n2. next\n",
+            "1. outer\n    - inner\n    - inner two\n2. next\n",
+        ),
+        (
+            "- a\n  - b\n    - c\n      - d\n",
+            "- a\n    - b\n        - c\n            - d\n",
+        ),
+        ("- a\n   - b\n      - c\n", "- a\n    - b\n        - c\n"),
+        ("* a\n  * b\n", "* a\n    * b\n"),
+        ("+ a\n  + b\n", "+ a\n    + b\n"),
+    ],
+)
+def test_two_space_nested_lists_match_four_space(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+    two_space: str,
+    four_space: str,
+) -> None:
+    """CommonMark 2-space nesting converts like 4-space nesting (issue #1910)."""
+    assert _storage(preprocessor_with_confluence, two_space) == _storage(
+        preprocessor_with_confluence, four_space
+    )
+
+
+def test_two_space_nested_unordered_list_structure(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    storage = _storage(preprocessor_with_confluence, "- outer\n  - inner\n")
+    assert storage == ("<ul><li><p>outer</p><ul><li><p>inner</p></li></ul></li></ul>")
+
+    three = _storage(
+        preprocessor_with_confluence, "- level 1\n  - level 2\n    - level 3\n"
+    )
+    assert three == (
+        "<ul><li><p>level 1</p><ul><li><p>level 2</p>"
+        "<ul><li><p>level 3</p></li></ul></li></ul></li></ul>"
+    )
+
+
+def test_two_space_ordered_list_under_bullet(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    storage = _storage(
+        preprocessor_with_confluence,
+        "- outer bullet\n  1. first\n  2. second\n- next bullet\n",
+    )
+    assert storage == (
+        '<ul><li><p>outer bullet</p><ol start="1"><li><p>first</p></li>'
+        "<li><p>second</p></li></ol></li><li><p>next bullet</p></li></ul>"
+    )
+
+
+def test_four_space_nested_lists_keep_current_storage(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    storage = _storage(
+        preprocessor_with_confluence,
+        "- outer bullet\n    1. first\n    2. second\n- next bullet\n",
+    )
+    assert storage == (
+        '<ul><li><p>outer bullet</p><ol start="1"><li><p>first</p></li>'
+        "<li><p>second</p></li></ol></li><li><p>next bullet</p></li></ul>"
+    )
+
+    nested = _storage(preprocessor_with_confluence, "- a\n    - b\n        - c\n")
+    assert nested == (
+        "<ul><li><p>a</p><ul><li><p>b</p><ul><li><p>c</p></li></ul></li></ul></li></ul>"
+    )
+
+
+def test_multiline_list_items_keep_inline_formatting(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    storage = _storage(
+        preprocessor_with_confluence,
+        "- item with **bold**\n  and *italic* continuation\n  - nested `code`\n",
+    )
+    assert storage == (
+        "<ul><li><p>item with <strong>bold</strong> and "
+        "<em>italic</em> continuation</p><ul><li><p>nested "
+        "<code>code</code></p></li></ul></li></ul>"
+    )
+
+    multiline = _storage(
+        preprocessor_with_confluence,
+        "- first\n  second line\n  - nested\n    nested cont\n- last\n",
+    )
+    assert multiline == (
+        "<ul><li><p>first second line</p><ul><li><p>nested nested cont"
+        "</p></li></ul></li><li><p>last</p></li></ul>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected_code"),
+    [
+        ("```\n  - item\n  - nested\n```\n", "  - item\n  - nested"),
+        ("~~~\n  - item\n~~~\n", "  - item"),
+        ("````\n```\n  - item\n```\n````\n", "```\n  - item\n```"),
+    ],
+)
+def test_fenced_code_keeps_two_space_list_markers(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+    markdown: str,
+    expected_code: str,
+) -> None:
+    storage = _storage(preprocessor_with_confluence, markdown)
+    assert "<ul>" not in storage
+    assert f"<![CDATA[{expected_code}]]>" in storage
+
+
+def test_fenced_code_inside_two_space_list_item(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    storage = _storage(
+        preprocessor_with_confluence,
+        "- item\n  ```\n  - not a list\n  ```\n- next\n",
+    )
+    assert storage.startswith("<ul><li><p>item</p>")
+    assert "<![CDATA[- not a list]]>" in storage
+    assert "<li><p>next</p></li>" in storage
+    assert "<p>- not a list</p>" not in storage
+
+
+def test_indented_code_and_paragraphs_are_not_rewritten(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    code = _storage(
+        preprocessor_with_confluence, "text\n\n    - indented code list marker\n"
+    )
+    assert "<ul>" not in code
+    assert "- indented code list marker" in code
+
+    paragraph = _storage(preprocessor_with_confluence, "para\n\n  two space indent\n")
+    assert paragraph == "<p>para</p><p>two space indent</p>"
+
+    after_list = _storage(preprocessor_with_confluence, "- a\n  - b\n\npara\n\n  - c\n")
+    assert after_list == (
+        "<ul><li><p>a</p><ul><li><p>b</p></li></ul></li></ul>"
+        "<p>para</p><ul><li><p>c</p></li></ul>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("markdown_text", "expected"),
+    [
+        ("| Step | Notes |\n|---|---|\n| 1 | a<br>b |", "<td><p>a<br/>b</p></td>"),
+        ("line one<br>line two", "<p>line one<br/>line two</p>"),
+        ("a<BR>b", "a<br/>b"),
+        ("a<br >b", "a<br/>b"),
+        ("a<wbr>b", "a<wbr/>b"),
+        ("a\n\n<hr>\n\nb", "<hr/>"),
+    ],
+)
+def test_markdown_to_confluence_storage_self_closes_raw_void_tags(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+    caplog: pytest.LogCaptureFixture,
+    markdown_text: str,
+    expected: str,
+) -> None:
+    """Raw HTML void tags (``<br>``) must not push conversion onto the fallback.
+
+    The fallback wraps unparsed HTML in ``<p>``, which leaves the unclosed tag
+    in the page and nests block elements in a paragraph.
+    """
+    result = preprocessor_with_confluence.markdown_to_confluence_storage(markdown_text)
+
+    assert "Error converting markdown" not in caplog.text
+    assert expected in result
+    assert not result.startswith("<p><p>")
+    assert "<p><table>" not in result
+
+
+def test_markdown_to_confluence_storage_keeps_void_tag_text_in_code(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    result = preprocessor_with_confluence.markdown_to_confluence_storage(
+        "Use `<br>` here\n\n```html\n<br>\n<img src=x>\n```"
+    )
+
+    assert "<code>&lt;br&gt;</code>" in result
+    assert "<![CDATA[<br>\n<img src=x>" in result
+
+
+@pytest.mark.parametrize(
+    ("html_content", "expected"),
+    [
+        ('a<br title="x > y">b', 'a<br title="x > y"/>b'),
+        ("a<br></br>b", "a<br/>b"),
+        ("a<BR></BR>b", "a<br/>b"),
+        ("<![CDATA[<BR>]]><br>", "<![CDATA[<BR>]]><br/>"),
+        ("<!-- <br> --><br>", "<!-- <br> --><br/>"),
+        ("<br><![CDATA[<br>", "<br/><![CDATA[<br>"),
+        ("<brx> <b>x</b> <br/>", "<brx> <b>x</b> <br/>"),
+        ("a<br class=gap>b", 'a<br class="gap"/>b'),
+        (
+            "<input disabled type=checkbox>",
+            '<input disabled="disabled" type="checkbox"/>',
+        ),
+        ('<img alt=\'it"s\' src="a.png">', '<img alt=\'it"s\' src="a.png"/>'),
+        ('<param name="q" value="x">', '<param name="q" value="x"/>'),
+        ('<br title="A & B &amp; C &#38;">', '<br title="A &amp; B &amp; C &#38;"/>'),
+        ('<img src="a.png?x=1&y=2">', '<img src="a.png?x=1&amp;y=2"/>'),
+        ('<IMG SRC="photo.png">', '<img src="photo.png"/>'),
+    ],
+)
+def test_self_close_void_tags(html_content: str, expected: str) -> None:
+    from mcp_atlassian.preprocessing.confluence import _self_close_void_tags
+
+    assert _self_close_void_tags(html_content) == expected
+
+
+def test_markdown_to_confluence_storage_keeps_well_formed_void_pairs(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    result = preprocessor_with_confluence.markdown_to_confluence_storage("a<br></br>b")
+
+    assert "Error converting markdown" not in caplog.text
+    assert result == "<p>a<br/>b</p>"

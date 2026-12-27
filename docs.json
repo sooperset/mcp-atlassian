@@ -2,44 +2,34 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "mint",
   "name": "MCP Atlassian",
-  "metadata": {
-    "og:description": "MCP server for Atlassian Jira and Confluence — all 98 tools enabled by default"
-  },
-  "seo": {
-    "indexHiddenPages": false
-  },
   "favicon": "/docs/favicon.svg",
   "colors": {
     "primary": "#0052CC",
     "light": "#4C9AFF",
     "dark": "#0747A6"
   },
-  "topbarCtaButton": {
-    "name": "GitHub",
-    "url": "https://github.com/sooperset/mcp-atlassian"
+  "seo": {
+    "indexing": "navigable",
+    "metatags": {
+      "og:description": "Connect Jira and Confluence with all 98 tools enabled by default. Choose services, permissions and tools for your client."
+    }
   },
-  "topbarLinks": [
-    {
-      "name": "PyPI",
-      "url": "https://pypi.org/project/mcp-atlassian/"
-    },
-    {
-      "name": "Releases",
-      "url": "https://github.com/sooperset/mcp-atlassian/releases"
+  "navbar": {
+    "links": [
+      {
+        "label": "PyPI",
+        "href": "https://pypi.org/project/mcp-atlassian/"
+      },
+      {
+        "label": "Releases",
+        "href": "https://github.com/sooperset/mcp-atlassian/releases"
+      }
+    ],
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/sooperset/mcp-atlassian"
     }
-  ],
-  "anchors": [
-    {
-      "name": "GitHub",
-      "icon": "github",
-      "url": "https://github.com/sooperset/mcp-atlassian"
-    },
-    {
-      "name": "PyPI",
-      "icon": "python",
-      "url": "https://pypi.org/project/mcp-atlassian/"
-    }
-  ],
+  },
   "navigation": {
     "tabs": [
       {
@@ -49,6 +39,7 @@
             "group": "Getting Started",
             "pages": [
               "docs/index",
+              "docs/agent-setup",
               "docs/installation",
               "docs/authentication"
             ]
@@ -104,14 +95,12 @@
           {
             "group": "Help",
             "pages": [
+              "docs/migration-v1",
               "docs/troubleshooting"
             ]
           }
         ]
       }
     ]
-  },
-  "footerSocials": {
-    "github": "https://github.com/sooperset/mcp-atlassian"
   }
 }

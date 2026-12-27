@@ -2,15 +2,17 @@
 
 import logging
 import os
+from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import unquote
 
 from atlassian import Jira
+from atlassian.errors import ApiError
 from requests import Session
 from requests.exceptions import ConnectionError as RequestsConnectionError
+from requests.exceptions import RequestException
 
 from mcp_atlassian.exceptions import MCPAtlassianAuthenticationError
-from mcp_atlassian.preprocessing import JiraPreprocessor
 from mcp_atlassian.utils.http import (
     configure_circuit_breaker,
     configure_concurrency,
@@ -34,6 +36,8 @@ from mcp_atlassian.utils.urls import make_ssrf_redirect_hook, path_segment
 from mcp_atlassian.utils.user_agent import get_default_user_agent
 
 from ..models.jira.adf import markdown_to_adf
+from ..preprocessing.base import MAX_USER_LOOKUPS_PER_CALL
+from ..preprocessing.jira import JiraPreprocessor
 from .config import JiraConfig, normalize_project_key
 
 # Configure logging
@@ -155,14 +159,18 @@ class JiraClient:
             # Ensure no Authorization header is carried over from defaults
             self.jira._session.headers.pop("Authorization", None)
         else:  # basic auth
+            if self.config.uses_cloud_gateway is True:
+                # Only the operator sets this Cloud ID, never a request.
+                transport_url = self.config.api_url
+                proxy_trusted_urls.append(transport_url)
             logger.debug(
                 f"Initializing Jira client with Basic auth. "
-                f"URL: {self.config.url}, Username: {self.config.username}, "
+                f"URL: {transport_url}, Username: {self.config.username}, "
                 f"API Token present: {bool(self.config.api_token)}, "
                 f"Is Cloud: {self.config.is_cloud}"
             )
             self.jira = Jira(
-                url=self.config.url,
+                url=transport_url,
                 username=self.config.username,
                 password=self.config.api_token,
                 cloud=self.config.is_cloud,
@@ -295,7 +303,7 @@ class JiraClient:
                 )
         except RequestsConnectionError as e:
             error_msg = (
-                f"Could not connect to Jira at {self.config.url}. "
+                f"Could not connect to Jira at {self.config.api_url}. "
                 "Check that JIRA_URL is correct and the instance is reachable."
             )
             logger.error(error_msg)
@@ -320,6 +328,33 @@ class JiraClient:
         for header_name, header_value in self.config.custom_headers.items():
             self.jira._session.headers[header_name] = header_value
             logger.debug(f"Applied custom header: {header_name}")
+
+    def _lookup_mention(self, account_id: str) -> str | None:
+        """Resolve a Cloud account without failing a comment read on a miss."""
+        try:
+            profile = self.jira.user(account_id=account_id)
+        except (ApiError, RequestException, ValueError):
+            return None
+        name = profile.get("displayName") if isinstance(profile, dict) else None
+        return name if isinstance(name, str) else None
+
+    def _comment_cleaner(self) -> Callable[[str], str]:
+        """Share a bounded set of lookups across one batch of Cloud comments."""
+        if not self.config.is_cloud:
+            return self._clean_text
+        names: dict[str, str | None] = {}
+
+        def resolve(account: str) -> str | None:
+            if account not in names and len(names) < MAX_USER_LOOKUPS_PER_CALL:
+                names[account] = self._lookup_mention(account)
+            return names.get(account)
+
+        def clean(text: str) -> str:
+            if "[~accountid:" not in text:
+                return self._clean_text(text)
+            return self.preprocessor.clean_jira_text(text, mention_resolver=resolve)
+
+        return clean
 
     def _clean_text(self, text: str) -> str:
         """Clean text content by:
@@ -455,6 +490,15 @@ class JiraClient:
         """PUT to Jira REST API v3 (required for ADF payloads on Cloud)."""
         url = self.jira.resource_url(resource, api_version="3")
         return self.jira.put(url, data=data)
+
+    def _delete_api3(self, resource: str, params: dict[str, str] | None = None) -> Any:
+        """DELETE against Jira REST API v3.
+
+        Mirrors ``_post_api3`` / ``_put_api3`` so deletions on Cloud target the
+        v3 endpoint consistently with the rest of the client.
+        """
+        url = self.jira.resource_url(resource, api_version="3")
+        return self.jira.delete(url, params=params)
 
     def get_paged(
         self,

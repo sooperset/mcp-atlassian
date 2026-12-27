@@ -182,6 +182,25 @@ def get_custom_headers(env_var_name: str) -> dict[str, str]:
     return headers
 
 
+def get_cloud_id_from_env(service: str) -> str | None:
+    """Read the Cloud ID that routes a service's scoped API token.
+
+    ``JIRA_CLOUD_ID`` or ``CONFLUENCE_CLOUD_ID`` takes precedence over
+    ``ATLASSIAN_CLOUD_ID``. Blank values count as unset.
+
+    Args:
+        service: Service name (``"jira"`` or ``"confluence"``).
+
+    Returns:
+        The Cloud ID, or None when no variable is set.
+    """
+    for name in (f"{service.upper()}_CLOUD_ID", "ATLASSIAN_CLOUD_ID"):
+        cloud_id = os.getenv(name, "").strip()
+        if cloud_id:
+            return cloud_id
+    return None
+
+
 def get_header_names(env_var_name: str) -> list[str]:
     """Parse comma-separated HTTP header names from an environment variable.
 

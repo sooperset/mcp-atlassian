@@ -1,8 +1,10 @@
 """Tests for Jira development information operations."""
 
+from typing import Any
 from unittest.mock import MagicMock, Mock
 
 import pytest
+from requests import Response
 from requests.exceptions import HTTPError
 
 from mcp_atlassian.jira.development import DevelopmentMixin
@@ -88,6 +90,71 @@ class TestDevelopmentMixin:
                 }
             ]
         }
+
+    @pytest.mark.parametrize(
+        ("label", "kind", "expected_types"),
+        [
+            ("GitHub", None, ["pullrequest", "branch", "repository"]),
+            ("github", "pullrequest", ["pullrequest"]),
+            ("CLOUD-GH", "pullrequest", ["pullrequest"]),
+        ],
+    )
+    def test_explicit_connector_uses_registered_key(
+        self,
+        development_mixin: DevelopmentMixin,
+        label: str,
+        kind: str | None,
+        expected_types: list[str],
+    ) -> None:
+        """A display name can refer to an app with a different wire key."""
+        api = development_mixin.jira
+        api.get_issue.return_value = {"id": "70"}
+        apps = {
+            "cloud-gh": {"count": 1, "name": "GitHub"},
+            "other": {"count": 7, "name": "GitLab"},
+        }
+        summary = Mock(status_code=200)
+        summary.json.return_value = {
+            "summary": {"pullrequest": {"byInstanceType": apps}}
+        }
+        found = Mock(status_code=200)
+        found.json.return_value = {"detail": [{"pullRequests": [{"id": "67"}]}]}
+        empty = Mock(status_code=200)
+        empty.json.return_value = {"detail": []}
+        api._session.get.side_effect = [summary, found, empty, empty]
+
+        result = development_mixin.get_issue_development_info("DEV-8", label, kind)
+
+        first, *details = api._session.get.call_args_list
+        assert first.args[0].endswith("/summary")
+        assert [call.kwargs["params"] for call in details] == [
+            {"issueId": "70", "applicationType": "cloud-gh", "dataType": value}
+            for value in expected_types
+        ]
+        assert [pr["id"] for pr in result["pullRequests"]] == ["67"]
+
+    def test_discovery_limits_explicit_lookup_to_matching_connectors(
+        self, development_mixin: DevelopmentMixin
+    ) -> None:
+        """Match all active instances and preserve an unknown key verbatim."""
+        apps = {
+            "one": {"name": "GitHub", "count": 2},
+            "two": {"name": "GitHub", "count": 0},
+            "three": {"name": "GitHub", "count": 8},
+        }
+        response = development_mixin.jira._session.get.return_value
+        response.json.return_value = {
+            "summary": {
+                "branch": {"byInstanceType": apps},
+                "pullrequest": {"byInstanceType": {"one": {"count": 1}}},
+            }
+        }
+        discover = development_mixin._discover_application_types
+        assert discover("DEV-8", "70", requested="GitHub") == ["one", "three"]
+        assert discover("DEV-8", "70", "pullrequest", requested="GitHub") == ["one"]
+        assert discover("DEV-8", "70", requested="Private") == ["Private"]
+        response.status_code = 404
+        assert discover("DEV-8", "70", requested="Private") == ["Private"]
 
     def test_get_issue_development_info_success(
         self, development_mixin, mock_dev_status_response
@@ -267,10 +334,18 @@ class TestDevelopmentMixin:
             },
         ]
 
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net", "https://dc.example.com"]
+    )
     def test_get_issues_development_info_success(
-        self, development_mixin, mock_dev_status_response
-    ):
+        self,
+        development_mixin: DevelopmentMixin,
+        mock_dev_status_response: dict[str, Any],
+        url: str,
+    ) -> None:
         """Test batch retrieval of development info for multiple issues."""
+        development_mixin.config.url = url
+        development_mixin.jira.url = url
         development_mixin.jira.get_issue.return_value = {
             "id": "12345",
             "key": "TEST-123",
@@ -286,6 +361,9 @@ class TestDevelopmentMixin:
         )
 
         assert len(results) == 2
+        assert development_mixin.jira._session.get.call_args.args[0] == (
+            f"{url}/rest/dev-status/1.0/issue/detail"
+        )
         # Each result has its own issue_key from the input list
         assert results[0]["issue_key"] == "TEST-123"
         assert results[1]["issue_key"] == "TEST-456"
@@ -357,6 +435,189 @@ class TestDevelopmentMixin:
         assert result["branches"] == []
         assert result["commits"] == []
 
+    def test_get_issue_development_info_unauthorized(self, development_mixin):
+        """Test 401 response returns an authentication error without raising."""
+        development_mixin.jira.get_issue.return_value = {
+            "id": "12345",
+            "key": "TEST-123",
+        }
+
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        mock_response.raise_for_status.side_effect = HTTPError(
+            "401 Client Error: Unauthorized"
+        )
+        development_mixin.jira._session.get.return_value = mock_response
+
+        result = development_mixin.get_issue_development_info(
+            "TEST-123", application_type="GitHub", data_type="pullrequest"
+        )
+
+        assert "error" in result
+        assert "Authentication failed" in result["error"]
+        assert result["pullRequests"] == []
+
+    def test_get_issue_development_info_auto_discovery_401(self, development_mixin):
+        """Test a 401 during auto-discovery surfaces an error, not empty success."""
+        development_mixin.jira.get_issue.return_value = {
+            "id": "12345",
+            "key": "TEST-123",
+        }
+
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        mock_response.raise_for_status.side_effect = HTTPError(
+            "401 Client Error: Unauthorized"
+        )
+        development_mixin.jira._session.get.return_value = mock_response
+
+        result = development_mixin.get_issue_development_info("TEST-123")
+
+        assert "error" in result
+        assert "Authentication failed" in result["error"]
+        assert result["pullRequests"] == []
+
+    def test_get_issue_development_info_all_fetches_fail(self, development_mixin):
+        """Test that failing every detail fetch sets an error on the result."""
+        development_mixin.jira.get_issue.return_value = {
+            "id": "12345",
+            "key": "TEST-123",
+        }
+
+        summary_response = MagicMock(status_code=200)
+        summary_response.json.return_value = {
+            "summary": {"pullrequest": {"byInstanceType": {"github": {"count": 1}}}}
+        }
+        detail_response = MagicMock(status_code=500)
+        detail_response.raise_for_status.side_effect = HTTPError(
+            "500 Server Error: Internal Server Error"
+        )
+        development_mixin.jira._session.get.side_effect = [
+            summary_response,
+            detail_response,
+        ]
+
+        result = development_mixin.get_issue_development_info(
+            "TEST-123", data_type="pullrequest"
+        )
+
+        assert "500 Server Error" in result["error"]
+        assert result["pullRequests"] == []
+
+    def test_get_issue_development_info_partial_fetch_failure(
+        self, development_mixin, mock_dev_status_response
+    ):
+        """Test that data is returned without an error when some fetches succeed."""
+        development_mixin.jira.get_issue.return_value = {
+            "id": "12345",
+            "key": "TEST-123",
+        }
+
+        summary_response = MagicMock(status_code=200)
+        summary_response.json.return_value = {
+            "summary": {
+                "pullrequest": {
+                    "byInstanceType": {"github": {"count": 1}, "stash": {"count": 1}}
+                }
+            }
+        }
+        failed_response = MagicMock(status_code=500)
+        failed_response.raise_for_status.side_effect = HTTPError("500 Server Error")
+        ok_response = MagicMock(status_code=200)
+        ok_response.json.return_value = mock_dev_status_response
+        development_mixin.jira._session.get.side_effect = [
+            summary_response,
+            failed_response,
+            ok_response,
+        ]
+
+        result = development_mixin.get_issue_development_info(
+            "TEST-123", data_type="pullrequest"
+        )
+
+        assert "error" not in result
+        assert len(result["pullRequests"]) == 1
+
+    @pytest.mark.parametrize("connector", [None, "GitHub"])
+    def test_development_authentication_error_in_batch(
+        self, development_mixin: DevelopmentMixin, connector: str | None
+    ) -> None:
+        """Both discovery and detail must use the OAuth client's API base."""
+        api = development_mixin.jira
+        api.url = "https://api.atlassian.com/ex/jira/cloud-id/"
+        api.get_issue.return_value = {"id": "41"}
+        key = "oAuth-com.github.integration.production"
+        apps = {key: {"name": "GitHub", "count": 2}}
+        summary = Mock(status_code=200)
+        summary.json.return_value = {
+            "summary": {"pullrequest": {"byInstanceType": apps}}
+        }
+        unauthorized = Response()
+        unauthorized.status_code = 401
+        api._session.get.side_effect = [summary, unauthorized]
+
+        (result,) = development_mixin.get_issues_development_info(
+            ["APP-4"], application_type=connector
+        )
+
+        assert result["issue_key"] == "APP-4"
+        assert "401" in result["error"]
+        assert not result["pullRequests"]
+        discovery, detail = api._session.get.call_args_list
+        assert discovery.args[0] == api.url + "rest/dev-status/1.0/issue/summary"
+        assert detail.args[0] == api.url + "rest/dev-status/1.0/issue/detail"
+        assert detail.kwargs["params"]["applicationType"] == key
+
+    def test_summary_401_stops_before_fallback(
+        self, development_mixin: DevelopmentMixin
+    ) -> None:
+        api = development_mixin.jira
+        api.url = "https://dc.example.org/jira"
+        api.get_issue.return_value = {"id": "41"}
+        api._session.get.return_value = Mock(status_code=401)
+
+        result = development_mixin.get_issue_development_info("APP-4")
+
+        assert "401" in result["error"]
+        assert not result["pullRequests"]
+        api._session.get.assert_called_once_with(
+            api.url + "/rest/dev-status/1.0/issue/summary", params={"issueId": "41"}
+        )
+
+    def test_auth_failure_after_a_detail_exception(
+        self, development_mixin: DevelopmentMixin
+    ) -> None:
+        """A previous request error must not mask a subsequent 401."""
+        api = development_mixin.jira
+        api.get_issue.return_value = {"id": "41"}
+        api._session.get.side_effect = [
+            Mock(status_code=404),
+            HTTPError("unavailable"),
+            Mock(status_code=401),
+        ]
+        result = development_mixin.get_issue_development_info("APP-4")
+        assert "401" in result["error"]
+        assert api._session.get.call_count == 3
+
+    @pytest.mark.parametrize("successful_reads", [0, 1])
+    def test_all_failed_vs_empty_development_details(
+        self, development_mixin: DevelopmentMixin, successful_reads: int
+    ) -> None:
+        """One successful empty response differs from every request failing."""
+        api = development_mixin.jira
+        api.get_issue.return_value = {"id": "41"}
+        empty = Mock(status_code=200)
+        empty.json.return_value = {"detail": []}
+        api._session.get.side_effect = [
+            Mock(status_code=404),
+            *[empty] * successful_reads,
+            *[HTTPError("unavailable")] * (4 - successful_reads),
+        ]
+        result = development_mixin.get_issue_development_info(
+            "APP-4", data_type="branch"
+        )
+        assert ("error" in result) == (successful_reads == 0)
+
     def test_get_issue_development_info_auto_discovery_404(self, development_mixin):
         """Test a missing summary endpoint falls back to common types."""
         development_mixin.jira.get_issue.return_value = {
@@ -377,6 +638,7 @@ class TestDevelopmentMixin:
 
     def test_discover_application_types_returns_sorted_list(self, development_mixin):
         """Test discovery returns deterministic, case-correct application types."""
+        development_mixin.config.url = "https://dc.example.com"
         mock_response = MagicMock(status_code=200)
         mock_response.json.return_value = {
             "summary": {

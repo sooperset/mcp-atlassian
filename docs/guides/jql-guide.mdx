@@ -1,111 +1,53 @@
 ---
-title: "JQL Guide"
-description: "Master Jira Query Language for powerful issue searches with MCP Atlassian"
+title: "Search Jira with JQL"
+description: "Find issues, select fields and request the next page of results."
 ---
 
-JQL (Jira Query Language) is the query language used by `jira_search` to find issues. This guide covers the most useful patterns.
+Pass a Jira Query Language (JQL) expression in the `jql` argument of
+`jira_search`. Replace `PROJ` with your project key. This example finds your
+unresolved issues, most recently updated first.
 
-## Basic Syntax
-
-JQL queries follow the pattern: `field operator value`
-
-```
-project = "PROJ" AND status = "In Progress"
-```
-
-## Common Operators
-
-| Operator | Description | Example |
-|----------|-------------|---------|
-| `=` | Exact match | `status = "Done"` |
-| `!=` | Not equal | `status != "Closed"` |
-| `~` | Contains text | `summary ~ "bug fix"` |
-| `!~` | Does not contain | `summary !~ "test"` |
-| `IN` | Match any in list | `status IN ("Open", "In Progress")` |
-| `NOT IN` | Not in list | `priority NOT IN ("Low", "Lowest")` |
-| `IS` | Null check | `assignee IS EMPTY` |
-| `IS NOT` | Not null | `assignee IS NOT EMPTY` |
-| `>`, `<`, `>=`, `<=` | Comparison | `created >= "2024-01-01"` |
-
-## Common Fields
-
-| Field | Description | Example |
-|-------|-------------|---------|
-| `project` | Project key | `project = "PROJ"` |
-| `status` | Issue status | `status = "In Progress"` |
-| `assignee` | Assigned user | `assignee = currentUser()` |
-| `reporter` | Issue creator | `reporter = "john.doe"` |
-| `priority` | Priority level | `priority = "High"` |
-| `type` / `issuetype` | Issue type | `type = "Bug"` |
-| `labels` | Issue labels | `labels = "frontend"` |
-| `sprint` | Sprint name | `sprint = "Sprint 42"` |
-| `created` | Creation date | `created >= "-7d"` |
-| `updated` | Last updated | `updated >= "-24h"` |
-| `resolved` | Resolution date | `resolved >= startOfMonth()` |
-
-## Useful Functions
-
-| Function | Description | Example |
-|----------|-------------|---------|
-| `currentUser()` | Logged-in user | `assignee = currentUser()` |
-| `startOfDay()` | Start of today | `created >= startOfDay()` |
-| `startOfWeek()` | Start of this week | `updated >= startOfWeek()` |
-| `startOfMonth()` | Start of this month | `resolved >= startOfMonth()` |
-| `endOfDay()` | End of today | `due <= endOfDay()` |
-| `now()` | Current time | `updated >= now("-1h")` |
-
-## Practical Patterns
-
-### My Open Issues
-```
-assignee = currentUser() AND resolution = EMPTY ORDER BY priority DESC
+```json
+{
+  "jql": "project = PROJ AND assignee = currentUser() AND resolution IS EMPTY ORDER BY updated DESC, key ASC",
+  "fields": "summary,status,priority",
+  "limit": 10
+}
 ```
 
-### Sprint Burndown
-```
-sprint = "Sprint 42" AND status != "Done" ORDER BY rank ASC
-```
+## Choose a query
 
-### Recent Bugs
-```
-type = "Bug" AND created >= "-7d" ORDER BY created DESC
-```
+Use the names of issue types, statuses and priorities configured on your site.
+Quote names that contain spaces.
 
-### Unassigned High Priority
-```
-assignee IS EMPTY AND priority IN ("High", "Highest") ORDER BY created ASC
-```
+| Find | JQL |
+| --- | --- |
+| Unassigned work | `project = PROJ AND assignee IS EMPTY` |
+| Recent bugs | `project = PROJ AND issuetype = Bug AND created >= -7d` |
+| Overdue issues | `project = PROJ AND due < now() AND resolution IS EMPTY` |
+| Issues updated today | `project = PROJ AND updated >= startOfDay()` |
+| Issues in either project | `project IN (PROJ, OPS) AND status = "In Progress"` |
+| Issues mentioning a topic | `project = PROJ AND text ~ "database migration"` |
+| Issues in a sprint | `project = PROJ AND sprint = 100` |
 
-### Issues Updated Today
-```
-updated >= startOfDay() AND project = "PROJ" ORDER BY updated DESC
-```
+Use `projects_filter` to narrow the search to a comma-separated list of
+project keys. The server still applies `JIRA_PROJECTS_FILTER`, even if you
+pass an empty string.
 
-### Overdue Issues
-```
-due < now() AND resolution = EMPTY ORDER BY due ASC
-```
+## Choose fields
 
-### Cross-Project Search
-```
-project IN ("PROJ", "DEVOPS", "INFRA") AND status = "In Progress"
-```
+Use `jira_search_fields` with `{"keyword":"story points"}` to find the field ID
+on your site. Add the ID to `fields`, for example `summary,customfield_10016`.
+Set `use_display_names` to `true` for readable custom field names in the results.
 
-### Text Search Across Fields
-```
-text ~ "database migration" ORDER BY relevance DESC
-```
+## Get the next page
 
-## Tips
+Keep the same query and sort order. The default `limit` is 10. The server can
+lower it with `ATLASSIAN_MAX_PAGINATION_LIMIT`.
 
-<Tip>
-Always include `ORDER BY` in your queries for deterministic, predictable results.
-</Tip>
-
-<Tip>
-Use relative dates (`"-7d"`, `"-1w"`, `"-1M"`) instead of absolute dates for reusable queries.
-</Tip>
-
-<Warning>
-Some JQL functions like `issueHistory()` are Cloud-only. Check your Jira version's documentation for supported functions.
-</Warning>
+- **Cloud** returns `total: -1` when the count is unknown. Pass the response's
+  `next_page_token` as `page_token` on the next call. Stop when the token is
+  absent. Cloud ignores `start_at`.
+- **Server/Data Center** returns up to 50 issues per call. Start at
+  `start_at: 0` and increase it by the number of issues returned. Stop when
+  you reach the total or receive an empty page.

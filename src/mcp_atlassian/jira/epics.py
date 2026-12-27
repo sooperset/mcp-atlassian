@@ -4,6 +4,8 @@ import logging
 from collections import Counter
 from typing import Any
 
+from requests import HTTPError
+
 from ..exceptions import MCPAtlassianAuthenticationError
 from ..models.jira import JiraIssue, JiraSearchResult
 from ..utils.pagination import clamp_limit
@@ -97,20 +99,6 @@ class EpicsMixin(
                         field_ids["epic_color"] = field_id
                         logger.debug(
                             f"Discovered possible Epic Color field from existing Epic: {field_id}"
-                        )
-                # Look for fields that might be used for Epic Link
-                elif value is not None and "epic_link" not in field_ids:
-                    # Epic Link typically references another issue key or ID
-                    try:
-                        # Sometimes the value itself is a string containing a key
-                        if isinstance(value, str) and "-" in value and len(value) < 20:
-                            field_ids["epic_link"] = field_id
-                            logger.debug(
-                                f"Discovered possible Epic Link field from existing Epic: {field_id}"
-                            )
-                    except Exception as e:
-                        logger.debug(
-                            f"Error analyzing potential Epic Link field: {str(e)}"
                         )
 
             logger.debug(
@@ -338,7 +326,7 @@ class EpicsMixin(
             JiraIssue: The updated issue
 
         Raises:
-            ValueError: If the epic_key is not an actual epic
+            ValueError: If the target is not an epic or Jira cannot confirm the link
             Exception: If there is an error linking the issue to the epic
         """
         try:
@@ -363,94 +351,43 @@ class EpicsMixin(
                 error_msg = f"Error linking issue to epic: {epic_key} is not an Epic"
                 raise ValueError(error_msg)
 
-            # Get the dynamic field IDs for this Jira instance
-            field_ids = self.get_field_ids_to_epic()
+            # A guessed custom field can store the key without linking the issue.
+            link = self.get_field_ids_to_epic().get("epic_link")
+            candidates = ["parent"]
+            if link and link != "parent":
+                candidates.insert(1 if self.config.is_cloud else 0, link)
 
-            # Try the parent field first (if discovered or natively supported)
-            if "parent" in field_ids or "parent" not in field_ids:
+            for field in candidates:
+                value = {"key": epic_key} if field == "parent" else epic_key
                 try:
-                    fields = {"parent": {"key": epic_key}}
-                    self.jira.update_issue(
-                        issue_key=path_segment(issue_key), update={"fields": fields}
-                    )
-                    logger.info(
-                        f"Successfully linked {issue_key} to {epic_key} using parent field"
-                    )
-                    return self.get_issue(issue_key)
-                except Exception as e:
-                    logger.info(
-                        f"Couldn't link using parent field: {str(e)}. Trying discovered fields..."
-                    )
-
-            # Try using the discovered Epic Link field
-            if "epic_link" in field_ids:
-                try:
-                    epic_link_fields: dict[str, str] = {
-                        field_ids["epic_link"]: epic_key
-                    }
                     self.jira.update_issue(
                         issue_key=path_segment(issue_key),
-                        update={"fields": epic_link_fields},
+                        update={"fields": {field: value}},
                     )
-                    logger.info(
-                        f"Successfully linked {issue_key} to {epic_key} using discovered epic_link field: {field_ids['epic_link']}"
-                    )
-                    return self.get_issue(issue_key)
-                except Exception as e:
-                    logger.info(
-                        f"Couldn't link using discovered epic_link field: {str(e)}. Trying fallback methods..."
-                    )
-
-            # Fallback to common custom fields if dynamic discovery didn't work
-            custom_field_attempts: list[dict[str, str]] = [
-                {"customfield_10014": epic_key},  # Common in Jira Cloud
-                {"customfield_10008": epic_key},  # Common in Jira Server
-                {"customfield_10000": epic_key},  # Also common
-                {"customfield_11703": epic_key},  # Known from previous error
-                {"epic_link": epic_key},  # Sometimes used
-            ]
-
-            for fields in custom_field_attempts:
-                try:
-                    self.jira.update_issue(
-                        issue_key=path_segment(issue_key), update={"fields": fields}
-                    )
-                    field_id = list(fields.keys())[0]
-                    logger.info(
-                        f"Successfully linked {issue_key} to {epic_key} using field: {field_id}"
-                    )
-
-                    # If we get here, it worked - update our cached field ID
-                    if self._field_ids_cache is None:
-                        self._field_ids_cache = []
-                    self._field_ids_cache.append({"id": field_id, "name": "epic_link"})
-                    return self.get_issue(issue_key)
-                except Exception as e:
-                    logger.info(f"Couldn't link using fields {fields}: {str(e)}")
+                except HTTPError as exc:
+                    if exc.response is None or exc.response.status_code != 400:
+                        raise
+                    logger.info("Jira rejected epic field %s", field)
                     continue
 
-            # Method 2: Try to use direct issue linking (relates to, etc.)
-            try:
-                logger.info(
-                    f"Attempting to create issue link between {issue_key} and {epic_key}"
-                )
-                link_data = {
-                    "type": {"name": "Relates to"},
-                    "inwardIssue": {"key": issue_key},
-                    "outwardIssue": {"key": epic_key},
-                }
-                self.jira.create_issue_link(link_data)
-                logger.info(
-                    f"Created relationship link between {issue_key} and {epic_key}"
-                )
-                return self.get_issue(issue_key)
-            except Exception as link_error:
-                logger.error(f"Error creating issue link: {str(link_error)}")
+                # Jira may accept a write and leave the field untouched.
+                # A read failure must not trigger another write.
+                refreshed = self.jira.get_issue(path_segment(issue_key), fields=field)
+                saved = refreshed.get("fields") if isinstance(refreshed, dict) else None
+                if not isinstance(saved, dict):
+                    break
+                actual = saved.get(field)
+                if isinstance(actual, dict):
+                    actual = actual.get("key")
+                if actual and actual == (epic.get("key") or epic_key):
+                    return self.get_issue(issue_key)
+                break
 
-            # If we get here, none of our attempts worked
-            raise ValueError(
-                f"Could not link issue {issue_key} to epic {epic_key}. Your Jira instance might use a different field for epic links."
+            error_msg = (
+                f"Could not link issue {issue_key} to epic {epic_key}. "
+                "Jira did not confirm the requested epic association."
             )
+            raise ValueError(error_msg)
 
         except ValueError:
             # Re-raise ValueError as is
@@ -742,12 +679,7 @@ class EpicsMixin(
                             logger.info(
                                 f"Successfully found {len(result.issues)} issues for epic {epic_key} using field ID {field_id}"
                             )
-                            # Cache this successful field ID for future use
-                            if self._field_ids_cache is None:
-                                self._field_ids_cache = []
-                            self._field_ids_cache.append(
-                                {"id": field_id, "name": "epic_link"}
-                            )
+                            # A search hit cannot identify a writable Epic Link field.
                             return result, jql
                     except MCPAtlassianAuthenticationError:
                         raise

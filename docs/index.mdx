@@ -1,39 +1,21 @@
 ---
-title: "MCP Atlassian"
-description: "Connect AI assistants to Jira and Confluence — search, create, update issues and pages via MCP"
+title: "Connect Jira and Confluence"
+description: "Set up a local MCP server for one or both products and try your first search."
 ---
 
-Model Context Protocol (MCP) server for Atlassian products (Confluence and Jira). Supports both Cloud and Server/Data Center deployments.
+Paste this sentence into Claude Code, Codex, Cursor or another agent that can run commands on your computer.
 
-<CardGroup cols={2}>
-  <Card title="Quick Start" icon="rocket" href="/docs/installation">
-    Get started in 5 minutes with uvx
-  </Card>
-  <Card title="Authentication" icon="key" href="/docs/authentication">
-    Set up API tokens, PATs, or OAuth 2.0
-  </Card>
-  <Card title="Tools Reference" icon="wrench" href="/docs/tools-reference">
-    Browse all available Jira and Confluence tools
-  </Card>
-  <Card title="Configuration" icon="gear" href="/docs/configuration">
-    IDE setup and environment variables
-  </Card>
-</CardGroup>
+```text wrap
+Set up mcp-atlassian for me by following https://mcp-atlassian.soomiles.com/docs/agent-setup.md
+```
 
-## Example Usage
+Give the agent your site address. Paste each token into the private settings file it creates. Keep it out of chat. You can [read the instructions first](/docs/agent-setup) or [set up the server yourself](/docs/installation).
 
-Ask your AI assistant to:
+## Try a search
 
-- **"Find issues assigned to me in PROJ project"**
-- **"Search Confluence for onboarding docs"**
-- **"Create a bug ticket for the login issue"**
-- **"Update the status of PROJ-123 to Done"**
+Restart your client or open a new session. Ask “Which open Jira issues are assigned to me?” or “Find the onboarding guide in Confluence.” Open a result and check that it belongs to your site.
 
-## Compatibility
-
-| Product | Deployment | Support |
-|---------|------------|---------|
-| Confluence | Cloud | Fully supported |
-| Confluence | Server/Data Center | Supported (v6.0+) |
-| Jira | Cloud | Fully supported |
-| Jira | Server/Data Center | Supported (v8.14+) |
+- If the connection fails, [check your settings](/docs/troubleshooting).
+- To control what the agent can change, [choose tools and access](/docs/configuration#tool-filtering).
+- To connect several users, [set up HTTP with per-user credentials](/docs/http-transport).
+- If you already run the server, [review the upgrade notes](/docs/migration-v1).

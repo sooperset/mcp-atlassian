@@ -51,6 +51,7 @@ class CloudInstanceInfo:
     test_page_id: str = ""
     oauth_access_token: str = ""
     oauth_cloud_id: str = ""
+    cloud_id: str = ""
 
     @classmethod
     def from_env(cls) -> CloudInstanceInfo:
@@ -134,7 +135,7 @@ def _check_cloud_health(info: CloudInstanceInfo) -> bool:
 
     try:
         resp = requests.get(
-            f"{info.confluence_url}/rest/api/space",
+            f"{info.confluence_url}/api/v2/spaces",
             params={"limit": "1"},
             auth=(info.username, info.api_token),
             timeout=15,
@@ -187,41 +188,54 @@ def _find_or_create_test_issue(info: CloudInstanceInfo) -> Any:
     return resp.json()["key"]
 
 
-def _find_or_create_test_page(info: CloudInstanceInfo) -> Any:
-    """Find existing Cloud E2E test page or create one."""
+def _space_id(info: CloudInstanceInfo) -> str:
+    """Resolve the configured space before creating any Cloud fixtures."""
     resp = requests.get(
-        f"{info.confluence_url}/rest/api/content",
-        params={
-            "spaceKey": info.space_key,
-            "title": "Cloud E2E Test Page",
-            "limit": "1",
-        },
+        f"{info.confluence_url}/api/v2/spaces",
+        params={"keys": info.space_key},
         auth=(info.username, info.api_token),
         timeout=30,
     )
     resp.raise_for_status()
-    data = resp.json()
-    if data.get("size", 0) > 0:
-        return data["results"][0]["id"]
+    for space in resp.json()["results"]:
+        if space["key"] == info.space_key:
+            return str(space["id"])
+    raise ValueError("Cloud test space not found")
 
+
+def _create_page(info: CloudInstanceInfo, space_id: str, title: str, body: str) -> str:
     resp = requests.post(
-        f"{info.confluence_url}/rest/api/content",
+        f"{info.confluence_url}/api/v2/pages",
         json={
-            "type": "page",
-            "title": "Cloud E2E Test Page",
-            "space": {"key": info.space_key},
-            "body": {
-                "storage": {
-                    "value": "<p>Auto-created for Cloud E2E testing.</p>",
-                    "representation": "storage",
-                }
-            },
+            "status": "current",
+            "title": title,
+            "spaceId": space_id,
+            "body": {"value": body, "representation": "storage"},
         },
         auth=(info.username, info.api_token),
         timeout=30,
     )
     resp.raise_for_status()
-    return resp.json()["id"]
+    return str(resp.json()["id"])
+
+
+def _find_or_create_test_page(info: CloudInstanceInfo) -> str:
+    """Find existing Cloud E2E test page or create one."""
+    space_id = _space_id(info)
+    title = "Cloud E2E Test Page"
+    resp = requests.get(
+        f"{info.confluence_url}/api/v2/pages",
+        params={"space-id": space_id, "title": title, "limit": "1"},
+        auth=(info.username, info.api_token),
+        timeout=30,
+    )
+    resp.raise_for_status()
+    pages = resp.json()["results"]
+    if pages:
+        return str(pages[0]["id"])
+    return _create_page(
+        info, space_id, title, "<p>Auto-created for Cloud E2E testing.</p>"
+    )
 
 
 # 1x1 red PNG (67 bytes) — minimal valid image for attachment tests
@@ -282,24 +296,9 @@ def _create_image_test_page(info: CloudInstanceInfo) -> str:
         '<ac:image><ri:attachment ri:filename="test.png"/></ac:image>'
         "<p>Text after image</p>"
     )
-    resp = requests.post(
-        f"{info.confluence_url}/rest/api/content",
-        json={
-            "type": "page",
-            "title": f"Cloud E2E Image Test {uid}",
-            "space": {"key": info.space_key},
-            "body": {
-                "storage": {
-                    "value": storage_body,
-                    "representation": "storage",
-                }
-            },
-        },
-        auth=(info.username, info.api_token),
-        timeout=30,
+    page_id = _create_page(
+        info, _space_id(info), f"Cloud E2E Image Test {uid}", storage_body
     )
-    resp.raise_for_status()
-    page_id = resp.json()["id"]
 
     # Upload image attachment
     requests.post(
@@ -317,7 +316,7 @@ def _delete_page(info: CloudInstanceInfo, page_id: str) -> None:
     """Delete a Confluence Cloud page (best-effort)."""
     try:
         requests.delete(
-            f"{info.confluence_url}/rest/api/content/{page_id}",
+            f"{info.confluence_url}/api/v2/pages/{page_id}",
             auth=(info.username, info.api_token),
             timeout=15,
         )
@@ -348,6 +347,16 @@ def _make_jira_byo_oauth_config(info: CloudInstanceInfo) -> JiraConfig:
     )
 
 
+def _make_jira_cloud_id_config(info: CloudInstanceInfo) -> JiraConfig:
+    return JiraConfig(
+        url=info.jira_url,
+        auth_type="basic",
+        username=info.username,
+        api_token=info.api_token,
+        cloud_id=info.cloud_id,
+    )
+
+
 def _make_confluence_basic_config(
     info: CloudInstanceInfo,
 ) -> ConfluenceConfig:
@@ -369,6 +378,18 @@ def _make_confluence_byo_oauth_config(
             access_token=info.oauth_access_token,
             cloud_id=info.oauth_cloud_id,
         ),
+    )
+
+
+def _make_confluence_cloud_id_config(
+    info: CloudInstanceInfo,
+) -> ConfluenceConfig:
+    return ConfluenceConfig(
+        url=info.confluence_url,
+        auth_type="basic",
+        username=info.username,
+        api_token=info.api_token,
+        cloud_id=info.cloud_id,
     )
 
 
@@ -396,6 +417,15 @@ def cloud_instance() -> CloudInstanceInfo:
     if not _check_cloud_health(info):
         pytest.skip("Cloud instances not reachable or credentials invalid")
 
+    tenant_info = requests.get(
+        f"{info.jira_url.rstrip('/')}/_edge/tenant_info",
+        timeout=15,
+    )
+    tenant_info.raise_for_status()
+    info.cloud_id = str(tenant_info.json().get("cloudId", ""))
+    if not info.cloud_id:
+        raise RuntimeError("Cloud tenant info response did not include cloudId")
+
     info.test_issue_key = _find_or_create_test_issue(info)
     info.test_page_id = _find_or_create_test_page(info)
 
@@ -414,13 +444,19 @@ def auth_variants(
 ) -> list[AuthVariant]:
     """Session-scoped list of auth variants to test.
 
-    Always includes basic. Adds byo_oauth if OAuth env vars present.
+    Always includes direct basic auth and Cloud-ID gateway basic auth. Adds
+    byo_oauth if OAuth env vars are present.
     """
     variants = [
         AuthVariant(
             name="basic",
             jira_config=_make_jira_basic_config(cloud_instance),
             confluence_config=_make_confluence_basic_config(cloud_instance),
+        ),
+        AuthVariant(
+            name="cloud_id_gateway",
+            jira_config=_make_jira_cloud_id_config(cloud_instance),
+            confluence_config=_make_confluence_cloud_id_config(cloud_instance),
         ),
     ]
 

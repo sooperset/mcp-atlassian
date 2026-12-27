@@ -26,7 +26,8 @@ class TestAnalyticsMixin:
         mixin = MagicMock(spec=AnalyticsMixin)
         mixin.config = mock_config
         mixin.confluence = MagicMock()
-        mixin.v2_adapter = None
+        mixin._v2_adapter = MagicMock()
+        mixin._v1_rest_base_url = lambda: mixin.confluence.url
 
         # Bind the real methods
         mixin.get_page_views = lambda *args, **kwargs: AnalyticsMixin.get_page_views(
@@ -44,6 +45,7 @@ class TestAnalyticsMixin:
     def test_get_page_views_cloud_only(self, analytics_mixin):
         """Test that get_page_views requires Cloud instance."""
         analytics_mixin.config.is_cloud = False
+        analytics_mixin._v2_adapter = None
 
         with pytest.raises(ValueError) as exc_info:
             analytics_mixin.get_page_views("123456")
@@ -53,7 +55,7 @@ class TestAnalyticsMixin:
     def test_get_page_views_basic(self, analytics_mixin):
         """Test basic page views retrieval."""
         # Mock page title fetch
-        analytics_mixin.confluence.get_page_by_id.return_value = {"title": "Test Page"}
+        analytics_mixin._v2_adapter.get_page.return_value = {"title": "Test Page"}
 
         # Mock views API response
         mock_response = MagicMock()
@@ -70,7 +72,7 @@ class TestAnalyticsMixin:
 
     def test_get_page_views_with_last_seen(self, analytics_mixin):
         """Test page views with last seen timestamp."""
-        analytics_mixin.confluence.get_page_by_id.return_value = {"title": "Test Page"}
+        analytics_mixin._v2_adapter.get_page.return_value = {"title": "Test Page"}
 
         mock_response = MagicMock()
         mock_response.json.return_value = {
@@ -97,11 +99,11 @@ class TestAnalyticsMixin:
         assert result.page_id == "123456"
         assert result.page_title is None
         assert result.total_views == 25
-        analytics_mixin.confluence.get_page_by_id.assert_not_called()
+        analytics_mixin._v2_adapter.get_page.assert_not_called()
 
     def test_get_page_views_http_error_non_auth(self, analytics_mixin):
-        """Test that non-auth HTTP errors return zero views."""
-        analytics_mixin.confluence.get_page_by_id.return_value = {"title": "Test Page"}
+        """An unavailable count must not be presented as a measured zero."""
+        analytics_mixin._v2_adapter.get_page.return_value = {"title": "Test Page"}
 
         # Create HTTPError with 404 status
         mock_response = MagicMock()
@@ -109,13 +111,18 @@ class TestAnalyticsMixin:
         http_error = HTTPError(response=mock_response)
         analytics_mixin.confluence._session.get.side_effect = http_error
 
-        result = analytics_mixin.get_page_views("123456")
+        with pytest.raises(HTTPError) as caught:
+            analytics_mixin.get_page_views("123456")
+        assert caught.value is http_error
 
-        assert result.total_views == 0
+    def test_get_page_views_missing_count(self, analytics_mixin):
+        analytics_mixin.confluence._session.get.return_value.json.return_value = {}
+        with pytest.raises(ValueError, match="count"):
+            analytics_mixin.get_page_views("123456", include_title=False)
 
     def test_get_page_views_http_error_auth_propagated(self, analytics_mixin):
         """Test that auth errors (401/403) are propagated."""
-        analytics_mixin.confluence.get_page_by_id.return_value = {"title": "Test Page"}
+        analytics_mixin._v2_adapter.get_page.return_value = {"title": "Test Page"}
 
         # Create HTTPError with 401 status
         mock_response = MagicMock()
@@ -128,7 +135,7 @@ class TestAnalyticsMixin:
 
     def test_batch_get_page_views(self, analytics_mixin):
         """Test batch page views retrieval."""
-        analytics_mixin.confluence.get_page_by_id.return_value = {"title": "Test Page"}
+        analytics_mixin._v2_adapter.get_page.return_value = {"title": "Test Page"}
 
         mock_response = MagicMock()
         mock_response.json.return_value = {"count": 10}
@@ -152,24 +159,27 @@ class TestAnalyticsMixin:
             if "222" in url:
                 response = MagicMock()
                 response.status_code = 404
-                raise HTTPError(response=response)
+                raise HTTPError("Not found", response=response)
             response = MagicMock()
-            response.json.return_value = {"count": 10}
+            response.json.return_value = {"count": 0 if "111" in url else 10}
             response.raise_for_status = MagicMock()
             return response
 
-        analytics_mixin.confluence.get_page_by_id.return_value = {"title": "Test Page"}
+        analytics_mixin._v2_adapter.get_page.return_value = {"title": "Test Page"}
         analytics_mixin.confluence._session.get.side_effect = mock_get_views
 
         result = analytics_mixin.batch_get_page_views(
             ["111", "222", "333"], include_title=False
         )
 
-        # Non-auth errors should return zero views, not be counted as errors
         assert result.total_count == 3
-        # Page 222 returns 0 views instead of error
-        assert result.success_count == 3
-        assert result.error_count == 0
+        assert result.success_count == 2
+        assert result.error_count == 1
+        assert [(page.page_id, page.total_views) for page in result.pages] == [
+            ("111", 0),
+            ("333", 10),
+        ]
+        assert result.errors == [{"page_id": "222", "error": "Not found"}]
 
     def test_no_double_wiki_prefix_in_direct_api(self, analytics_mixin):
         """Regression: _get_page_views_direct must not duplicate /wiki (#962)."""

@@ -5,9 +5,9 @@ description: "List page templates and create pages from them"
 
 ### List Page Templates
 
-List Confluence page content templates.
+`confluence_list_page_templates`
 
-**Parameters:**
+List Confluence page content templates.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -22,9 +22,9 @@ This tool is only available for Confluence Cloud. Calling it on Server/Data Cent
 
 ### Get Page Template
 
-Get a Cloud page template by ID, including its storage-format body.
+`confluence_get_page_template`
 
-**Parameters:**
+Get a Cloud page template by ID, including its storage-format body.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -38,11 +38,9 @@ This tool is only available for Confluence Cloud. Calling it on Server/Data Cent
 
 ### Create Page from Template
 
+`confluence_create_page_from_template` (write, disabled by `READ_ONLY_MODE=true`)
+
 Create a new Cloud page pre-populated with a template's body.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

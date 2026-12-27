@@ -1,7 +1,24 @@
 import io
 import logging
+from collections.abc import Iterator
+
+import pytest
 
 from mcp_atlassian.utils.logging import setup_logging
+
+
+@pytest.fixture(autouse=True)
+def _restore_logging() -> Iterator[None]:
+    """Leaked DEBUG logging triggers real auth probes in later client tests."""
+    root = logging.getLogger()
+    handlers = root.handlers.copy()
+    names = ("mcp-atlassian", "mcp.server", "mcp.server.lowlevel.server", "mcp-jira")
+    loggers = [root, *(logging.getLogger(name) for name in names)]
+    levels = {logger: logger.level for logger in loggers}
+    yield
+    root.handlers[:] = handlers
+    for logger, level in levels.items():
+        logger.setLevel(level)
 
 
 def test_setup_logging_default_level():

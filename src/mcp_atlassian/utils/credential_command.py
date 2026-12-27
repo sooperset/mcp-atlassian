@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import threading
 
+from mcp_atlassian.utils.env import get_cloud_id_from_env
 from mcp_atlassian.utils.urls import is_atlassian_cloud_url
 
 logger = logging.getLogger("mcp-atlassian.utils.credential_command")
@@ -135,7 +136,7 @@ class CredentialCommandResolver:
 
         prefix = service.upper()
         url = os.getenv(f"{prefix}_URL")
-        if not url:
+        if not url and not get_cloud_id_from_env(service):
             return False
 
         username = os.getenv(f"{prefix}_USERNAME")
@@ -146,7 +147,8 @@ class CredentialCommandResolver:
             os.getenv(f"{prefix}_PERSONAL_TOKEN_COMMAND")
         ) and not bool(os.getenv(f"{prefix}_PERSONAL_TOKEN"))
 
-        if is_atlassian_cloud_url(url):
+        # Only a Cloud ID can stand in for the URL.
+        if not url or is_atlassian_cloud_url(url):
             return bool(username and api_token_is_deferred)
         return personal_token_is_deferred or bool(username and api_token_is_deferred)
 

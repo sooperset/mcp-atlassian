@@ -175,45 +175,26 @@ def get_enabled_toolsets() -> set[str]:
     Supports keywords 'all' (all 25 toolsets) and 'default' (6 defaults),
     plus comma-separated specific toolset names. Case-insensitive for keywords.
 
-    When TOOLSETS is unset or empty, returns all toolsets with a deprecation
-    warning. In v0.22.0 the default will change to DEFAULT_TOOLSETS (6 core).
-    Set ``TOOLSETS=all`` explicitly to preserve current behavior.
+    Unset or blank values enable all toolsets. The explicit 'default' keyword
+    restricts calls to the core toolsets.
 
     Returns:
         A set of valid toolset names. Defaults to all toolsets when unset.
-        Unknown names are silently dropped with a warning. If only unknown
+        Unknown names are skipped with a warning. If only unknown
         names are given, returns an empty set (fail-closed).
 
     Examples:
-        TOOLSETS unset -> all 25 toolsets (with deprecation warning)
-        TOOLSETS="" -> all 25 toolsets (with deprecation warning)
+        TOOLSETS unset -> all 25 toolsets
+        TOOLSETS="" -> all 25 toolsets
         TOOLSETS="all" -> all 25 names
         TOOLSETS="default" -> 6 default names
         TOOLSETS="default,jira_agile" -> defaults + jira_agile
         TOOLSETS="typo_name" -> set() (fail-closed)
     """
-    toolsets_str = os.getenv("TOOLSETS")
-    if not toolsets_str:
-        logger.info("TOOLSETS not set — all toolsets enabled.")
-        logger.warning(
-            "TOOLSETS is not set — currently defaults to all toolsets. "
-            "In v0.22.0, the default will change to 6 core toolsets only. "
-            "Set TOOLSETS=all explicitly to preserve current behavior."
-        )
-        return set(ALL_TOOLSETS.keys())
-
-    # Split by comma and strip whitespace, filter empty tokens
-    tokens = [t.strip() for t in toolsets_str.split(",")]
-    tokens = [t for t in tokens if t]
-
+    tokens = [t.strip() for t in os.getenv("TOOLSETS", "").split(",") if t.strip()]
     if not tokens:
-        logger.info("TOOLSETS empty — all toolsets enabled.")
-        logger.warning(
-            "TOOLSETS is not set — currently defaults to all toolsets. "
-            "In v0.22.0, the default will change to 6 core toolsets only. "
-            "Set TOOLSETS=all explicitly to preserve current behavior."
-        )
-        return set(ALL_TOOLSETS.keys())
+        logger.info("TOOLSETS is unset or empty. All toolsets are enabled.")
+        return set(ALL_TOOLSETS)
 
     result: set[str] = set()
 

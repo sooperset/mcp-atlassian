@@ -1,0 +1,4 @@
+parameters:
+  attachment_id: "Check the filename and ID in `confluence_get_attachments` before deleting the file."
+notes: |
+  Deletion affects all versions of the attachment. Save a copy first if you need one. A refused deletion returns a tool error. Check whether the attachment still exists before retrying.

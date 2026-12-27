@@ -24,8 +24,26 @@ class TestLabelsMixin:
             # Copy the necessary attributes from our mocked client
             mixin.confluence = confluence_client.confluence
             mixin.config = confluence_client.config
+            mixin.config.url = "https://confluence.example.com"
             mixin.preprocessor = confluence_client.preprocessor
             return mixin
+
+    def test_dc_labels_follow_next(self, labels_mixin: LabelsMixin) -> None:
+        get = labels_mixin.confluence.get_page_labels
+        get.side_effect = [
+            {"results": [{"name": "first"}], "_links": {"next": "?start=1"}},
+            {"results": [{"name": "second"}]},
+        ]
+        labels = labels_mixin.get_page_labels("123")
+        assert [label.name for label in labels] == ["first", "second"]
+        assert get.call_args.kwargs["start"] == 1
+
+    def test_dc_labels_stop_on_repeated_link(self, labels_mixin: LabelsMixin) -> None:
+        get = labels_mixin.confluence.get_page_labels
+        get.return_value = {"results": [{"name": "a"}], "_links": {"next": "?start=1"}}
+        with pytest.raises(Exception, match="pagination did not advance"):
+            labels_mixin.get_page_labels("123")
+        assert get.call_count == 2
 
     def test_get_page_labels_success(self, labels_mixin):
         """Test get_page_labels with success response."""
@@ -152,7 +170,7 @@ class TestLabelsMixinCloudOAuth:
     def test_get_page_labels_uses_v2_on_cloud_oauth(self, oauth_labels_mixin):
         """The v2 adapter is used and the v1 library call is never made."""
         with patch(
-            "mcp_atlassian.confluence.labels.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as adapter_class:
             adapter = MagicMock()
             adapter.get_page_labels.return_value = {
@@ -180,7 +198,7 @@ class TestLabelsMixinCloudOAuth:
     def test_add_page_label_reads_back_through_v2(self, oauth_labels_mixin):
         """The v1 write still works on the gateway; the read-back uses v2."""
         with patch(
-            "mcp_atlassian.confluence.labels.ConfluenceV2Adapter"
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
         ) as adapter_class:
             adapter = MagicMock()
             adapter.get_page_labels.return_value = {

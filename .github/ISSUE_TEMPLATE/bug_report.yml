@@ -1,122 +1,77 @@
-name: "\U0001F41B Bug Report"
-description: Create a report to help us improve mcp-atlassian
+name: Bug report
+description: Report a problem you can reproduce.
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to fill out this bug report! Please provide as much detail as possible.
-  - type: checkboxes
-    id: prerequisites
+        [Report vulnerabilities privately](https://github.com/sooperset/mcp-atlassian/security/advisories/new).
+        Remove credentials, cookies, private URLs and customer data from all examples and logs.
+  - type: input
+    id: version
     attributes:
-      label: Prerequisites
-      description: Please confirm the following before submitting the issue.
+      label: mcp-atlassian server version
+      description: Give the output of `mcp-atlassian --version`, the image tag or the source commit.
+    validations:
+      required: true
+  - type: input
+    id: atlassian-instance
+    attributes:
+      label: Atlassian product and deployment
+      description: For each product, give Cloud or the Server/Data Center edition and version.
+      placeholder: Jira Cloud and Confluence Data Center 9.2.1
+    validations:
+      required: true
+  - type: dropdown
+    id: auth
+    attributes:
+      label: Authentication method
+      description: Select all that apply. Never include a token or password.
+      multiple: true
       options:
-        - label: I have searched the [existing issues](https://github.com/sooperset/mcp-atlassian/issues) to make sure this bug has not already been reported.
-          required: true
-        - label: I have checked the [README](https://github.com/sooperset/mcp-atlassian/blob/main/README.md) for relevant information.
-          required: true
-  - type: textarea
-    id: description
+        - Basic with API token or password
+        - Personal access token (PAT)
+        - OAuth 2.0
+        - Other or unknown
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
     attributes:
-      label: Bug Description
-      description: A clear and concise description of what the bug is.
-      placeholder: "When I call the `jira_create_issue` tool with..., it fails with..."
+      label: MCP transport
+      options:
+        - stdio
+        - Streamable HTTP (streamable-http)
+        - Server-Sent Events (SSE)
+        - Unknown or startup failed
     validations:
       required: true
   - type: textarea
     id: steps-to-reproduce
     attributes:
-      label: Steps to Reproduce
-      description: Provide detailed steps to reproduce the behavior.
+      label: Minimal reproduction
+      description: Include the client, how you started the server and the smallest request that fails.
       placeholder: |
-        1. Start the server with command `...`
-        2. Send a `list_tools` request using `...`
-        3. Call the tool `xyz` with arguments `...`
-        4. See error `...`
+        1. Start the server with these options in this client.
+        2. Call this tool with these sample arguments.
     validations:
       required: true
   - type: textarea
     id: expected-behavior
     attributes:
-      label: Expected Behavior
-      description: A clear and concise description of what you expected to happen.
-      placeholder: "I expected the Jira issue to be created successfully and return its key."
+      label: What did you expect?
     validations:
       required: true
   - type: textarea
     id: actual-behavior
     attributes:
-      label: Actual Behavior
-      description: What actually happened? Include full error messages, logs (from the server and the client if possible), or screenshots.
-      placeholder: "The server returned an error message: '...' / The tool call returned an empty list."
-      render: shell
+      label: What happened instead?
+      description: Include the exact error or unexpected result and only the relevant, redacted log lines.
     validations:
       required: true
   - type: input
-    id: version
-    attributes:
-      label: mcp-atlassian Version
-      description: Which version of `mcp-atlassian` are you using? (Check `pip show mcp-atlassian` or `pyproject.toml`)
-      placeholder: "e.g., 0.6.5"
-    validations:
-      required: true
-  - type: dropdown
-    id: installation
-    attributes:
-      label: Installation Method
-      description: How did you install `mcp-atlassian`?
-      options:
-        - From PyPI (pip install mcp-atlassian / uv add mcp-atlassian)
-        - From source (git clone)
-        - Docker
-        - Other
-    validations:
-      required: true
-  - type: dropdown
-    id: os
-    attributes:
-      label: Operating System
-      description: What operating system are you using?
-      options:
-        - Windows
-        - macOS
-        - Linux (Specify distribution below if relevant)
-        - Other
-    validations:
-      required: true
-  - type: input
-    id: python-version
-    attributes:
-      label: Python Version
-      description: What version of Python are you using? (`python --version`)
-      placeholder: "e.g., 3.11.4"
-    validations:
-      required: true
-  - type: dropdown
-    id: atlassian-instance
-    attributes:
-      label: Atlassian Instance Type
-      description: Are you connecting to Atlassian Cloud or Server/Data Center?
-      multiple: true
-      options:
-        - Jira Cloud
-        - Jira Server / Data Center
-        - Confluence Cloud
-        - Confluence Server / Data Center
-    validations:
-      required: true
-  - type: input
-    id: client-app
-    attributes:
-      label: Client Application
-      description: What application/library are you using to interact with the MCP server? (This is important!)
-      placeholder: "e.g., Cursor, LangChain, custom script, Inspector Tool"
-    validations:
-      required: true
-  - type: textarea
     id: additional-context
     attributes:
-      label: Additional Context
-      description: Add any other context about the problem here (e.g., environment variables, network configuration like proxies, specific Jira/Confluence setup).
+      label: Other environment details
+      description: Include the installation method, OS, Python version or proxy if relevant.
