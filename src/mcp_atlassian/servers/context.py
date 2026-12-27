@@ -23,3 +23,4 @@ class MainAppContext:
     read_only: bool = False
     enabled_tools: list[str] | None = None
     enabled_toolsets: set[str] | None = None
+    compact_tool_list: bool = False
