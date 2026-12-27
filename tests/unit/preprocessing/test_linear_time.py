@@ -722,13 +722,16 @@ def _measure_growth(entry: str, expression: str, k: int) -> tuple[float, float]:
     # Alternate sizes so a burst of load reaches both.
     small_value, large_value = make(k), make(4 * k)
     small, large = [], []
+    started = time.perf_counter()
     for _ in range(5):
         small.append(timed(small_value))
-        if small[-1] * 4 > GROWTH_MAX_SECONDS:
-            large.append(float("inf"))
+        # One slow start is a busy runner, so let the next round try again.
+        if small[-1] * 4 < GROWTH_MAX_SECONDS:
+            large.append(timed(large_value))
+        # A slow runner has enough signal after fewer rounds.
+        if time.perf_counter() - started > GROWTH_MAX_SECONDS:
             break
-        large.append(timed(large_value))
-    return min(small), min(large)
+    return min(small), min(large, default=float("inf"))
 
 
 #: Each input is converted at ``k`` and ``4 * k``, five times each in
@@ -742,8 +745,10 @@ GROWTH_RATIO_LIMIT = 8.0
 GROWTH_NOISE_SECONDS = 0.2
 #: A large run longer than this fails, however it grew. The slowest linear
 #: case (headings after pipes) takes about 2 s for its larger input on a Linux
-#: CI runner. The hosted macOS Intel runner needs up to 7 s for inline HTML.
-GROWTH_MAX_SECONDS = 12.0
+#: CI runner. The hosted macOS Intel runner usually needs up to 7 s, but a
+#: slow one took 3.2 s for a smaller input, so 13 s for the larger one is still
+#: linear. The ratio above is what catches a return to quadratic work.
+GROWTH_MAX_SECONDS = 30.0
 
 
 def assert_grows_linearly(
