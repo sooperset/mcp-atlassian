@@ -72,7 +72,7 @@ SEARCH = MCPTool(
 )
 READ = MCPTool(
     name="run_read_tool",
-    description="Run a read-only operation by name with the arguments from search_tools.",
+    description="Run a read-only operation by name using the schema from search_tools.",
     inputSchema=_Run.model_json_schema(),
     annotations=ToolAnnotations(readOnlyHint=True),
 )
@@ -101,7 +101,9 @@ def helpers(tools: Sequence[Tool]) -> list[MCPTool]:
     """Offer only runners with permitted targets in this request."""
     available = {_runner(t) for t in tools}
     runners = [r for r in (READ, WRITE) if r.name in available]
-    return [SEARCH, *runners] if runners else []
+    if not runners:
+        return []
+    return [tool.model_copy(deep=True) for tool in (SEARCH, *runners)]
 
 
 async def search(
@@ -112,7 +114,8 @@ async def search(
     """Search this request's permitted tools by group, name or English keywords."""
     catalog = [t for t in tools if _runner(t)]
     if not catalog:
-        raise NotFoundError(f"Unknown tool: {SEARCH.name}")
+        message = f"Unknown tool: {SEARCH.name}"
+        raise NotFoundError(message)
     query = _Search.model_validate(arguments).query.strip().lower()
     groups = {tag for t in catalog if (tag := get_toolset_tag(t.tags))}
     matches: Sequence[Tool]
@@ -146,7 +149,8 @@ def resolve(
     """Build a normal call only for a currently permitted target of this kind."""
     call = _Run.model_validate(arguments)
     if not any(t.name == call.name and _runner(t) == runner for t in tools):
-        raise NotFoundError(f"Unknown tool: {call.name}")
+        message = f"Unknown tool: {call.name}"
+        raise NotFoundError(message)
     return CallToolRequest(
         params=CallToolRequestParams(name=call.name, arguments=call.arguments)
     )
