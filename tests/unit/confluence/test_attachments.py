@@ -2,6 +2,7 @@
 
 import io
 import json
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -15,6 +16,7 @@ from unittest.mock import (
 )
 
 import pytest
+import requests
 from mcp.types import EmbeddedResource, TextContent
 
 from mcp_atlassian.confluence.attachments import (
@@ -378,6 +380,7 @@ class TestAttachmentsMixin:
         then GET the existing attachment ID and POST to /child/attachment/{id}/data
         to create a new version.
         """
+        attachments_mixin.config.url = "https://confluence.example.com"
         filename = "test file & notes #1.txt"
         updated_attachment = {
             "id": "att12345",
@@ -508,8 +511,14 @@ class TestAttachmentsMixin:
 
     # Tests for upload_attachments method
 
-    def test_upload_attachments_success(self, attachments_mixin: AttachmentsMixin):
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net/wiki", "https://dc.example.com"]
+    )
+    def test_upload_attachments_success(
+        self, attachments_mixin: AttachmentsMixin, url: str
+    ) -> None:
         """Test successful upload of multiple attachments."""
+        attachments_mixin.config.url = url
         file_paths = [
             "/path/to/file1.txt",
             "/path/to/file2.pdf",
@@ -880,6 +889,7 @@ class TestAttachmentsMixin:
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test in-memory upload can update an existing attachment version."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         filename = "test file & notes #1.txt"
         updated_attachment = {
             "id": "att12345",
@@ -1207,22 +1217,24 @@ class TestAttachmentsMixin:
 
     # Tests for fetch_attachment_content method
 
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net", "https://dc.example.com/wiki"]
+    )
     def test_fetch_attachment_content_success(
-        self, attachments_mixin: AttachmentsMixin
-    ):
+        self, attachments_mixin: AttachmentsMixin, url: str
+    ) -> None:
         """Test successful in-memory attachment fetch returns bytes."""
+        attachments_mixin.config.url = url
         mock_response = Mock()
         mock_response.raise_for_status.return_value = None
         mock_response.iter_content.return_value = [b"hello ", b"world"]
         attachments_mixin.confluence._session.get.return_value = mock_response
 
-        result = attachments_mixin.fetch_attachment_content(
-            "https://example.atlassian.net/download/att123"
-        )
+        result = attachments_mixin.fetch_attachment_content(f"{url}/download/att123")
 
         assert result == b"hello world"
         attachments_mixin.confluence._session.get.assert_called_once_with(
-            "https://example.atlassian.net/download/att123", stream=True
+            f"{url}/download/att123", stream=True
         )
         mock_response.close.assert_called_once()
 
@@ -1287,6 +1299,78 @@ class TestAttachmentsMixin:
             "https://example.atlassian.net/download/att123"
         )
         assert result is None
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            # Final URL after the redirect to a signed media URL.
+            requests.HTTPError(
+                "403 Client Error: Forbidden for url: "
+                "https://api.media.atlassian.com/file/abc/binary"
+                "?token=SECRET-MEDIA-JWT&client=x"
+            ),
+            # urllib3 connection errors carry the path and query, no host.
+            requests.ConnectionError(
+                "HTTPSConnectionPool(host='api.media.atlassian.com', port=443): "
+                "Max retries exceeded with url: "
+                "/file/abc/binary?token=SECRET-MEDIA-JWT&client=x "
+                "(Caused by NewConnectionError('connection refused'))"
+            ),
+        ],
+        ids=["http_error", "connection_error"],
+    )
+    def test_fetch_and_download_error_logs_omit_signed_query(
+        self,
+        attachments_mixin: AttachmentsMixin,
+        caplog: pytest.LogCaptureFixture,
+        tmp_path: Path,
+        error: Exception,
+    ) -> None:
+        """Errors must not log a URL's query: it can hold a signed token."""
+        url = (
+            "https://example.atlassian.net/download/attachments/1/a.png"
+            "?version=1&api=v2"
+        )
+        mock_response = Mock()
+        mock_response.raise_for_status.side_effect = error
+        attachments_mixin.confluence._session.get.return_value = mock_response
+
+        # Each handler is checked on its own records, so one passing cannot
+        # cover for the other.
+        for call, failed, error_prefix in [
+            (
+                lambda: attachments_mixin.fetch_attachment_content(url),
+                None,
+                "Error fetching attachment: ",
+            ),
+            (
+                lambda: attachments_mixin.download_attachment(
+                    url, str(tmp_path / "a.png")
+                ),
+                False,
+                "Error downloading attachment: ",
+            ),
+        ]:
+            caplog.clear()
+            with (
+                patch("mcp_atlassian.confluence.attachments.validate_safe_path"),
+                caplog.at_level(logging.INFO),
+            ):
+                assert call() is failed
+
+            error_records = [
+                r.getMessage()
+                for r in caplog.records
+                if r.getMessage().startswith(error_prefix)
+            ]
+            assert len(error_records) == 1, caplog.text
+            assert "/file/abc/binary" in error_records[0]
+            assert "SECRET-MEDIA-JWT" not in caplog.text
+            assert "version=1" not in caplog.text
+            assert (
+                "https://example.atlassian.net:443/download/attachments/1/a.png"
+                in caplog.text
+            )
 
     def test_fetch_attachment_content_streaming(
         self, attachments_mixin: AttachmentsMixin
@@ -1564,8 +1648,27 @@ class TestAttachmentsMixin:
 
     # Tests for get_content_attachments method
 
+    def test_dc_attachment_filters_before_pagination(
+        self, attachments_mixin: AttachmentsMixin
+    ) -> None:
+        attachments_mixin.config.url = "https://confluence.example.com"
+        get = attachments_mixin.confluence.get_attachments_from_content
+        get.return_value = {
+            "size": 1,
+            "results": [{"title": "a.png", "extensions": {"mediaType": "image/png"}}],
+        }
+        result = attachments_mixin.get_content_attachments(
+            "123", start=3, limit=1, filename="a.png", media_type="image/png"
+        )
+
+        get.assert_called_once_with(
+            "123", start=3, limit=1, filename="a.png", media_type="image/png"
+        )
+        assert result["attachments"] == get.return_value["results"]
+
     def test_get_content_attachments_success(self, attachments_mixin: AttachmentsMixin):
         """Test successful retrieval of content attachments."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         # Mock the Confluence API response
         mock_api_response = {
             "results": [
@@ -1599,13 +1702,38 @@ class TestAttachmentsMixin:
         assert len(result["attachments"]) == 2
         assert result["total"] == 2
         attachments_mixin.confluence.get_attachments_from_content.assert_called_once_with(
-            "123456", start=0, limit=50
+            "123456", start=0, limit=50, filename=None, media_type=None
         )
+
+    def test_dc_attachment_media_filter(
+        self, attachments_mixin: AttachmentsMixin
+    ) -> None:
+        """Filter before paging and keep nested v1 and flat MIME values."""
+        attachments_mixin.config.url = "https://confluence.example.com"
+        get = attachments_mixin.confluence.get_attachments_from_content
+        matches = [
+            {"title": "a.png", "extensions": {"mediaType": "image/png"}},
+            {"title": "b.png", "metadata": {"mediaType": "image/png"}},
+            {"title": "c.png", "mediaType": "image/png"},
+        ]
+        get.return_value = {
+            "results": [*matches, {"extensions": {"mediaType": "text/plain"}}],
+            "size": 4,
+        }
+
+        result = attachments_mixin.get_content_attachments(
+            "123456", start=1, limit=4, media_type="image/png"
+        )
+
+        assert result["attachments"] == matches
+        assert result["total"] == 3
+        assert get.call_args.kwargs["media_type"] == "image/png"
 
     def test_get_content_attachments_with_pagination(
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test retrieval with custom pagination parameters."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         # Mock the Confluence API response
         mock_api_response = {
             "results": [{"id": "att1", "title": "test1.txt"}],
@@ -1623,13 +1751,14 @@ class TestAttachmentsMixin:
         # Assertions
         assert result["success"] is True
         attachments_mixin.confluence.get_attachments_from_content.assert_called_once_with(
-            "123456", start=25, limit=25
+            "123456", start=25, limit=25, filename=None, media_type=None
         )
 
     def test_get_content_attachments_empty_results(
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test retrieval when no attachments exist."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         # Mock the Confluence API response with empty results
         mock_api_response = {"results": [], "start": 0, "limit": 50, "size": 0}
         attachments_mixin.confluence.get_attachments_from_content.return_value = (
@@ -1659,6 +1788,7 @@ class TestAttachmentsMixin:
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test retrieval when API error occurs."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         # Mock the Confluence API to raise an exception
         attachments_mixin.confluence.get_attachments_from_content.side_effect = (
             Exception("API Error")
@@ -1695,7 +1825,7 @@ class TestAttachmentsMixin:
             )
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.get_page_attachments = mock_v2_get
@@ -1738,7 +1868,7 @@ class TestAttachmentsMixin:
             )
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.get_page_attachments = mock_v2_get
@@ -1773,7 +1903,7 @@ class TestAttachmentsMixin:
             attachments_mixin.config.auth_type = "oauth"
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.get_page_attachments.side_effect = ValueError(
@@ -1790,8 +1920,8 @@ class TestAttachmentsMixin:
 
     # Delete attachment tests
     def test_delete_attachment_success_v1(self, attachments_mixin: AttachmentsMixin):
-        """Test successful deletion using v1 API (non-OAuth)."""
-        # Ensure non-OAuth (v1 path)
+        """Test successful deletion using v1 API (Server/DC)."""
+        attachments_mixin.config.url = "https://confluence.example.com"
         attachments_mixin.config.auth_type = "basic"
 
         # Mock the session delete call
@@ -1809,8 +1939,8 @@ class TestAttachmentsMixin:
         attachments_mixin.confluence._session.delete.assert_called_once()
 
     def _capture_delete_url(self, attachments_mixin, config_url: str) -> str:
-        """Run a v1 delete with the given config URL and return the request URL."""
-        attachments_mixin.config.auth_type = "basic"  # force v1 path
+        """Run a delete with the given config URL and return the request URL."""
+        attachments_mixin.config.auth_type = "basic"
         attachments_mixin.config.url = config_url
 
         mock_response = Mock()
@@ -1821,15 +1951,15 @@ class TestAttachmentsMixin:
 
         return attachments_mixin.confluence._session.delete.call_args[0][0]
 
-    def test_delete_attachment_v1_cloud_adds_wiki_prefix(
+    def test_delete_attachment_v2_cloud_adds_wiki_prefix(
         self, attachments_mixin: AttachmentsMixin
     ):
-        """Cloud bare site URL gets the /wiki prefix on the v1 delete endpoint."""
+        """Cloud bare site URL gets the /wiki prefix on the v2 delete endpoint."""
         url = self._capture_delete_url(attachments_mixin, "https://test.atlassian.net")
 
-        assert url == "https://test.atlassian.net/wiki/rest/api/content/att123"
+        assert url == "https://test.atlassian.net/wiki/api/v2/attachments/att123"
 
-    def test_delete_attachment_v1_cloud_no_double_wiki_prefix(
+    def test_delete_attachment_v2_cloud_no_double_wiki_prefix(
         self, attachments_mixin: AttachmentsMixin
     ):
         """Cloud URL already ending in /wiki must not become /wiki/wiki."""
@@ -1838,7 +1968,7 @@ class TestAttachmentsMixin:
         )
 
         assert "/wiki/wiki" not in url
-        assert url == "https://test.atlassian.net/wiki/rest/api/content/att123"
+        assert url == "https://test.atlassian.net/wiki/api/v2/attachments/att123"
 
     def test_delete_attachment_v1_server_dc_no_wiki_prefix(
         self, attachments_mixin: AttachmentsMixin
@@ -1860,7 +1990,7 @@ class TestAttachmentsMixin:
             attachments_mixin.config.auth_type = "oauth"
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.delete_attachment.return_value = None
@@ -1884,7 +2014,7 @@ class TestAttachmentsMixin:
 
     def test_delete_attachment_v1_http_error(self, attachments_mixin: AttachmentsMixin):
         """Test deletion fails with HTTP error using v1 API."""
-        # Ensure non-OAuth (v1 path)
+        attachments_mixin.config.url = "https://confluence.example.com"
         attachments_mixin.config.auth_type = "basic"
 
         # Mock session delete to raise HTTPError
@@ -1908,7 +2038,7 @@ class TestAttachmentsMixin:
             attachments_mixin.config.auth_type = "oauth"
 
             with patch(
-                "mcp_atlassian.confluence.attachments.ConfluenceV2Adapter"
+                "mcp_atlassian.confluence.client.ConfluenceV2Adapter"
             ) as mock_adapter_class:
                 mock_adapter = Mock()
                 mock_adapter.delete_attachment.side_effect = ValueError(
@@ -1927,7 +2057,7 @@ class TestAttachmentsMixin:
         self, attachments_mixin: AttachmentsMixin
     ):
         """Test deletion handles network errors gracefully."""
-        # Ensure non-OAuth (v1 path)
+        attachments_mixin.config.url = "https://confluence.example.com"
         attachments_mixin.config.auth_type = "basic"
 
         # Mock session delete to raise connection error

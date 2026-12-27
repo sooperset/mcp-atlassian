@@ -32,12 +32,16 @@ from md2conf.converter import (
     elements_from_strings,
     elements_to_string,
 )
+from md2conf.csf import ParseError
 from md2conf.metadata import ConfluenceSiteMetadata
 from pymdownx import magiclink  # type: ignore[import-untyped]
 
 from .base import BasePreprocessor
 
 logger = logging.getLogger("mcp-atlassian")
+
+# Serialized code samples may themselves contain storage markup.
+_CDATA = r"<!\[CDATA\[(?s:.*?)(?:\]\]>|\Z)"
 
 
 #: The URL host part of pymdown-extensions 12.x magiclink. Host and path
@@ -1105,6 +1109,84 @@ def _storage_converter_class() -> type[ConfluenceStorageFormatConverter]:
 
 _STORAGE_CONVERTER = _storage_converter_class()
 
+# One HTML attribute: a name, then optionally a double-quoted, single-quoted
+# or unquoted value. Values may not contain ``<``.
+_HTML_ATTRIBUTE = re.compile(
+    r"\s+([^\s\"'<>/=]+)"
+    r"(?:\s*=\s*(?:\"([^\"<]*)\"|'([^'<]*)'|([^\s\"'<>=`]+)))?"
+)
+
+# Raw HTML void tags pass through Markdown unchanged, and an HTML-style
+# ``<br>`` is not well-formed XML. Because attribute values may not contain
+# ``<``, each match attempt stops at the next tag and the scan stays linear.
+# A closing tag right after the start tag (``<br></br>``) is consumed with it.
+_VOID_HTML_TAG = re.compile(
+    r"<(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)"
+    r"((?:\s+[^\s\"'<>/=]+"
+    r"(?:\s*=\s*(?:\"[^\"<]*\"|'[^'<]*'|[^\s\"'<>=`]+))?)*)"
+    r"\s*/?>(?:</\1\s*>)?",
+    re.IGNORECASE,
+)
+
+# An ``&`` that does not start a character or entity reference: valid in an
+# HTML attribute value, not in XML.
+_BARE_AMPERSAND = re.compile(r"&(?!#[0-9]+;|#[xX][0-9a-fA-F]+;|[A-Za-z][A-Za-z0-9]*;)")
+
+# Markup whose text must stay as written: (opening, closing) delimiters.
+_LITERAL_SECTIONS = (("<![CDATA[", "]]>"), ("<!--", "-->"))
+
+
+def _self_close_void_tags(html_content: str) -> str:
+    """Rewrite raw HTML void tags such as ``<br>`` as XHTML ``<br/>``.
+
+    CDATA sections and comments are copied unchanged. Tag and attribute
+    names are lowercased because XHTML names are case-sensitive. Unquoted
+    values are quoted, bare ``&`` is escaped, and valueless attributes
+    (``disabled``) get their name as value, as XML requires.
+    """
+
+    def attribute(match: re.Match[str]) -> str:
+        name, double, single, bare = match.groups()
+        name = name.lower()
+        if single is not None:
+            return f" {name}='{_BARE_AMPERSAND.sub('&amp;', single)}'"
+        value = double if double is not None else bare
+        value = name if value is None else _BARE_AMPERSAND.sub("&amp;", value)
+        return f' {name}="{value}"'
+
+    def close(match: re.Match[str]) -> str:
+        attributes = _HTML_ATTRIBUTE.sub(attribute, match[2])
+        return f"<{match[1].lower()}{attributes}/>"
+
+    parts: list[str] = []
+    position = 0
+    # Next start of each section kind, refreshed only once passed, so each
+    # kind is searched across the text once in total.
+    next_starts: list[int | None] = [-1] * len(_LITERAL_SECTIONS)
+    while True:
+        for kind, (opening, _) in enumerate(_LITERAL_SECTIONS):
+            current = next_starts[kind]
+            if current is not None and current < position:
+                found = html_content.find(opening, position)
+                next_starts[kind] = None if found == -1 else found
+        starts = [
+            (index, _LITERAL_SECTIONS[kind][1])
+            for kind, index in enumerate(next_starts)
+            if index is not None
+        ]
+        if not starts:
+            parts.append(_VOID_HTML_TAG.sub(close, html_content[position:]))
+            return "".join(parts)
+        start, closing = min(starts)
+        parts.append(_VOID_HTML_TAG.sub(close, html_content[position:start]))
+        end = html_content.find(closing, start)
+        if end == -1:
+            parts.append(html_content[start:])
+            return "".join(parts)
+        end += len(closing)
+        parts.append(html_content[start:end])
+        position = end
+
 
 def markdown_to_html(content: str) -> str:
     """Convert Markdown like ``md2conf.converter.markdown_to_html``.
@@ -1420,7 +1502,14 @@ class ConfluencePreprocessor(BasePreprocessor):
                     r"\1&#32;",
                     html_content,
                 )
-                root = elements_from_strings([html_content])
+                try:
+                    root = elements_from_strings([html_content])
+                except ParseError:
+                    # Raw void tags such as <br> (common in table cells) are
+                    # not well-formed XML. Self-close them and parse again;
+                    # well-formed input is never rewritten.
+                    html_content = _self_close_void_tags(html_content)
+                    root = elements_from_strings([html_content])
                 # md2conf strips trailing whitespace. Python-Markdown already
                 # removed the fence newline, so protect any further blank lines
                 # and the newline needed before the closing fence on readback.
@@ -1514,9 +1603,13 @@ class ConfluencePreprocessor(BasePreprocessor):
     @classmethod
     def _get_task_list_marker_prefix(cls, html_content: str) -> str:
         """Return a private-use marker sequence absent from the HTML."""
+        source = html.unescape(html_content)
         marker_prefix = cls._TASK_MARKER_PREFIX
-        while marker_prefix in html_content:
-            marker_prefix += cls._TASK_MARKER_PREFIX
+        # Each digit eliminates at least half the collisions, even on long runs.
+        while marker_prefix in source:
+            marker_prefix += min(
+                "01", key=lambda digit: source.count(marker_prefix + digit)
+            )
         return marker_prefix
 
     @classmethod
@@ -1532,7 +1625,9 @@ class ConfluencePreprocessor(BasePreprocessor):
     @staticmethod
     def _normalize_task_list_bodies(storage_html: str) -> str:
         """Match legacy task-body whitespace after md2conf 0.6 conversion."""
-        return re.sub(r"(<ac:task-body>)[ \t]+", r"\1", storage_html)
+        return re.sub(
+            _CDATA + r"|(<ac:task-body>)[ \t]+", lambda m: m[1] or m[0], storage_html
+        )
 
     @classmethod
     def _apply_task_lists(cls, storage_html: str) -> str:
@@ -1639,15 +1734,17 @@ class ConfluencePreprocessor(BasePreprocessor):
         layout = cls._TABLE_LAYOUTS.get(table_layout, "default")
         attrs = f'data-table-width="{width}" data-layout="{layout}"'
 
-        def _replace_table_tag(m: re.Match) -> str:
+        def _replace_table_tag(m: re.Match[str]) -> str:
             tag = m.group(0)
+            if tag.startswith("<!"):
+                return tag
             # Strip any existing data-table-width / data-layout attributes first
             tag = re.sub(r'\s*data-table-width="[^"]*"', "", tag)
             tag = re.sub(r'\s*data-layout="[^"]*"', "", tag)
             # Inject new attributes after <table
             return re.sub(r"^<table", f"<table {attrs}", tag)
 
-        return re.sub(r"<table\b[^>]*>", _replace_table_tag, storage_html)
+        return re.sub(_CDATA + r"|<table\b[^<>]*>", _replace_table_tag, storage_html)
 
     @staticmethod
     def _is_attachment_image_source(src: str) -> bool:

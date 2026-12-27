@@ -1,7 +1,6 @@
 """Attachment operations for Confluence API."""
 
 import logging
-import mimetypes
 import os
 import re
 import urllib.parse
@@ -23,13 +22,17 @@ from ..utils.io import (
 from ..utils.media import (
     ATTACHMENT_MAX_BYTES,
     AttachmentTooLargeError,
+    guess_attachment_type,
     read_capped,
 )
-from ..utils.ssrf_adapter import ensure_attachment_origin
+from ..utils.ssrf_adapter import (
+    ensure_attachment_origin,
+    loggable_error,
+    loggable_url,
+)
 from ..utils.urls import path_segment, resolve_relative_url
 from .client import ConfluenceClient
 from .protocols import AttachmentsOperationsProto
-from .v2_adapter import ConfluenceV2Adapter
 
 # Configure logging
 logger = logging.getLogger("mcp-confluence")
@@ -137,7 +140,7 @@ def _guess_attachment_content_type(filename: str, file_obj: Any) -> str:
     """
     if filename.lower().endswith(".drawio") or _is_drawio_diagram(_read_head(file_obj)):
         return DRAWIO_MEDIA_TYPE
-    return mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    return guess_attachment_type(filename)
 
 
 #: Key under which ``_send_attachment_request`` reports, on the attachment it
@@ -178,19 +181,6 @@ def validate_attachment_id(attachment_id: str) -> str:
 
 class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
     """Mixin for Confluence attachment operations."""
-
-    @property
-    def _v2_adapter(self) -> ConfluenceV2Adapter | None:
-        """Get v2 API adapter for OAuth authentication.
-
-        Returns:
-            ConfluenceV2Adapter instance if OAuth is configured, None otherwise
-        """
-        if self.config.auth_type == "oauth" and self.config.is_cloud:
-            return ConfluenceV2Adapter(
-                session=self.confluence._session, base_url=self.confluence.url
-            )
-        return None
 
     def _rest_base_url(self) -> str:
         """Return the base URL for direct attachment REST API calls.
@@ -529,14 +519,14 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
 
         try:
             self._ensure_same_origin(url)
-            logger.info(f"Fetching attachment from {url}")
+            logger.info(f"Fetching attachment from {loggable_url(url)}")
             response = self.confluence._session.get(url, stream=True)
             try:
                 response.raise_for_status()
 
                 data = read_capped(response, ATTACHMENT_MAX_BYTES)
                 logger.info(
-                    f"Successfully fetched attachment from {url} "
+                    f"Successfully fetched attachment from {loggable_url(url)} "
                     f"(size: {len(data)} bytes)"
                 )
                 return data
@@ -545,12 +535,12 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
 
         except AttachmentTooLargeError:
             logger.warning(
-                f"Attachment from {url} is larger than "
+                f"Attachment from {loggable_url(url)} is larger than "
                 f"{ATTACHMENT_MAX_BYTES} bytes; stopped reading"
             )
             raise
         except Exception as e:
-            logger.error(f"Error fetching attachment: {str(e)}")
+            logger.error(f"Error fetching attachment: {loggable_error(e)}")
             return None
 
     def download_attachment(self, url: str, target_path: str) -> bool:
@@ -590,7 +580,9 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 return False
 
             self._ensure_same_origin(url)
-            logger.info(f"Downloading attachment from {url} to {target_path}")
+            logger.info(
+                f"Downloading attachment from {loggable_url(url)} to {target_path}"
+            )
 
             # Create the directory if it doesn't exist
             os.makedirs(os.path.dirname(target_path), exist_ok=True)
@@ -621,7 +613,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 return False
 
         except Exception as e:
-            logger.error(f"Error downloading attachment: {str(e)}")
+            logger.error(f"Error downloading attachment: {loggable_error(e)}")
             return False
 
     def download_content_attachments(
@@ -761,11 +753,10 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
         try:
             logger.info(f"Fetching attachments for content {content_id}")
 
-            # Use v2 API for OAuth authentication, v1 API for token/basic auth
             v2_adapter = self._v2_adapter
             if v2_adapter:
                 logger.debug(
-                    f"Using v2 API for OAuth authentication to get attachments for '{content_id}'"
+                    f"Using v2 API on Cloud to get attachments for '{content_id}'"
                 )
                 # V2 API supports server-side filtering
                 response = v2_adapter.get_page_attachments(
@@ -777,26 +768,36 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 )
             else:
                 logger.debug(
-                    f"Using v1 API for token/basic authentication to get attachments for '{content_id}'"
+                    f"Using v1 API on Server/DC to get attachments for '{content_id}'"
                 )
-                # V1 API doesn't support filtering - fetch all, then filter client-side
                 response = self.confluence.get_attachments_from_content(
-                    path_segment(content_id), start=start, limit=limit
+                    path_segment(content_id),
+                    start=start,
+                    limit=limit,
+                    filename=filename,
+                    media_type=media_type,
                 )
 
             attachments = response.get("results", [])
             total = response.get("size", 0)
 
-            # Apply client-side filtering for V1 API when filters are specified
+            # Keep exact matches if a v1 server ignores a requested filter.
             if not v2_adapter and (filename or media_type):
                 filtered = []
                 for att in attachments:
                     # Filter by filename (exact match)
                     if filename and att.get("title") != filename:
                         continue
-                    # Filter by media_type (exact match)
-                    if media_type and att.get("mediaType") != media_type:
-                        continue
+                    if media_type:
+                        actual = att.get("mediaType")
+                        extensions = att.get("extensions")
+                        if actual is None and isinstance(extensions, dict):
+                            actual = extensions.get("mediaType")
+                        metadata = att.get("metadata")
+                        if actual is None and isinstance(metadata, dict):
+                            actual = metadata.get("mediaType")
+                        if actual != media_type:
+                            continue
                     filtered.append(att)
 
                 attachments = filtered
@@ -906,22 +907,13 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
     ) -> list[dict[str, Any]]:
         """Find the attachments on ``content_id`` whose title is ``filename``.
 
-        Replacing an existing attachment needs its id. Under Cloud OAuth the v1
-        list endpoint answers 410 Gone, so ask the v2 API there and keep the v1
-        GET for token, basic, and Server/DC auth.
+        Cloud removed the v1 list endpoint, including for token authentication.
         """
-        v2_adapter = self._v2_adapter
-        if v2_adapter:
-            try:
-                results = v2_adapter.get_page_attachments(
-                    content_id, filename=filename
-                ).get("results", [])
-                return [r for r in results if isinstance(r, dict)]
-            except Exception as e:
-                logger.warning(
-                    f"v2 attachment lookup for '{filename}' on {content_id} "
-                    f"failed, falling back to v1: {e}"
-                )
+        if adapter := self._v2_adapter:
+            results = adapter.get_page_attachments(content_id, filename=filename).get(
+                "results", []
+            )
+            return [r for r in results if isinstance(r, dict)]
 
         encoded_filename = urllib.parse.quote(filename, safe="")
         att_list = self.confluence._session.get(
@@ -1131,16 +1123,15 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             validate_attachment_id(attachment_id)
             logger.info(f"Deleting attachment {attachment_id}")
 
-            # Use v2 API for OAuth authentication, v1 API for token/basic auth
             v2_adapter = self._v2_adapter
             if v2_adapter:
                 logger.debug(
-                    f"Using v2 API for OAuth authentication to delete attachment '{attachment_id}'"
+                    f"Using v2 API on Cloud to delete attachment '{attachment_id}'"
                 )
                 v2_adapter.delete_attachment(attachment_id)
             else:
                 logger.debug(
-                    f"Using v1 API for token/basic authentication to delete attachment '{attachment_id}'"
+                    f"Using v1 API on Server/DC to delete attachment '{attachment_id}'"
                 )
                 # Use v1 API endpoint for deletion
                 base_url = self._rest_base_url()

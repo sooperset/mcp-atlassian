@@ -4,6 +4,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from mcp_atlassian.jira import JiraFetcher
 from mcp_atlassian.jira.fields import FieldsMixin
@@ -210,6 +211,7 @@ class TestFieldsMixin:
 
     def test_get_required_fields(self, fields_mixin: FieldsMixin):
         """Test get_required_fields retrieves required fields correctly."""
+        fields_mixin.config.url = "https://dc.example.com"
         # Mock the response for get_project_issue_types
         mock_issue_types = [
             {"id": "10001", "name": "Bug"},
@@ -378,6 +380,42 @@ class TestFieldsMixin:
         assert "Epic Name" in result
         assert result["epic_name"] == "customfield_10011"
 
+    def test_epic_link_uses_instance_schema(self, fields_mixin: FieldsMixin) -> None:
+        """An unrelated text field may have a common ID or a similar name."""
+        text_field = {
+            "custom": "com.atlassian.jira.plugin.system.customfieldtypes:textfield"
+        }
+        fields_mixin._field_ids_cache = [
+            {
+                "id": "customfield_10931",
+                "name": "Parent group",
+                "schema": {"custom": "com.pyxis.greenhopper.jira:gh-epic-link"},
+            },
+            {"id": "customfield_10014", "name": "Notes"},
+            {"id": "customfield_10021", "name": "Epic Link Notes"},
+            {"id": "customfield_10022", "name": "epic_link", "schema": text_field},
+            {"id": "customfield_10023", "name": "Epic Link"},
+        ]
+        ids = fields_mixin.get_field_ids_to_epic()
+        assert ids["epic_link"] == ids["Epic Link"] == "customfield_10931"
+
+    def test_epic_link_without_schema_requires_a_unique_exact_name(
+        self, fields_mixin: FieldsMixin
+    ) -> None:
+        fields_mixin._field_ids_cache = [
+            {"id": "customfield_10023", "name": "Epic Link"},
+            {"id": "customfield_10024", "name": "Epic Link Notes"},
+        ]
+        ids = fields_mixin.get_field_ids_to_epic()
+        assert ids["epic_link"] == ids["Epic Link"] == "customfield_10023"
+
+        fields_mixin._field_ids_cache.append(
+            {"id": "customfield_10025", "name": "Epic Link"}
+        )
+        ids = fields_mixin.get_field_ids_to_epic()
+        assert "epic_link" not in ids
+        assert "Epic Link" not in ids
+
     def test_get_jira_field_ids_error(self, fields_mixin: FieldsMixin):
         """Test get_field_ids_to_epic handles errors gracefully."""
         # Ensure no cache exists
@@ -504,8 +542,14 @@ class TestFieldsMixin:
         assert len(result) == 3
         assert result == mock_fields[:3]
 
-    def test_search_fields_exact_match(self, fields_mixin: FieldsMixin, mock_fields):
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net", "https://dc.example.com"]
+    )
+    def test_search_fields_exact_match(
+        self, fields_mixin: FieldsMixin, mock_fields: list[dict[str, Any]], url: str
+    ) -> None:
         """Test search_fields finds exact matches with high relevance."""
+        fields_mixin.config.url = url
         # Set up the fields
         fields_mixin.get_fields = MagicMock(return_value=mock_fields)
 
@@ -560,18 +604,20 @@ class TestFieldsMixin:
         # Verify only 2 results are returned
         assert len(result) == 2
 
-    def test_search_fields_error(self, fields_mixin: FieldsMixin):
-        """Test search_fields handles errors gracefully."""
-        # Make get_fields raise an exception
-        fields_mixin.get_fields = MagicMock(
-            side_effect=Exception("Error getting fields")
-        )
-
-        # Call the method
-        result = fields_mixin.search_fields("test")
-
-        # Verify empty list is returned on error
-        assert result == []
+    def test_search_distinguishes_outage_from_empty_catalog(
+        self, fields_mixin: FieldsMixin
+    ) -> None:
+        """A failed request must not be cached as a successful empty search."""
+        fields_mixin.jira.get_all_fields.side_effect = [
+            RequestsConnectionError("offline"),
+            [],
+            {"invalid": True},
+        ]
+        with pytest.raises(RequestsConnectionError, match="offline"):
+            fields_mixin.search_fields("floor")
+        assert fields_mixin.search_fields("floor") == []
+        with pytest.raises(TypeError, match="get_all_fields"):
+            fields_mixin.search_fields("floor", refresh=True)
 
 
 class TestFormatFieldValueForWrite:

@@ -6,30 +6,12 @@ from typing import Any
 from ..models.confluence import ConfluenceLabel
 from ..utils.urls import path_segment
 from .client import ConfluenceClient
-from .v2_adapter import ConfluenceV2Adapter
 
 logger = logging.getLogger("mcp-atlassian")
 
 
 class LabelsMixin(ConfluenceClient):
     """Mixin for Confluence label operations."""
-
-    @property
-    def _v2_adapter(self) -> ConfluenceV2Adapter | None:
-        """Get the v2 API adapter for Cloud OAuth.
-
-        Confluence Cloud has removed the v1 label read endpoint from the OAuth
-        gateway (410 Gone), so label reads go through v2 there.
-
-        Returns:
-            ConfluenceV2Adapter instance if OAuth is configured on Cloud,
-            None otherwise.
-        """
-        if self.config.auth_type == "oauth" and self.config.is_cloud:
-            return ConfluenceV2Adapter(
-                session=self.confluence._session, base_url=self.confluence.url
-            )
-        return None
 
     def get_page_labels(self, page_id: str) -> list[ConfluenceLabel]:
         """
@@ -54,18 +36,23 @@ class LabelsMixin(ConfluenceClient):
                     page_id=path_segment(page_id)
                 )
 
-            # Process each label
-            label_models = []
-            for label_data in labels_response.get("results"):
-                # Create the model with the processed content
-                label_model = ConfluenceLabel.from_api_response(
-                    label_data,
-                    base_url=self.config.url,
+            labels = list(labels_response["results"])
+            seen = set()
+            while not v2_adapter and (
+                link := (labels_response.get("_links") or {}).get("next")
+            ):
+                if link in seen or not labels_response["results"]:
+                    raise ValueError("Label pagination did not advance")
+                seen.add(link)
+                labels_response = self.confluence.get_page_labels(
+                    page_id=path_segment(page_id), start=len(labels)
                 )
+                labels.extend(labels_response["results"])
 
-                label_models.append(label_model)
-
-            return label_models
+            return [
+                ConfluenceLabel.from_api_response(label, base_url=self.config.url)
+                for label in labels
+            ]
 
         except Exception as e:
             logger.error(f"Failed fetching labels from page {page_id}: {str(e)}")

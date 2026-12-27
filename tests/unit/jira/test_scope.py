@@ -117,17 +117,25 @@ def test_project_key_is_case_insensitive() -> None:
         ("ensure_board_allowed", {"rest/agile/1.0/board/5": {"location": {}}}),
     ],
 )
+@pytest.mark.parametrize(
+    "url", ["https://example.atlassian.net", "https://dc.example.com"]
+)
 def test_indirect_identifiers_resolve_to_their_project(
-    method: str, responses: dict[str, Any]
+    method: str, responses: dict[str, Any], url: str
 ) -> None:
     fetcher = _fetcher()
+    fetcher.config.url = url
     fetcher.jira.get.side_effect = lambda path: responses[path]
     with pytest.raises(ScopeViolationError):
         getattr(fetcher, method)("5")
 
 
-def test_issue_link_requires_both_ends_allowed() -> None:
+@pytest.mark.parametrize(
+    "url", ["https://example.atlassian.net", "https://dc.example.com"]
+)
+def test_issue_link_requires_both_ends_allowed(url: str) -> None:
     fetcher = _fetcher()
+    fetcher.config.url = url
     fetcher.jira.get.return_value = {
         "inwardIssue": {"key": "ALLOWED-1"},
         "outwardIssue": {"key": "SECRET-1"},
@@ -1169,6 +1177,8 @@ def test_jql_check_without_metadata() -> None:
 
 
 def test_jql_check_is_linear() -> None:
+    from math import sqrt
+
     from mcp_atlassian.jira.scope import refuse_out_of_scope_jql_references
 
     def check(jql: str) -> None:
@@ -1180,8 +1190,11 @@ def test_jql_check_is_linear() -> None:
     def groups(n: int) -> str:
         return "(" * n + "labels = x" + ")" * n
 
+    # Measure over two doublings to distinguish 4x linear from 16x quadratic
+    # work under load. Keep the same 2.5 limit per doubling.
     for shape in (lists, groups):
-        assert _growth_ratio(check, shape(20000), shape(40000)) < 2.5
+        ratio = _growth_ratio(check, shape(20_000), shape(80_000))
+        assert sqrt(ratio) < 2.5
 
 
 _HTML_CASES = (
@@ -1265,24 +1278,29 @@ def test_rendered_links_are_judged_as_jira_issue_links_only() -> None:
 
 
 def _growth_ratio(run: Any, small: Any, large: Any) -> float:
-    """Best-of-five time on ``large`` over ``small`` (inputs twice as big)."""
+    """Compare adjacent CPU times so scheduler stalls do not skew one size."""
     import gc
     import time
+    from statistics import median
 
-    def best(arg: Any) -> float:
-        times = []
-        for _ in range(5):
-            started = time.perf_counter()
-            run(arg)
-            times.append(time.perf_counter() - started)
-        return min(times)
+    def elapsed(arg: Any) -> float:
+        started = time.thread_time()
+        run(arg)
+        return time.thread_time() - started
 
-    best(small)  # warm up
+    run(small)
+    run(large)
+    enabled = gc.isenabled()
     gc.disable()
     try:
-        return best(large) / max(best(small), 1e-6)
+        ratios = []
+        for _ in range(5):
+            baseline = elapsed(small)
+            ratios.append(elapsed(large) / max(baseline, 1e-6))
+        return median(ratios)
     finally:
-        gc.enable()
+        if enabled:
+            gc.enable()
 
 
 _ORIGIN = ("https", "jira.example.test", 443)

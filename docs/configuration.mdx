@@ -318,8 +318,9 @@ endless retry loop. That retry is now turned off, and the `ATLASSIAN_RETRY_*`
 settings below are the only retry layer. By default, read requests
 (`GET`/`HEAD`/`OPTIONS`) that get `429/502/503/504` or a connection error are
 retried up to 3 times with exponential backoff. When the server sends
-`Retry-After`, the wait honors it up to 60 seconds but is never shorter than the
-backoff (1 s, 2 s, 4 s), so `Retry-After: 0` cannot cause a tight loop. Writes are not retried unless
+`Retry-After` of up to 60 seconds, the wait honors it but is never shorter than the
+backoff (1 s, 2 s, 4 s), so `Retry-After: 0` cannot cause a tight loop. A longer
+`Retry-After` is not retried: the error is returned at once. Writes are not retried unless
 `ATLASSIAN_RETRY_INCLUDE_WRITES=true`. Other errors such as `401` and `403` are
 never retried. Set `ATLASSIAN_RETRY_TOTAL=0` to turn retries off.
 </Warning>
@@ -330,7 +331,7 @@ never retried. Set `ATLASSIAN_RETRY_TOTAL=0` to turn retries off.
 | `ATLASSIAN_RETRY_BACKOFF` | Retry exponential backoff factor in seconds (default: `1.0`). |
 | `ATLASSIAN_RETRY_INCLUDE_WRITES` | Also retry write methods (`POST`/`PUT`/`PATCH`/`DELETE`). Use only when writes are known to be idempotent. |
 | `ATLASSIAN_RETRY_IGNORE_RETRY_AFTER` | Ignore the server's `Retry-After` header and use exponential backoff only. |
-| `ATLASSIAN_RETRY_MAX_RETRY_AFTER` | Longest wait in seconds taken from a `Retry-After` header; longer values are capped (default: `60`). |
+| `ATLASSIAN_RETRY_MAX_RETRY_AFTER` | Longest wait in seconds taken from a `Retry-After` header; a response asking for longer is not retried (default: `60`). |
 | `ATLASSIAN_MAX_CONCURRENT_REQUESTS` | Cap for concurrent Jira and Confluence requests to each upstream site. Each site has its own cap, so a slow site does not hold back requests to another. `0` or unset disables the cap. |
 | `ATLASSIAN_REQUESTS_PER_SECOND` | Outbound request rate limit for each upstream site. `0` or unset disables the limit. |
 | `ATLASSIAN_MAX_RESPONSE_BYTES` | Largest Jira or Confluence response body read into memory, counted after decompression (default: `67108864`, 64 MiB). A larger response fails the call. Streamed attachment downloads are not counted here; they keep the attachment size limit. `0` disables the limit. |
@@ -469,3 +470,25 @@ enabled (fail-closed behavior to prevent accidental exposure).
 </Note>
 
 See [Toolset Groups](/docs/tools-reference#toolset-groups) for the full list of available toolsets.
+
+### Compact tool list
+
+Set `TOOL_LIST_PROFILE=compact` and restart the server to shorten the initial
+list for all clients. With Jira and Confluence configured and all tools
+allowed, Cloud and Server/Data Center each list 25 common tools plus three
+helpers. Leave the setting unset or empty to list every permitted tool.
+An unknown value logs a warning and uses the full list.
+
+1. If an operation or field is missing, call `search_tools` before concluding
+   it is unavailable. Try `{"query":"list sprints on a board"}` for up to five
+   matches, or use an exact tool name. Query `groups` to list available groups,
+   then a group name such as `jira_agile` to see all its members.
+2. Use the returned `inputSchema` and `runner`. For example, call
+   `run_read_tool` with
+   `{"name":"jira_get_sprints_from_board","arguments":{"board_id":"7"}}`.
+   For changes, check the target name and arguments before approving
+   `run_write_tool`. Each runner appears only if it has a permitted target.
+
+**Hidden tools remain callable by their original names, including writes.**
+Use `TOOLSETS`, `ENABLED_TOOLS` and `READ_ONLY_MODE` to restrict access.
+The server checks permissions on each search and call.

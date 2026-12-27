@@ -154,10 +154,14 @@ class TestSLAMixin:
             ],
         )
 
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net", "https://dc.example.com"]
+    )
     def test_get_issue_sla_basic(
-        self, sla_mixin: SLAMixin, mock_issue_dates: IssueDatesResponse
-    ):
+        self, sla_mixin: SLAMixin, mock_issue_dates: IssueDatesResponse, url: str
+    ) -> None:
         """Test basic SLA calculation."""
+        sla_mixin.config.url = url
         # Mock get_issue_dates to return our fixture
         sla_mixin.get_issue_dates = MagicMock(return_value=mock_issue_dates)
 
@@ -634,6 +638,7 @@ class TestStatusCategoryCaching:
 
     def test_fallback_when_api_fails(self, sla_mixin: SLAMixin):
         """Test fallback to name-based check when API fails."""
+        sla_mixin.config.url = "https://dc.example.com"
         sla_mixin.jira.get_all_statuses = MagicMock(side_effect=Exception("API error"))
 
         # Should fallback to name-based check

@@ -267,7 +267,7 @@ def test_init_sets_proxies_and_no_proxy(monkeypatch):
     client = ConfluenceClient(config=config)
     assert mock_session.proxies["http"] == "http://proxy:8080"
     assert mock_session.proxies["https"] == "https://proxy:8443"
-    assert mock_session.proxies["socks"] == "socks5://user:pass@proxy:1080"
+    assert mock_session.proxies["all"] == "socks5://user:pass@proxy:1080"
     assert os.environ["NO_PROXY"] == "localhost,127.0.0.1"
 
 
@@ -282,7 +282,7 @@ def test_init_configures_no_proxy_adapter_from_config(monkeypatch):
         "mcp_atlassian.preprocessing.confluence.ConfluencePreprocessor",
         lambda **kwargs: MagicMock(),
     )
-    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.setenv("NO_PROXY", "")
     monkeypatch.delenv("no_proxy", raising=False)
 
     config = ConfluenceConfig(
@@ -440,6 +440,7 @@ def test_confluence_fetcher_attachment_method_calls():
 
         fetcher = ConfluenceFetcher()
 
+        fetcher.config.is_cloud = False
         # Test upload_attachment can be called
         with (
             patch("os.getcwd", return_value="/path/to"),

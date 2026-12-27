@@ -60,9 +60,16 @@ def test_no_filter_makes_no_api_calls() -> None:
 
 def test_v1_content_resolves_space() -> None:
     fetcher = _fetcher()
-    _route(fetcher, {f"{BASE}/rest/api/content/1": {"space": {"key": "allowed"}}})
+    fetcher.config.url = "https://example.test/wiki"
+    _route(
+        fetcher,
+        {f"{fetcher.config.url}/rest/api/content/1": {"space": {"key": "allowed"}}},
+    )
     fetcher.ensure_content_allowed("1")
-    _route(fetcher, {f"{BASE}/rest/api/content/2": {"space": {"key": "SECRET"}}})
+    _route(
+        fetcher,
+        {f"{fetcher.config.url}/rest/api/content/2": {"space": {"key": "SECRET"}}},
+    )
     with pytest.raises(ScopeViolationError, match="CONFLUENCE_SPACES_FILTER"):
         fetcher.ensure_content_allowed("2")
 
@@ -98,6 +105,15 @@ def test_v2_server_error_is_not_skipped() -> None:
         fetcher.ensure_content_allowed("1")
 
 
+def test_dc_space_id_denies_without_cloud_lookup() -> None:
+    fetcher = _fetcher()
+    fetcher.config.url = "https://example.test/wiki"
+    seen = _route(fetcher, {})
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_space_id_allowed("5")
+    assert seen == []
+
+
 def test_space_id_without_key_denies() -> None:
     # ConfluenceV2Adapter falls back to the ID when the key lookup fails; the
     # scope check must not.
@@ -105,6 +121,17 @@ def test_space_id_without_key_denies() -> None:
     _route(fetcher, {f"{BASE}/api/v2/spaces/5": {"id": "5"}})
     with pytest.raises(ScopeViolationError):
         fetcher.ensure_space_id_allowed("5")
+
+
+def test_dc_template_scope_skips_cloud_lookup() -> None:
+    fetcher = _fetcher()
+    fetcher.config.url = "https://dc.example.com/wiki"
+    seen = _route(fetcher, {})
+    fetcher.ensure_template_allowed("1")
+    assert seen == []
+    with pytest.raises(ValueError, match="only available for Confluence Cloud"):
+        fetcher.get_page_template("1")
+    assert seen == []
 
 
 def test_global_template_is_allowed_space_template_is_checked() -> None:

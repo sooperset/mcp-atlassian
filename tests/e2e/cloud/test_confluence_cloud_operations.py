@@ -123,7 +123,9 @@ class TestConfluenceCloudStorageFormat:
         resource_tracker.add_confluence_page(page.id)
         assert page.id is not None
 
-        raw_page = confluence_fetcher.confluence.get_page_by_id(
+        adapter = confluence_fetcher._v2_adapter
+        assert adapter is not None
+        raw_page = adapter.get_page(
             page.id,
             expand="body.storage",
         )
@@ -176,7 +178,9 @@ class TestConfluenceCloudPageSubtype:
         )
         resource_tracker.add_confluence_page(page.id)
 
-        raw_page = confluence_fetcher.confluence.get_page_by_id(
+        adapter = confluence_fetcher._v2_adapter
+        assert adapter is not None
+        raw_page = adapter.get_page(
             page.id,
             expand="body.storage",
         )
@@ -230,7 +234,9 @@ class TestConfluenceCloudTemplates:
             )
             resource_tracker.add_confluence_page(str(page["id"]))
 
-            raw_page = confluence_fetcher.confluence.get_page_by_id(
+            adapter = confluence_fetcher._v2_adapter
+            assert adapter is not None
+            raw_page = adapter.get_page(
                 str(page["id"]),
                 expand="body.storage",
             )
@@ -323,9 +329,9 @@ class TestConfluenceCloudAttachments:
             assert result["success"] is True, result
             assert "warning" not in result
 
-            stored = confluence_fetcher.confluence.get_attachments_from_content(
-                page.id, filename=filename, expand="version,metadata"
-            )["results"]
+            adapter = confluence_fetcher._v2_adapter
+            assert adapter is not None
+            stored = adapter.get_page_attachments(page.id, filename=filename)["results"]
             assert len(stored) == 1
             assert stored[0]["metadata"]["comment"] == comment
             # Setting the comment must not add an attachment version.
@@ -369,6 +375,8 @@ class TestConfluenceCloudPageHierarchy:
             time.sleep(2)
 
         assert any(page.id == child.id for page in children)
+        ancestors = confluence_fetcher.get_page_ancestors(child.id)
+        assert any(a.id == parent.id and a.title == parent.title for a in ancestors)
 
 
 class TestConfluenceCloudPageLayout:
@@ -392,7 +400,9 @@ class TestConfluenceCloudPageLayout:
 
         assert page.page_width == "full-width"
 
-        raw_page = confluence_fetcher.confluence.get_page_by_id(
+        adapter = confluence_fetcher._v2_adapter
+        assert adapter is not None
+        raw_page = adapter.get_page(
             page.id,
             expand="body.storage,version",
         )

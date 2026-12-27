@@ -14,12 +14,16 @@ from mcp_atlassian.models.jira import (
 )
 
 
-def _make_customer_requests_fetcher(jira_fetcher: JiraFetcher) -> JiraFetcher:
+def _make_customer_requests_fetcher(
+    jira_fetcher: JiraFetcher, *, is_cloud: bool = False
+) -> JiraFetcher:
     """Create a Jira fetcher configured for JSM customer request tests."""
     fetcher = jira_fetcher
     fetcher.config = MagicMock()
-    fetcher.config.is_cloud = False
-    fetcher.config.url = "https://jira.example.com"
+    fetcher.config.is_cloud = is_cloud
+    fetcher.config.url = (
+        "https://example.atlassian.net" if is_cloud else "https://jira.example.com"
+    )
     fetcher.jira.default_headers = {"Accept": "application/json"}
     return fetcher
 
@@ -42,9 +46,12 @@ def _make_http_error(
     return HTTPError(response=response)
 
 
-def test_get_request_types_success(jira_fetcher: JiraFetcher) -> None:
+@pytest.mark.parametrize("is_cloud", [False, True])
+def test_get_request_types_success(
+    jira_fetcher: JiraFetcher, *, is_cloud: bool
+) -> None:
     """Request type listing should parse values and pagination metadata."""
-    fetcher = _make_customer_requests_fetcher(jira_fetcher)
+    fetcher = _make_customer_requests_fetcher(jira_fetcher, is_cloud=is_cloud)
     fetcher.jira.get = MagicMock(
         return_value={
             "start": 0,
@@ -76,9 +83,12 @@ def test_get_request_types_success(jira_fetcher: JiraFetcher) -> None:
     assert result.request_types[0].help_text == "Use this for production incidents"
 
 
-def test_get_request_type_fields_success(jira_fetcher: JiraFetcher) -> None:
+@pytest.mark.parametrize("is_cloud", [False, True])
+def test_get_request_type_fields_success(
+    jira_fetcher: JiraFetcher, *, is_cloud: bool
+) -> None:
     """Request type field discovery should expose schema and capability flags."""
-    fetcher = _make_customer_requests_fetcher(jira_fetcher)
+    fetcher = _make_customer_requests_fetcher(jira_fetcher, is_cloud=is_cloud)
     fetcher.jira.get = MagicMock(
         return_value={
             "canRaiseOnBehalfOf": True,
@@ -126,9 +136,12 @@ def test_get_request_type_fields_propagates_api_errors(
         fetcher.get_request_type_fields("4", "23")
 
 
-def test_create_customer_request_success(jira_fetcher: JiraFetcher) -> None:
+@pytest.mark.parametrize("is_cloud", [False, True])
+def test_create_customer_request_success(
+    jira_fetcher: JiraFetcher, *, is_cloud: bool
+) -> None:
     """Customer request creation should format fields and return portal URL."""
-    fetcher = _make_customer_requests_fetcher(jira_fetcher)
+    fetcher = _make_customer_requests_fetcher(jira_fetcher, is_cloud=is_cloud)
     fetcher.jira.get = MagicMock(
         return_value={
             "requestTypeFields": [
@@ -149,6 +162,8 @@ def test_create_customer_request_success(jira_fetcher: JiraFetcher) -> None:
         }
     )
 
+    reporter = "712020:abc" if is_cloud else "d.zagitov"
+    participant = "712020:def" if is_cloud else "ops-team"
     result = fetcher.create_customer_request(
         service_desk_id="4",
         request_type_id="23",
@@ -156,8 +171,8 @@ def test_create_customer_request_success(jira_fetcher: JiraFetcher) -> None:
             "summary": "Production incident",
             "customfield_10001": "alice,bob",
         },
-        raise_on_behalf_of="d.zagitov",
-        request_participants=["ops-team"],
+        raise_on_behalf_of=reporter,
+        request_participants=[participant],
     )
 
     assert isinstance(result, JiraCustomerRequest)
@@ -165,14 +180,15 @@ def test_create_customer_request_success(jira_fetcher: JiraFetcher) -> None:
     assert result.request_key == "SUP-101"
     assert (
         result.portal_url
-        == "https://jira.example.com/servicedesk/customer/portal/4/SUP-101"
+        == f"{fetcher.config.url}/servicedesk/customer/portal/4/SUP-101"
     )
     assert result.created_mode == "created_on_behalf_of"
-    assert result.on_behalf_user == "d.zagitov"
-    assert result.request_participants == ["ops-team"]
+    assert result.on_behalf_user == reporter
+    assert result.request_participants == [participant]
 
     post_payload = fetcher.jira.post.call_args.kwargs["data"]
-    assert post_payload["raiseOnBehalfOf"] == "d.zagitov"
+    assert post_payload["raiseOnBehalfOf"] == reporter
+    assert post_payload["requestParticipants"] == [participant]
     assert post_payload["requestFieldValues"]["customfield_10001"] == ["alice", "bob"]
 
 
@@ -483,12 +499,20 @@ def _make_session_response(payload: dict) -> MagicMock:
     return response
 
 
+@pytest.mark.parametrize("is_cloud", [True, False])
 def test_attach_temporary_files_uploads_and_returns_ids(
     jira_fetcher: JiraFetcher,
+    *,
+    is_cloud: bool,
 ) -> None:
     """Temporary upload should send multipart data and return attachment IDs."""
-    fetcher = _make_customer_requests_fetcher(jira_fetcher)
-    fetcher.jira.url = "https://api.atlassian.com/ex/jira/cloud-id"
+    fetcher = _make_customer_requests_fetcher(jira_fetcher, is_cloud=is_cloud)
+    base = (
+        "https://api.atlassian.com/ex/jira/cloud-id"
+        if is_cloud
+        else "https://dc.example.com/jira"
+    )
+    fetcher.jira.url = base
     fetcher.jira._session = MagicMock()
     fetcher.jira._session.post = MagicMock(
         return_value=_make_session_response(
@@ -504,8 +528,7 @@ def test_attach_temporary_files_uploads_and_returns_ids(
     assert result == ["temp-1"]
     call = fetcher.jira._session.post.call_args
     assert call.args[0] == (
-        "https://api.atlassian.com/ex/jira/cloud-id/"
-        "rest/servicedeskapi/servicedesk/4/attachTemporaryFile"
+        f"{base}/rest/servicedeskapi/servicedesk/4/attachTemporaryFile"
     )
     assert call.kwargs["headers"]["X-Atlassian-Token"] == "no-check"
     assert "Content-Type" not in call.kwargs["headers"]
@@ -561,11 +584,20 @@ def test_create_customer_request_validates_attachments_before_post(
     fetcher.jira.post.assert_not_called()
 
 
+@pytest.mark.parametrize("is_cloud", [True, False])
 def test_create_customer_request_attaches_files(
     jira_fetcher: JiraFetcher,
+    *,
+    is_cloud: bool,
 ) -> None:
     """Created requests should upload and attach provided base64 files."""
-    fetcher = _make_customer_requests_fetcher(jira_fetcher)
+    fetcher = _make_customer_requests_fetcher(jira_fetcher, is_cloud=is_cloud)
+    base = (
+        "https://api.atlassian.com/ex/jira/cloud-id"
+        if is_cloud
+        else "https://dc.example.com/jira"
+    )
+    fetcher.jira.url = base
     fetcher.jira.get = MagicMock(return_value={"requestTypeFields": []})
     fetcher.jira._session = MagicMock()
     fetcher.jira._session.post = MagicMock(

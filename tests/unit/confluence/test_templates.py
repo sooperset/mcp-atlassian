@@ -76,6 +76,10 @@ class TestListPageTemplates:
 
         with pytest.raises(ValueError, match="only available for Confluence Cloud"):
             templates_mixin.list_page_templates()
+        with pytest.raises(ValueError, match="only available for Confluence Cloud"):
+            templates_mixin.get_page_template("1")
+        with pytest.raises(ValueError, match="only available for Confluence Cloud"):
+            templates_mixin.create_page_from_template("ENG", "Test", "1")
 
     def test_returns_list_from_api(self, templates_mixin):
         """list_page_templates returns the raw list from the API."""

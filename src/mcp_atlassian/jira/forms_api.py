@@ -121,6 +121,9 @@ class FormsApiMixin(JiraClient):
             ValueError: For 404 not found errors
             Exception: For other HTTP errors
         """
+        if not self.config.is_cloud:
+            raise ValueError("Forms API requires Jira Cloud")
+
         # Validate cloud_id is available
         if not self._cloud_id:
             error_msg = (
@@ -448,7 +451,12 @@ class FormsApiMixin(JiraClient):
 
             return attachments
 
+        except requests.exceptions.JSONDecodeError:
+            # JSONDecodeError is also a ValueError, but the form was found.
+            raise
         except ValueError:
+            if not self._cloud_id or not self.config.is_cloud:
+                raise
             # 404 - no attachments
             return []
         except Exception as e:

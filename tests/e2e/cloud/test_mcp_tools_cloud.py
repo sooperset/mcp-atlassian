@@ -373,9 +373,9 @@ class TestMCPConfluenceTools:
         cloud_instance: CloudInstanceInfo,
         confluence_fetcher: ConfluenceFetcher,
     ) -> None:
-        raw_page = confluence_fetcher.confluence.get_page_by_id(
-            cloud_instance.test_page_id
-        )
+        adapter = confluence_fetcher._v2_adapter
+        assert adapter is not None
+        raw_page = adapter.get_page(cloud_instance.test_page_id)
         assert isinstance(raw_page, dict)
         links = raw_page["_links"]
         tiny_url = (

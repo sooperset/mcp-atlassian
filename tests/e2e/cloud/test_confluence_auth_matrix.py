@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 
 import pytest
 
 from mcp_atlassian.confluence import ConfluenceFetcher
 from mcp_atlassian.confluence.config import ConfluenceConfig
+from mcp_atlassian.exceptions import ScopeViolationError
 
 from .conftest import AuthVariant, CloudInstanceInfo, CloudResourceTracker
 
@@ -46,6 +48,21 @@ class TestConfluenceReadOperations:
         page = authed_confluence.get_page_content(cloud_instance.test_page_id)
         assert page is not None
         assert page.id == cloud_instance.test_page_id
+
+    def test_space_filter(
+        self,
+        confluence_auth: ConfluenceConfig,
+        cloud_instance: CloudInstanceInfo,
+    ) -> None:
+        config = replace(confluence_auth, spaces_filter=cloud_instance.space_key)
+        fetcher = ConfluenceFetcher(config=config)
+        try:
+            fetcher.ensure_content_allowed(cloud_instance.test_page_id)
+            config.spaces_filter = "OTHER_" + cloud_instance.space_key
+            with pytest.raises(ScopeViolationError):
+                fetcher.ensure_content_allowed(cloud_instance.test_page_id)
+        finally:
+            fetcher.close()
 
     def test_search(
         self,
@@ -108,7 +125,16 @@ class TestConfluenceWriteOperations:
             title=f"Cloud E2E Update Test {uid}",
             body="<p>Updated content.</p>",
         )
-        assert updated is not None
+        assert updated.version and page.version
+        assert updated.version.number == page.version.number + 1
+        previous = authed_confluence.get_page_history(page.id, page.version.number)
+        assert "Will be updated" in previous.content
+        found = authed_confluence.get_page_by_title(
+            cloud_instance.space_key, updated.title
+        )
+        assert found and found.id == page.id
+        assert found.space and found.space.key == cloud_instance.space_key
+        assert found.space.name == page.space.name
 
     def test_update_page_section(
         self,

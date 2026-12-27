@@ -71,15 +71,16 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
                 raise
             return []
 
-    def _generate_field_map(self, force_regenerate: bool = False) -> dict[str, str]:
+    def _generate_field_map(
+        self, force_regenerate: bool = False, *, raise_errors: bool = False
+    ) -> dict[str, str]:
         """Generates and caches a map of lowercase field names to field IDs."""
-        if self._field_name_to_id_map is not None and not force_regenerate:
+        # A failed lookup can produce an empty map. Allow the next call to retry.
+        if self._field_name_to_id_map and not force_regenerate:
             return self._field_name_to_id_map
 
         # Ensure fields are loaded into cache first
-        fields = (
-            self.get_fields()
-        )  # Uses cache if available unless force_regenerate was True
+        fields = self.get_fields(raise_errors=raise_errors)
         if not fields:
             self._field_name_to_id_map = {}
             return {}
@@ -315,28 +316,30 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             logger.debug(f"Custom fields: {custom_fields}")
 
             # Look for Epic-related fields - use multiple strategies to identify them
+            named_links: set[str] = set()
             for field in fields:
                 field_name = field.get("name", "").lower()
                 original_name = field.get("name", "")
                 field_id = field.get("id", "")
-                field_schema = field.get("schema", {})
+                field_schema = field.get("schema") or {}
                 field_custom = field_schema.get("custom", "")
 
-                if original_name and field_id:
+                if field_id and original_name not in {"", "epic_link", "Epic Link"}:
                     field_ids[original_name] = field_id
 
-                # Epic Link field - used to link issues to epics
+                # Schema wins over display names, including on translated instances.
                 if (
-                    field_name == "epic link"
-                    or field_name == "epic"
-                    or "epic link" in field_name
-                    or field_custom == "com.pyxis.greenhopper.jira:gh-epic-link"
-                    or field_id == "customfield_10014"
-                ):  # Common in Jira Cloud
+                    field_id.startswith("customfield_")
+                    and field_custom == "com.pyxis.greenhopper.jira:gh-epic-link"
+                ):
                     field_ids["epic_link"] = field_id
-                    # For backward compatibility
-                    field_ids["Epic Link"] = field_id
                     logger.debug(f"Found Epic Link field: {field_id} ({original_name})")
+                elif (
+                    field_id.startswith("customfield_")
+                    and not field_schema
+                    and field_name in {"epic link", "epic_link"}
+                ):
+                    named_links.add(field_id)
 
                 # Epic Name field - used when creating epics
                 elif (
@@ -391,6 +394,11 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
                     logger.debug(
                         f"Found potential Epic-related field: {field_id} ({original_name})"
                     )
+
+            if len(named_links) == 1:
+                field_ids.setdefault("epic_link", named_links.pop())
+            if "epic_link" in field_ids:
+                field_ids["Epic Link"] = field_ids["epic_link"]
 
             # If we couldn't find certain key fields, try alternative approaches
             if "epic_name" not in field_ids or "epic_link" not in field_ids:
@@ -851,37 +859,31 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
         Returns:
             List of matching field definitions, sorted by relevance
         """
-        try:
-            # Get all fields
-            fields = self.get_fields(refresh=refresh)
+        fields = self.get_fields(refresh=refresh, raise_errors=True)
 
-            # if keyword is empty, return `limit` fields
-            if not keyword:
-                return fields[:limit]
+        # if keyword is empty, return `limit` fields
+        if not keyword:
+            return fields[:limit]
 
-            def similarity(keyword: str, field: dict) -> int:
-                """Calculate similarity score between keyword and field."""
-                name_candidates = [
-                    field.get("id", ""),
-                    field.get("key", ""),
-                    field.get("name", ""),
-                    *field.get("clauseNames", []),
-                ]
+        def similarity(keyword: str, field: dict) -> int:
+            """Calculate similarity score between keyword and field."""
+            name_candidates = [
+                field.get("id", ""),
+                field.get("key", ""),
+                field.get("name", ""),
+                *field.get("clauseNames", []),
+            ]
 
-                # Calculate the fuzzy match score
-                return max(
-                    fuzz.partial_ratio(keyword.lower(), name.lower())
-                    for name in name_candidates
-                )
-
-            # Sort by similarity
-            sorted_fields = sorted(
-                fields, key=lambda x: similarity(keyword, x), reverse=True
+            # Calculate the fuzzy match score
+            return max(
+                fuzz.partial_ratio(keyword.lower(), name.lower())
+                for name in name_candidates
             )
 
-            # Return the top limit results
-            return sorted_fields[:limit]
+        # Sort by similarity
+        sorted_fields = sorted(
+            fields, key=lambda x: similarity(keyword, x), reverse=True
+        )
 
-        except Exception as e:
-            logger.error(f"Error searching fields: {str(e)}")
-            return []
+        # Return the top limit results
+        return sorted_fields[:limit]

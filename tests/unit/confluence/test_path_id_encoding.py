@@ -37,8 +37,11 @@ def _response(request: requests.PreparedRequest) -> Any:
     response.url = str(request.url)
     response.request = request
     response.headers["Content-Type"] = "application/json"
+    results = []
+    if urlsplit(response.url).path.endswith("/properties"):
+        results.append({"id": "42", "key": "emoji-title-published"})
     response._content = json.dumps(
-        {"results": [], "_links": {}, "version": {"number": 1}}
+        {"results": results, "_links": {}, "version": {"number": 1}}
     ).encode()
     return response
 
@@ -65,6 +68,17 @@ def _sent(wire: Sent, method: str, expected: str) -> bool:
     """
     path = expected.split("?", 1)[0]
     return any(m == method and p.split("?", 1)[0] == path for m, p in wire)
+
+
+def _server_basic() -> ConfluenceFetcher:
+    return ConfluenceFetcher(
+        config=ConfluenceConfig(
+            url="https://example.test/wiki",
+            auth_type="basic",
+            username="u",
+            api_token="dummy",
+        )
+    )
 
 
 def _cloud_basic() -> ConfluenceFetcher:
@@ -217,7 +231,7 @@ _CASES = [
         _cloud_oauth,
         lambda f, i: f._set_page_emoji(i, None),
         "DELETE",
-        f"{_OAUTH_BASE}/api/v2/pages/{{id}}/properties/emoji-title-published",
+        f"{_OAUTH_BASE}/api/v2/pages/{{id}}/properties/42",
         id="v2_set_property",
     ),
     pytest.param(
@@ -257,9 +271,9 @@ _CASES = [
     ),
     pytest.param(
         _cloud_oauth,
-        lambda f, i: f._v2_adapter.get_page_views(i),
+        lambda f, i: f.get_page_views(i),
         "GET",
-        f"{_OAUTH_BASE}/rest/api/analytics/content/{{id}}/views",
+        f"{_OAUTH_BASE}/wiki/rest/api/analytics/content/{{id}}/views",
         id="v2_page_views",
     ),
 ]
@@ -374,7 +388,7 @@ _LIBRARY_CASES = [
 def test_confluence_library_call_sends_plain_content_id(
     wire: Sent, call: Call, method: str, expected: str
 ) -> None:
-    _run(_cloud_basic, call, "123")
+    _run(_server_basic, call, "123")
     prefix = expected.format(id="123")
     assert _sent(wire, method, prefix), wire
 
@@ -383,7 +397,7 @@ def test_confluence_library_call_sends_plain_content_id(
 def test_confluence_library_call_encodes_content_id(
     wire: Sent, call: Call, method: str, expected: str
 ) -> None:
-    _run(_cloud_basic, call, _ID)
+    _run(_server_basic, call, _ID)
     prefix = expected.format(id=_ENC)
     assert _sent(wire, method, prefix), wire
     assert not any("/zz" in p for _, p in wire), wire

@@ -4,7 +4,6 @@ import base64
 import binascii
 import json
 import logging
-import mimetypes
 import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -34,6 +33,7 @@ from mcp_atlassian.utils.media import (
     AttachmentBudget,
     AttachmentTooLargeError,
     fetch_and_encode_attachment,
+    guess_attachment_type,
     is_image_attachment,
 )
 from mcp_atlassian.utils.truncation import is_truncated, more_certainly_exist
@@ -298,9 +298,11 @@ async def search(
     if query and not any(
         x in query for x in ["=", "~", ">", "<", " AND ", " OR ", "currentUser()"]
     ):
-        original_query = query
+        # Both operators take the same quoted CQL literal.
+        term = query.translate({ord("\\"): "\\\\", ord('"'): '\\"'})
+        literal = f'"{term}"'
         try:
-            query = f'siteSearch ~ "{original_query}"'
+            query = f"siteSearch ~ {literal}"
             logger.info(
                 f"Converting simple search term to CQL using siteSearch: {query}"
             )
@@ -312,7 +314,7 @@ async def search(
             )
         except Exception as e:
             logger.warning(f"siteSearch failed ('{e}'), falling back to text search.")
-            query = f'text ~ "{original_query}"'
+            query = f"text ~ {literal}"
             logger.info(f"Falling back to text search with CQL: {query}")
             pages = await run_fetcher_call(
                 confluence_fetcher.search,
@@ -558,6 +560,8 @@ async def get_page_children(
             "start_requested": start,
             "results": child_pages,
         }
+    except MCPAtlassianAuthenticationError:
+        raise
     except Exception as e:
         logger.error(
             f"Error getting/processing children for page ID {parent_id}: {e}",
@@ -1257,6 +1261,8 @@ async def delete_page(
                 "success": False,
                 "message": f"Unable to delete page {page_id}. API request completed but deletion unsuccessful.",
             }
+    except MCPAtlassianAuthenticationError:
+        raise
     except Exception as e:
         logger.error(f"Error deleting Confluence page {page_id}: {str(e)}")
         response = {
@@ -1401,6 +1407,8 @@ async def add_comment(
                 "success": False,
                 "message": f"Unable to add comment to page {page_id}. API request completed but comment creation unsuccessful.",
             }
+    except MCPAtlassianAuthenticationError:
+        raise
     except Exception as e:
         logger.error(f"Error adding comment to Confluence page {page_id}: {str(e)}")
         response = {
@@ -1475,6 +1483,8 @@ async def reply_to_comment(
                 "success": False,
                 "message": f"Unable to reply to comment {comment_id}. API request completed but reply creation unsuccessful.",
             }
+    except MCPAtlassianAuthenticationError:
+        raise
     except Exception as e:
         logger.error(f"Error replying to comment {comment_id}: {str(e)}")
         response = {
@@ -1525,6 +1535,8 @@ async def get_inline_comments(
         if is_truncated(comments):
             response["truncated"] = True
             response["hint"] = _comments_truncated_message(comments)
+    except MCPAtlassianAuthenticationError:
+        raise
     except Exception as e:
         logger.error(
             f"Error getting inline comments for Confluence page {page_id}: {str(e)}"
@@ -1640,6 +1652,8 @@ async def add_inline_comment(
                     "API request completed but comment creation unsuccessful."
                 ),
             }
+    except MCPAtlassianAuthenticationError:
+        raise
     except Exception as e:
         logger.error(
             f"Error adding inline comment to Confluence page {page_id}: {str(e)}"
@@ -2391,11 +2405,9 @@ async def download_attachment(
         )
 
         filename = attachment_data.get("title") or attachment_id
-        mime_type = (
-            attachment_data.get("extensions", {}).get("mediaType")
-            or mimetypes.guess_type(filename)[0]
-            or "application/octet-stream"
-        )
+        mime_type = attachment_data.get("extensions", {}).get(
+            "mediaType"
+        ) or guess_attachment_type(filename)
         file_size = attachment_data.get("extensions", {}).get("fileSize")
 
         if file_size is not None and file_size > ATTACHMENT_MAX_BYTES:
@@ -2685,9 +2697,13 @@ async def delete_attachment(
     """
     confluence_fetcher = await get_confluence_fetcher(ctx)
 
-    await run_fetcher_call(
+    outcome = await run_fetcher_call(
         confluence_fetcher.delete_attachment, attachment_id=attachment_id
     )
+    if not outcome.get("success"):
+        reason = outcome.get("error") or "Deletion was not confirmed"
+        msg = f"Could not delete attachment {attachment_id}: {reason}"
+        raise ValueError(msg)
 
     return json.dumps(
         {

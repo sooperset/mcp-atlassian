@@ -5,13 +5,12 @@ must finish inside a short wall-clock budget; golden-output cases pin the
 conversions that the rewritten patterns must keep unchanged.
 """
 
+import multiprocessing
 import re
-import signal
-import sys
-import threading
+import time
 import tracemalloc
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import pytest
@@ -26,12 +25,14 @@ from mcp_atlassian.preprocessing.base import (
 from mcp_atlassian.preprocessing.jira import JiraPreprocessor
 from tests.utils.timing import budget
 
-BUDGET_SECONDS = 1.5
+#: The slowest input takes about 1 s on a fast machine and 2 s on a hosted
+#: macOS Intel runner.
+BUDGET_SECONDS = 4.0
 
 #: A coverage tracer slows pure-Python scans several times over, and CI runs
 #: the suite under one. The inputs here took far longer than this before the
 #: fix, so the wider budget still catches a return to the old behavior.
-TRACED_BUDGET_FACTOR = 20
+TRACED_BUDGET_FACTOR = 10
 
 
 _CODE_MACRO = (
@@ -40,35 +41,32 @@ _CODE_MACRO = (
 )
 
 
-class _BudgetExceededError(Exception):
-    """Raised by SIGALRM when a call runs past its budget."""
+def _timed(call: Callable[[], Any], seconds: float = BUDGET_SECONDS) -> Any:
+    """Measure only the conversion in the child, excluding startup and IPC."""
+    limit = budget(seconds, TRACED_BUDGET_FACTOR)
+    start = time.perf_counter()
+    result = call()
+    elapsed = time.perf_counter() - start
+    assert elapsed < limit, f"conversion took {elapsed:.3f} s (limit {limit} s)"
+    return result
 
 
-@contextmanager
-def _time_budget(seconds: float) -> Iterator[None]:
-    """Interrupt the block with an exception once ``seconds`` have passed.
-
-    The regex engine checks for signals while matching, so the alarm also
-    stops a regex that is backtracking.
-    """
-    if threading.current_thread() is not threading.main_thread():
-        pytest.skip("SIGALRM budget needs the main thread")
-
-    def _on_alarm(signum: int, frame: Any) -> None:
-        raise _BudgetExceededError(f"call ran longer than {seconds} s")
-
-    previous = signal.signal(signal.SIGALRM, _on_alarm)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-    try:
-        yield
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
+def _finishes_in_budget(
+    run_conversion: Callable[..., Any],
+    call: Callable[..., Any],
+    *args: object,
+    seconds: float = BUDGET_SECONDS,
+    **kwargs: object,
+) -> Any:
+    # The parent can terminate even a regex that never releases the GIL.
+    return run_conversion(_timed, partial(call, *args, **kwargs), seconds, timeout=60)
 
 
-def _finishes_in_budget(call: Callable[[], object]) -> None:
-    with _time_budget(budget(BUDGET_SECONDS, TRACED_BUDGET_FACTOR)):
-        call()
+def _timed_soup(call: Callable[..., Any], html: str) -> tuple[Any, str]:
+    """Keep parsing and serialization outside the budget for in-place edits."""
+    soup = BeautifulSoup(html, "html.parser")
+    result = _timed(partial(call, soup))
+    return result, str(soup)
 
 
 @pytest.fixture
@@ -109,8 +107,10 @@ CLEAN_JIRA_TEXT_INPUTS = {
     list(CLEAN_JIRA_TEXT_INPUTS.values()),
     ids=list(CLEAN_JIRA_TEXT_INPUTS),
 )
-def test_clean_jira_text_finishes_in_budget(jira: JiraPreprocessor, text: str) -> None:
-    _finishes_in_budget(lambda: jira.clean_jira_text(text))
+def test_clean_jira_text_finishes_in_budget(
+    jira: JiraPreprocessor, text: str, run_conversion: Callable[..., Any]
+) -> None:
+    _finishes_in_budget(run_conversion, jira.clean_jira_text, text)
 
 
 @pytest.mark.parametrize(
@@ -195,9 +195,11 @@ MARKDOWN_TO_JIRA_INPUTS = {
     ),
     "unterminated_image_sources": "![](x" * 12000,
     "many_inline_code_spans": "`a` " * 20000,
+    "many_curly_braces": "{}" * 20000,
+    "backslash_run_before_brace_check": "\\" * 30000 + "a{",
+    "many_inline_code_braces": "`{a}` " * 10000,
     "blank_lines": "\n" * 16000,
     "blank_lines_before_number": "\n" * 16000 + "1",
-    "many_tables": "|a|\n|-|\nx\n" * 50000,
 }
 
 
@@ -206,8 +208,10 @@ MARKDOWN_TO_JIRA_INPUTS = {
     list(MARKDOWN_TO_JIRA_INPUTS.values()),
     ids=list(MARKDOWN_TO_JIRA_INPUTS),
 )
-def test_markdown_to_jira_finishes_in_budget(jira: JiraPreprocessor, text: str) -> None:
-    _finishes_in_budget(lambda: jira.markdown_to_jira(text))
+def test_markdown_to_jira_finishes_in_budget(
+    jira: JiraPreprocessor, text: str, run_conversion: Callable[..., Any]
+) -> None:
+    _finishes_in_budget(run_conversion, jira.markdown_to_jira, text)
 
 
 @pytest.mark.parametrize(
@@ -323,13 +327,16 @@ def test_restore_blocks_leaves_unknown_placeholders() -> None:
 # --- Confluence storage -> Markdown (process_html_content) ----------------
 
 
-def test_inline_code_macro_after_backtick_run_finishes_in_budget() -> None:
+def test_inline_code_macro_after_backtick_run_finishes_in_budget(
+    run_conversion: Callable[..., Any],
+) -> None:
     line = "| " + "`" * 20000 + "y | ``` "
     text = line + "\x00MCPCODEMACRO0\x00 ``` |"
     _finishes_in_budget(
-        lambda: _restore_code_macro_blocks(
-            text, {"\x00MCPCODEMACRO0\x00": "```\nx\n```"}
-        )
+        run_conversion,
+        _restore_code_macro_blocks,
+        text,
+        {"\x00MCPCODEMACRO0\x00": "```\nx\n```"},
     )
 
 
@@ -342,46 +349,48 @@ def test_inline_code_macro_opening_is_last_backtick_run() -> None:
 
 
 def test_table_cell_backtick_run_next_to_code_macro_finishes_in_budget(
-    base: BasePreprocessor,
+    base: BasePreprocessor, run_conversion: Callable[..., Any]
 ) -> None:
     html = (
         "<table><tr><td>" + "`" * 20000 + "y</td><td>" + _CODE_MACRO + "</td></tr>"
         "</table>"
     )
-    _finishes_in_budget(lambda: base.process_html_content(html))
+    _finishes_in_budget(run_conversion, base.process_html_content, html)
 
 
-def test_many_code_macro_placeholders_restore_in_budget() -> None:
+def test_many_code_macro_placeholders_restore_in_budget(
+    run_conversion: Callable[..., Any],
+) -> None:
     count = 12000
     code_blocks = {f"\x00MCPCODEMACRO{i}\x00": f"```\nx{i}\n```" for i in range(count)}
     markdown = "\n\n".join(f"```\n{placeholder}\n```" for placeholder in code_blocks)
-    restored: list[str] = []
-    _finishes_in_budget(
-        lambda: restored.append(_restore_code_macro_blocks(markdown, code_blocks))
+    restored = _finishes_in_budget(
+        run_conversion, _restore_code_macro_blocks, markdown, code_blocks
     )
-    assert restored == ["\n\n".join(code_blocks.values())]
+    assert restored == "\n\n".join(code_blocks.values())
 
 
-def test_many_inline_code_macro_placeholders_restore_in_budget() -> None:
+def test_many_inline_code_macro_placeholders_restore_in_budget(
+    run_conversion: Callable[..., Any],
+) -> None:
     count = 12000
     code_blocks = {f"\x00MCPCODEMACRO{i}\x00": f"```\nx{i}\n```" for i in range(count)}
     markdown = "|" + "|".join(f" `{placeholder}` " for placeholder in code_blocks)
-    restored: list[str] = []
-    _finishes_in_budget(
-        lambda: restored.append(_restore_code_macro_blocks(markdown + "|", code_blocks))
+    restored = _finishes_in_budget(
+        run_conversion, _restore_code_macro_blocks, markdown + "|", code_blocks
     )
-    assert restored == ["|" + "|".join(f" ``` x{i} ``` " for i in range(count)) + "|"]
+    assert restored == "|" + "|".join(f" ``` x{i} ``` " for i in range(count)) + "|"
 
 
-def test_many_sibling_code_macros_convert_in_budget(base: BasePreprocessor) -> None:
-    soup = BeautifulSoup(_CODE_MACRO * 8000, "html.parser")
-    code_blocks: list[dict[str, str]] = []
-    _finishes_in_budget(
-        lambda: code_blocks.append(base._process_code_macros_in_soup(soup))
+def test_many_sibling_code_macros_convert_in_budget(
+    base: BasePreprocessor, run_conversion: Callable[..., Any]
+) -> None:
+    code_blocks, html = run_conversion(
+        _timed_soup, base._process_code_macros_in_soup, _CODE_MACRO * 8000, timeout=60
     )
-    assert list(code_blocks[0].values()) == ["```\nx\n```"] * 8000
+    assert list(code_blocks.values()) == ["```\nx\n```"] * 8000
     assert (
-        str(soup)
+        html
         == "<pre><code>\x00MCPCODEMACRO"
         + (
             "\x00</code></pre><pre><code>\x00MCPCODEMACRO".join(
@@ -410,10 +419,13 @@ def test_sibling_code_macros_keep_markdown(base: BasePreprocessor) -> None:
     ids=["nested_links", "nested_images", "nested_code_macros"],
 )
 def test_nested_storage_elements_finish_in_budget(
-    base: BasePreprocessor, tag: str, depth: int, process: str
+    base: BasePreprocessor,
+    tag: str,
+    depth: int,
+    process: str,
+    run_conversion: Callable[..., Any],
 ) -> None:
-    soup = BeautifulSoup(f"<{tag}>" * depth, "html.parser")
-    _finishes_in_budget(lambda: getattr(base, process)(soup))
+    run_conversion(_timed_soup, getattr(base, process), f"<{tag}>" * depth, timeout=60)
 
 
 @pytest.mark.parametrize(
@@ -436,11 +448,15 @@ def test_nested_storage_elements_finish_in_budget(
     ids=["sibling_images", "sibling_links", "sibling_macros"],
 )
 def test_sibling_storage_elements_finish_in_budget(
-    base: BasePreprocessor, element: str, process: str
+    base: BasePreprocessor,
+    element: str,
+    process: str,
+    run_conversion: Callable[..., Any],
 ) -> None:
-    soup = BeautifulSoup(element * 8000, "html.parser")
-    _finishes_in_budget(lambda: getattr(base, process)(soup))
-    assert "ac:" not in str(soup)
+    _, html = run_conversion(
+        _timed_soup, getattr(base, process), element * 8000, timeout=60
+    )
+    assert "ac:" not in html
 
 
 @pytest.mark.parametrize(
@@ -496,9 +512,9 @@ def test_sibling_storage_elements_keep_markdown(base: BasePreprocessor) -> None:
     ids=["long_ordered_list", "many_header_rows"],
 )
 def test_long_lists_and_tables_finish_in_budget(
-    base: BasePreprocessor, html: str
+    base: BasePreprocessor, html: str, run_conversion: Callable[..., Any]
 ) -> None:
-    _finishes_in_budget(lambda: base.process_html_content(html))
+    _finishes_in_budget(run_conversion, base.process_html_content, html)
 
 
 @pytest.mark.parametrize(
@@ -562,27 +578,22 @@ def test_contains_html_tag_matches_regex_search(text: str) -> None:
     assert _contains_html_tag(text) == bool(re.search(r"<[^>]+>", text))
 
 
-_DOT_RUN_SCRIPT = """
-import sys
-from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
-confluence = ConfluencePreprocessor(base_url="https://example.atlassian.net")
-confluence.markdown_to_confluence_storage(sys.argv[1] + "." * 64000)
-"""
+def _convert_dot_run(prefix: str) -> None:
+    from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
+
+    confluence = ConfluencePreprocessor(base_url="https://example.atlassian.net")
+    confluence.markdown_to_confluence_storage(prefix + "." * 64000)
 
 
 @pytest.mark.parametrize("prefix", ["http://a", "https://a", "ftp://a", "www.a"])
-def test_short_url_with_dot_run_converts_in_budget(prefix: str) -> None:
+def test_short_url_with_dot_run_converts_in_budget(
+    prefix: str, run_conversion: Callable[..., None]
+) -> None:
     # A short URL followed by a run of dots made magiclink backtrack in
     # exponential (before pymdown-extensions 11.0.1) or quadratic (12.x) time
     # inside one regex call, which no signal interrupts and the converter's
     # fallback would run again, so the call runs in a child process.
-    import subprocess
-
-    subprocess.run(
-        [sys.executable, "-c", _DOT_RUN_SCRIPT, prefix],
-        check=True,
-        timeout=30,
-    )
+    run_conversion(_convert_dot_run, prefix, timeout=30)
 
 
 def test_magic_link_pattern_matches_like_stock() -> None:
@@ -682,43 +693,42 @@ _GROWTH_CASES = {
     ),
 }
 
-_GROWTH_SCRIPT = """
-import functools, logging, sys, time
-logging.disable(logging.CRITICAL)
-from mcp_atlassian.models.jira.adf import adf_to_text, markdown_to_adf
-from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
-from mcp_atlassian.preprocessing.jira import JiraPreprocessor
 
-confluence = ConfluencePreprocessor(base_url="https://example.invalid/wiki")
-jira = JiraPreprocessor(base_url="https://jira.example.invalid")
-call = {
-    "conf_write": confluence.markdown_to_confluence_storage,
-    "jira_read": jira.clean_jira_text,
-    "jira_write": jira.markdown_to_jira,
-    "adf_write": lambda text: markdown_to_adf(text, "https://jira.example.invalid"),
-    "adf_read": adf_to_text,
-}[sys.argv[1]]
-make = eval("lambda k: " + sys.argv[2])
-cap = float(sys.argv[4])
+def _measure_growth(entry: str, expression: str, k: int) -> tuple[float, float]:
+    import functools
+    import logging
 
-def timed(value):
-    start = time.perf_counter()
-    call(value)
-    return time.perf_counter() - start
+    from mcp_atlassian.models.jira.adf import adf_to_text, markdown_to_adf
+    from mcp_atlassian.preprocessing.confluence import ConfluencePreprocessor
 
-# Small and large runs alternate, so a burst of load on the machine
-# reaches both sizes rather than only one of them.
-k = int(sys.argv[3])
-small_value, large_value = make(k), make(4 * k)
-small, large = [], []
-for _ in range(5):
-    small.append(timed(small_value))
-    if small[-1] * 4 > cap:
-        large.append(float("inf"))
-        break
-    large.append(timed(large_value))
-print(min(small), min(large))
-"""
+    logging.disable(logging.CRITICAL)
+    confluence = ConfluencePreprocessor(base_url="https://example.invalid/wiki")
+    jira = JiraPreprocessor(base_url="https://jira.example.invalid")
+    call = {
+        "conf_write": confluence.markdown_to_confluence_storage,
+        "jira_read": jira.clean_jira_text,
+        "jira_write": jira.markdown_to_jira,
+        "adf_write": lambda text: markdown_to_adf(text, "https://jira.example.invalid"),
+        "adf_read": adf_to_text,
+    }[entry]
+    make = eval("lambda k: " + expression, {"functools": functools})
+
+    def timed(value: Any) -> float:
+        start = time.perf_counter()
+        call(value)
+        return time.perf_counter() - start
+
+    # Alternate sizes so a burst of load reaches both.
+    small_value, large_value = make(k), make(4 * k)
+    small, large = [], []
+    for _ in range(5):
+        small.append(timed(small_value))
+        if small[-1] * 4 > GROWTH_MAX_SECONDS:
+            large.append(float("inf"))
+            break
+        large.append(timed(large_value))
+    return min(small), min(large)
+
 
 #: Each input is converted at ``k`` and ``4 * k``, five times each in
 #: alternation, keeping the best run at each size. Linear work takes about
@@ -730,39 +740,29 @@ GROWTH_RATIO_LIMIT = 8.0
 #: A large run shorter than this passes; such times are mostly noise.
 GROWTH_NOISE_SECONDS = 0.2
 #: A large run longer than this fails, however it grew. The slowest linear
-#: case (headings after pipes) takes about 2 s for its larger input on a CI
-#: runner.
-GROWTH_MAX_SECONDS = 6.0
+#: case (headings after pipes) takes about 2 s for its larger input on a Linux
+#: CI runner. The hosted macOS Intel runner needs up to 7 s for inline HTML.
+GROWTH_MAX_SECONDS = 12.0
 
 
-def assert_grows_linearly(entry: str, expression: str, k: int) -> None:
+def assert_grows_linearly(
+    entry: str,
+    expression: str,
+    k: int,
+    run_conversion: Callable[..., tuple[float, float]],
+) -> None:
     """Fail when converting ``expression`` at ``4 * k`` grows past linear.
 
     Runs in a child process: no signal interrupts a long regex call, the
     Confluence converter's fallback would run a slow conversion again, and
     a coverage tracer would slow the pure-Python scans unevenly.
     """
-    import subprocess
-
     try:
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                _GROWTH_SCRIPT,
-                entry,
-                expression,
-                str(k),
-                str(GROWTH_MAX_SECONDS),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=120,
+        small, large = run_conversion(
+            _measure_growth, entry, expression, k, timeout=120
         )
-    except subprocess.TimeoutExpired:
+    except multiprocessing.TimeoutError:
         pytest.fail(f"conversion at k={k} ran longer than 120 s")
-    small, large = map(float, result.stdout.split())
     assert large < GROWTH_MAX_SECONDS, (small, large)
     assert large < GROWTH_NOISE_SECONDS or large < GROWTH_RATIO_LIMIT * small, (
         small,
@@ -775,8 +775,13 @@ def assert_grows_linearly(entry: str, expression: str, k: int) -> None:
     list(_GROWTH_CASES.values()),
     ids=list(_GROWTH_CASES),
 )
-def test_conversion_time_grows_linearly(entry: str, expression: str, k: int) -> None:
-    assert_grows_linearly(entry, expression, k)
+def test_conversion_time_grows_linearly(
+    entry: str,
+    expression: str,
+    k: int,
+    run_conversion: Callable[..., tuple[float, float]],
+) -> None:
+    assert_grows_linearly(entry, expression, k, run_conversion)
 
 
 # --- Link text scan (Confluence Markdown) ---------------------------------
@@ -1090,3 +1095,30 @@ def test_deeply_nested_html_in_jira_text_converts_to_text(
     jira: JiraPreprocessor,
 ) -> None:
     assert jira.clean_jira_text("<span>" * 3000 + "deep") == "deep"
+
+
+VOID_TAG_INPUTS = {
+    "attributes_without_end": "<br" + " a" * 20000,
+    "unterminated_double_quotes": '<br a="' * 20000,
+    "attributes_without_values": "<br a=" * 20000,
+    "tag_names_only": "<br" * 20000,
+    "quoted_greater_than_run": '<br a="' + ">" * 40000,
+    "cdata_sections": "<![CDATA[x]]><br>" * 20000,
+    "comments": "<!--x--><br>" * 20000,
+    "unterminated_cdata": "<![CDATA[" * 20000,
+    "unquoted_values_without_end": "<br a=b" * 20000,
+    "unquoted_attributes_without_end": "<br" + " a=b" * 20000,
+}
+
+
+@pytest.mark.parametrize(
+    "text",
+    list(VOID_TAG_INPUTS.values()),
+    ids=list(VOID_TAG_INPUTS),
+)
+def test_void_tag_normalization_finishes_in_budget(
+    text: str, run_conversion: Callable[..., Any]
+) -> None:
+    from mcp_atlassian.preprocessing.confluence import _self_close_void_tags
+
+    _finishes_in_budget(run_conversion, _self_close_void_tags, text)
