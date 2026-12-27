@@ -5,3 +5,5 @@ examples:
     {"content_id": "12345678", "content_base64": "SGVsbG8=", "filename": "hello.txt"}
 tips: |
   Supports any file type. If an attachment with the same name exists, it's updated (new version created).
+parameters:
+  file_path: "Path inside the server's file directory, absolute or relative to that directory. Use `content_base64` for a file on the client."

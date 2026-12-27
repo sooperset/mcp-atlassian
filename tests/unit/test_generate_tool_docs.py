@@ -1,6 +1,7 @@
 """Unit tests for generated tool documentation helpers."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from jinja2 import Environment, FileSystemLoader
@@ -76,6 +77,35 @@ def test_tool_override_preserves_legacy_positional_fields() -> None:
     assert override.notes == "legacy notes"
     assert override.platform_notes == "legacy platform notes"
     assert override.all_examples == ["legacy example", "additional example"]
+
+
+def test_parameter_notes_only_replace_known_descriptions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the registered type and required flag, and catch stale overrides."""
+    monkeypatch.setattr(generator, "CATEGORY_TOOLS", {"example": ["jira_example"]})
+    (tmp_path / "jira_example.yaml").write_text(
+        "parameters:\n  limit: Up to 50 issues.\n", encoding="utf-8"
+    )
+    overrides = load_overrides(tmp_path)
+    schema = {
+        "properties": {"limit": {"type": "integer", "description": "Old text"}},
+        "required": ["limit"],
+    }
+    tools = {
+        "jira_example": {
+            "mcp_tool": SimpleNamespace(inputSchema=schema, description="Example"),
+            "annotations": None,
+            "is_write": False,
+        }
+    }
+    result = generator.build_tool_docs(tools, overrides)
+    assert result["example"][0].parameters == [
+        ToolParam("limit", "integer", required=True, description="Up to 50 issues.")
+    ]
+    overrides["jira_example"].parameters["old_limit"] = "Obsolete"
+    with pytest.raises(ValueError, match="old_limit"):
+        generator.build_tool_docs(tools, overrides)
 
 
 def test_attachment_and_jira_guidance_are_preserved_in_overrides() -> None:

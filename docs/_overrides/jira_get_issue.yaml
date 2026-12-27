@@ -8,3 +8,5 @@ tips: |
   The `environment` system field is returned (as plain text; Cloud ADF is converted) when you request it via `fields`, for example `fields: "summary,environment"` or `fields: "*all"`. It is not part of the default field set and is omitted when empty.
 platform_notes: |
   Custom field IDs differ between Cloud and Server/DC. Use `jira_search_fields` to discover field IDs.
+parameters:
+  comment_limit: "Maximum comments to include (0 to 100, default 10). Use 0 to skip comments."

@@ -1,0 +1,2 @@
+parameters:
+  start_at: "Zero-based offset on Server/Data Center. For more results on Cloud, use `jira_search` with `project = PROJ` and `page_token`."

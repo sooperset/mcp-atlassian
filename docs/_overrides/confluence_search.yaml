@@ -4,3 +4,5 @@ tips: |
   Supports both CQL queries and simple text search. Simple text uses `siteSearch` by default with automatic fallback to `text` search.
 platform_notes: |
   CQL syntax may differ slightly between Cloud and Server/DC. Personal spaces use `space="~username"` (quoted).
+parameters:
+  spaces_filter: "Comma-separated space keys. This can only narrow `CONFLUENCE_SPACES_FILTER`. An empty value keeps the server filter."

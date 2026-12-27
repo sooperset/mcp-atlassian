@@ -10,3 +10,7 @@ tips: |
   The `environment` system field is returned (as plain text; Cloud ADF is converted) when you request it via `fields`, for example `fields: "summary,environment"` or `fields: "*all"`. It is not part of the default field set and is omitted when empty.
 platform_notes: |
   Some JQL functions (e.g., `issueHistory()`) are Cloud-only.
+parameters:
+  projects_filter: "Comma-separated project keys. This can only narrow `JIRA_PROJECTS_FILTER`. An empty value keeps the server filter."
+  limit: "Number of issues to return (minimum 1, default 10). The server can cap this with `ATLASSIAN_MAX_PAGINATION_LIMIT`."
+  start_at: "Zero-based offset on Server/Data Center. Use `page_token` on Cloud."

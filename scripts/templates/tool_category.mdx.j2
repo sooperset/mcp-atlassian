@@ -2,21 +2,6 @@
 title: "{{ category.title }}"
 description: "{{ category.description }}"
 ---
-{# Correct misleading schema text without changing the server's tool descriptors. #}
-{% set descriptions = {
-    "jira_search.projects_filter": "Comma-separated project keys. This can only narrow `JIRA_PROJECTS_FILTER`. An empty value keeps the server filter.",
-    "confluence_search.spaces_filter": "Comma-separated space keys. This can only narrow `CONFLUENCE_SPACES_FILTER`. An empty value keeps the server filter.",
-    "jira_search.limit": "Number of issues to return (minimum 1, default 10). The server can cap this with `ATLASSIAN_MAX_PAGINATION_LIMIT`.",
-    "jira_search.start_at": "Zero-based offset on Server/Data Center. Use `page_token` on Cloud.",
-    "jira_get_project_issues.start_at": "Zero-based offset on Server/Data Center. For more results on Cloud, use `jira_search` with `project = PROJ` and `page_token`.",
-    "jira_get_sprint_issues.start_at": "Zero-based offset on Server/Data Center. For more results on Cloud, use `jira_search` with `sprint = 42` and `page_token`.",
-    "jira_get_issue.comment_limit": "Maximum comments to include (0 to 100, default 10). Use 0 to skip comments.",
-    "jira_get_field_options.values_only": "Return strings for simple options. A cascading option with children returns an object with `value` and `children`.",
-    "jira_update_issue.return_fields": "Comma-separated fields to return with the issue key. Defaults to `*all`.",
-    "jira_update_issue.attachments": "Comma-separated paths or a JSON array string of paths under the server's file directory. Use `attachments_base64` for files on the client.",
-    "confluence_upload_attachment.file_path": "Path inside the server's file directory, absolute or relative to that directory. Use `content_base64` for a file on the client.",
-    "confluence_get_attachments.media_type": "Exact MIME type. For a known file, filter by `filename` if the server reports a generic type."
-} %}
 {% for tool in tools %}
 
 ### {{ tool.display_name }}
@@ -28,8 +13,7 @@ description: "{{ category.description }}"
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 {% for param in tool.parameters -%}
-{% set description = descriptions.get(tool.name ~ "." ~ param.name, param.description) %}
-| `{{ param.name }}` | `{{ param.type }}` | {{ "Yes" if param.required else "No" }} | {{ description | replace(" \u2014 ", " - ") | escape_pipe | escape_mdx }} |
+| `{{ param.name }}` | `{{ param.type }}` | {{ "Yes" if param.required else "No" }} | {{ param.description | replace(" \u2014 ", " - ") | escape_pipe | escape_mdx }} |
 {% endfor %}
 {% if tool.override and tool.override.all_examples %}
 
