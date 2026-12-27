@@ -58,7 +58,7 @@ class FormsApiMixin(JiraClient):
     """Mixin for Jira Forms REST API operations.
 
     This uses the Forms API at https://api.atlassian.com/jira/forms/cloud/{cloudId}.
-    The cloud_id is obtained from OAuth config or must be provided via environment variable.
+    The Cloud ID comes from OAuth settings or the Jira configuration.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -69,12 +69,13 @@ class FormsApiMixin(JiraClient):
         """
         super().__init__(*args, **kwargs)
 
-        # Get cloud_id from OAuth config if available, otherwise from environment variable
-        if self.config.oauth_config and self.config.oauth_config.cloud_id:
-            self._cloud_id: str | None = self.config.oauth_config.cloud_id
-        else:
-            # For non-OAuth auth types, check environment variable
-            self._cloud_id = os.getenv("ATLASSIAN_OAUTH_CLOUD_ID")
+        # Existing Forms installations may set a separate OAuth Cloud ID.
+        oauth = self.config.oauth_config
+        self._cloud_id = (
+            (oauth.cloud_id if oauth else None)
+            or os.getenv("ATLASSIAN_OAUTH_CLOUD_ID", "").strip()
+            or self.config.cloud_id
+        )
         self._forms_http_session: requests.Session | None = None
 
     def _forms_session(self) -> requests.Session:
@@ -128,9 +129,9 @@ class FormsApiMixin(JiraClient):
         if not self._cloud_id:
             error_msg = (
                 "Forms API requires a cloud_id. "
-                "For OAuth, this is automatically retrieved. "
-                "For other auth types, provide it via ATLASSIAN_OAUTH_CLOUD_ID environment variable "
-                "or X-Atlassian-Cloud-Id header."
+                "Set JIRA_CLOUD_ID or ATLASSIAN_CLOUD_ID for API tokens. "
+                "For OAuth, use ATLASSIAN_OAUTH_CLOUD_ID or the "
+                "X-Atlassian-Cloud-Id header."
             )
             raise ValueError(error_msg)
 

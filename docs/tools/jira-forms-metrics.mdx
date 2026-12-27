@@ -14,7 +14,7 @@ Get all ProForma forms associated with a Jira issue.
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123') |
 
 <Warning>
-All three Forms tools require Jira Cloud. With an API token, set `ATLASSIAN_OAUTH_CLOUD_ID` for the Forms API even if you already set `JIRA_CLOUD_ID` or `ATLASSIAN_CLOUD_ID`. With OAuth, use the Cloud ID from the OAuth configuration.
+All three Forms tools require Jira Cloud. Forms uses the Cloud ID from the OAuth configuration first, then `ATLASSIAN_OAUTH_CLOUD_ID`, then `JIRA_CLOUD_ID`, then `ATLASSIAN_CLOUD_ID`.
 </Warning>
 
 ---

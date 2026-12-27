@@ -704,6 +704,29 @@ async def test_get_issue(jira_client, mock_jira_fetcher):
 
 
 @pytest.mark.anyio
+async def test_get_issue_comment_limit_schema(jira_client, mock_jira_fetcher):
+    """The advertised way to omit comments must pass tool validation."""
+    from src.mcp_atlassian.servers.jira import jira_mcp
+
+    tools = {tool.name: tool for tool in await jira_mcp.list_tools()}
+    limit = tools["get_issue"].parameters["properties"]["comment_limit"]
+    assert limit["type"] == "integer"
+    assert (limit["minimum"], limit["maximum"], limit["default"]) == (0, 100, 10)
+
+    with pytest.raises(ToolError, match="comment_limit"):
+        await jira_client.call_tool(
+            "jira_get_issue", {"issue_key": "TEST-123", "comment_limit": None}
+        )
+    mock_jira_fetcher.get_issue.assert_not_called()
+    await jira_client.call_tool(
+        "jira_get_issue", {"issue_key": "TEST-123", "comment_limit": 0}
+    )
+    assert mock_jira_fetcher.get_issue.call_args.kwargs["comment_limit"] == 0
+    assert "null" not in limit["description"].lower()
+    assert "0 to skip comments" in limit["description"]
+
+
+@pytest.mark.anyio
 async def test_transition_issue_with_update_data(jira_client, mock_jira_fetcher):
     """Test transition update data is parsed and forwarded to JiraFetcher."""
     mock_jira_fetcher.get_available_transitions.return_value = [

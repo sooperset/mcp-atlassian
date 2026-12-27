@@ -107,8 +107,8 @@ Use [`confluence_search`](/docs/guides/cql-guide) to find candidates.
 ```
 
 Read a candidate with `confluence_get_page` using `{"page_id":"12345678"}`.
-On Cloud, `confluence_get_page_views` accepts the same arguments. A failed
-analytics request can return zero views, so check the page before retiring it.
+On Cloud, `confluence_get_page_views` accepts the same arguments. If the
+request returns an error, the view count is unknown.
 
 Check who can read the destination space before calling `confluence_copy_page`.
 The copy does not carry over page restrictions or labels. Cloud copies
