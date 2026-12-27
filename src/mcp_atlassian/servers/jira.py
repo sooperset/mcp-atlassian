@@ -882,7 +882,10 @@ async def get_issue(
     comment_limit: Annotated[
         int,
         Field(
-            description="Maximum number of comments to include (0 or null for no comments)",
+            description=(
+                "Maximum comments to include (0 to 100, default 10). "
+                "Use 0 to skip comments."
+            ),
             default=10,
             ge=0,
             le=100,
