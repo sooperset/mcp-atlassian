@@ -372,9 +372,7 @@ def _write_count_documents(root: Path, counts: ToolCounts) -> None:
     )
     (root / "docs" / "configuration.mdx").write_text(
         f"# Restrict to core tools only (~{counts.core_tools} tools across "
-        f"{counts.core_toolsets} core toolsets)\n"
-        f"In v0.22.0, the default will change from all toolsets to "
-        f"{counts.core_toolsets} core toolsets only.\n",
+        f"{counts.core_toolsets} core toolsets)\n",
         encoding="utf-8",
     )
 
@@ -403,9 +401,9 @@ def _write_count_documents(root: Path, counts: ToolCounts) -> None:
         ),
         (
             "docs/configuration.mdx",
-            "to 6 core toolsets only",
-            "to 30 core toolsets only",
-            "core_toolsets",
+            "20 tools across",
+            "30 tools across",
+            "core_tools",
         ),
     ],
 )
@@ -445,12 +443,12 @@ def test_check_counts_rejects_valid_number_in_wrong_context(
     assert f"for {metric}" in error
 
 
-def test_check_mode_rejects_stale_warning_core_toolset_count(
+def test_check_mode_rejects_stale_core_toolset_count(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The CLI check must validate the second core-toolset count as well."""
+    """The CLI check must validate the core toolset count in the guide."""
     counts = ToolCounts(
         total_tools=100,
         jira_tools=60,
@@ -465,8 +463,8 @@ def test_check_mode_rejects_stale_warning_core_toolset_count(
     path = tmp_path / "docs" / "configuration.mdx"
     path.write_text(
         path.read_text(encoding="utf-8").replace(
-            "to 6 core toolsets only",
-            "to 30 core toolsets only",
+            "6 core toolsets",
+            "30 core toolsets",
         ),
         encoding="utf-8",
     )

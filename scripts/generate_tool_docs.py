@@ -780,15 +780,6 @@ COUNT_RULES = (
         "core_toolsets",
         group=2,
     ),
-    CountRule(
-        "docs/configuration.mdx",
-        re.compile(
-            r"default will change from all toolsets to (\d+)\s+core toolsets?"
-            r"\s+only",
-            re.IGNORECASE,
-        ),
-        "core_toolsets",
-    ),
 )
 
 COUNT_FILES = tuple(dict.fromkeys(rule.relative_path for rule in COUNT_RULES))
