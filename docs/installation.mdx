@@ -31,7 +31,7 @@ CONFLUENCE_PERSONAL_TOKEN=your-confluence-pat
 READ_ONLY_MODE=true
 ```
 
-For a [scoped token](/docs/authentication#service-account-cloud), use a build with Cloud ID support, added after v0.25.1. [Authentication](/docs/authentication) also covers OAuth, passwords and client certificates. Keep secrets out of command arguments, shared client files and version control.
+For a [scoped token](/docs/authentication#service-account-cloud), use v0.25.2 or later. [Authentication](/docs/authentication) also covers OAuth, passwords and client certificates. Keep secrets out of command arguments, shared client files and version control.
 
 To fetch tokens from a password manager, replace the token lines with
 `JIRA_API_TOKEN_COMMAND` and `CONFLUENCE_API_TOKEN_COMMAND`. Keep the usernames.
@@ -138,7 +138,7 @@ Restart the client or start a new session. Ask for your open Jira issues or sear
 
 `uvx mcp-atlassian` can keep using a version it downloaded earlier. To update, run the check in step 2 again with `@latest`, then restart the client.
 
-To stay on a [release](https://github.com/sooperset/mcp-atlassian/releases) you have reviewed, put its number in both the check and the client configuration, for example `mcp-atlassian@0.25.1`. A pinned server gets no fixes until you change the number.
+To stay on a [release](https://github.com/sooperset/mcp-atlassian/releases) you have reviewed, put its number in both the check and the client configuration, for example `mcp-atlassian@0.25.2`. A pinned server gets no fixes until you change the number.
 
 ## Other ways to run the server
 

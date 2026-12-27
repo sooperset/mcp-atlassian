@@ -61,16 +61,18 @@ with `--check`. To shorten the initial tool list, opt in to
 [compact mode](/docs/tools-reference#compact-tool-list). Existing setups
 keep the full list of permitted tools.
 
-## Changes after v0.25.1
+## What changed in v0.25.2
 
-Use a build that includes these changes before trying them.
+Update to [version 0.25.2](https://github.com/sooperset/mcp-atlassian/releases/tag/v0.25.2)
+to use these changes.
 
 - Route scoped API tokens through the gateway with
   [a Cloud ID](/docs/authentication).
 - To remove a Jira comment, use `jira_edit_comment` with `action` set to
   `delete`. Omit `body` and `visibility`. To remove Jira attachments, pass
   their IDs in `delete_attachments` to `jira_update_issue`. Review the IDs
-  before approving a write.
+  before approving a write. If you already allow these two tools, that
+  permission now covers deleting.
 - Jira Cloud converts Markdown images to links. Confluence keeps list
   items indented by two spaces under their parent.
 
