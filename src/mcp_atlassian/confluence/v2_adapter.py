@@ -93,17 +93,11 @@ class ConfluenceV2Adapter:
         return {"accountId": account_id, "displayName": account_id}
 
     def _get_space_id(self, space_key: str) -> str:
-        """Get space ID from space key using v2 API.
+        """Get the ID of the space with this key."""
+        return self._get_space_by_key(space_key)["id"]
 
-        Args:
-            space_key: The space key to look up
-
-        Returns:
-            The space ID
-
-        Raises:
-            ValueError: If space not found or API error
-        """
+    def _get_space_by_key(self, space_key: str) -> dict[str, Any]:
+        """Look up a space by exact key, including its ID and homepage ID."""
         try:
             if not space_key or not space_key.strip():
                 raise ValueError("Space key is empty")
@@ -134,7 +128,7 @@ class ConfluenceV2Adapter:
             if not space_id:
                 raise ValueError(f"No ID found for space '{space_key}'")
 
-            return space_id
+            return match
 
         except Exception as e:
             if isinstance(e, HTTPError) and e.response is not None:
@@ -1567,6 +1561,7 @@ class ConfluenceV2Adapter:
         page_id: str,
         position: str = "append",
         target_id: str | None = None,
+        target_space_key: str | None = None,
     ) -> None:
         """Move a page using the v1 REST API.
 
@@ -1579,8 +1574,9 @@ class ConfluenceV2Adapter:
                 - "append": Move as child of target (default).
                 - "above" or "before": Move before target as sibling.
                 - "below" or "after": Move after target as sibling.
-            target_id: Target page ID. Required for "append", "before",
-                and "after" positions.
+            target_id: Target page ID for a child or sibling move.
+            target_space_key: Space containing the target. If supplied alone,
+                move under the space homepage.
 
         Raises:
             ValueError: If the position is unknown or the move fails.
@@ -1589,19 +1585,47 @@ class ConfluenceV2Adapter:
         api_position = _MOVE_POSITIONS.get(position)
         if api_position is None:
             raise ValueError(f"Invalid move position: {position!r}")
+        if target_space_key:
+            space = self._get_space_by_key(target_space_key)
+            if target_id:
+                target = self.session.get(
+                    f"{self.base_url}/api/v2/pages/{path_segment(target_id)}"
+                )
+                target.raise_for_status()
+                page = target.json()
+                if not isinstance(page, dict) or str(page.get("spaceId")) != str(
+                    space["id"]
+                ):
+                    raise ValueError(
+                        f"Cannot confirm target page '{target_id}' belongs to "
+                        f"space '{target_space_key}'."
+                    )
+            else:
+                # Pages beside the homepage are left out of the page tree, and
+                # Atlassian advises against moving pages there.
+                if api_position != "append":
+                    raise ValueError(
+                        f"Position '{position}' needs target_parent_id on Cloud."
+                    )
+                target_id = space.get("homepageId")
+                if not target_id:
+                    raise ValueError(
+                        f"Space '{target_space_key}' has no homepage. "
+                        "Provide target_parent_id."
+                    )
+        if not target_id or not str(target_id).strip():
+            raise ValueError("A target page ID or target space key is required.")
         url = (
             f"{self.base_url}/rest/api/content/{path_segment(page_id)}"
-            f"/move/{api_position}"
+            f"/move/{api_position}/{path_segment(target_id)}"
         )
-        if target_id:
-            url = f"{url}/{path_segment(target_id)}"
         try:
             response = self.session.put(url)
             response.raise_for_status()
 
             logger.debug(
                 f"Successfully moved page '{page_id}' "
-                f"(position={position}, target={target_id})"
+                f"(position={api_position}, target={target_id})"
             )
 
         except HTTPError as e:

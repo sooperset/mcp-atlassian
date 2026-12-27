@@ -3142,6 +3142,7 @@ class TestMovePage:
             page_id=page_id,
             position="append",
             target_id=target_parent_id,
+            target_space_key=None,
         )
         pages_mixin.confluence.move_page.assert_not_called()
         assert isinstance(result, ConfluencePage)

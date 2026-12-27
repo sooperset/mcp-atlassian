@@ -83,6 +83,51 @@ def test_attachment_invalid_json_identifies_the_file(
     assert caught.value.__cause__ is malformed
 
 
+@pytest.mark.parametrize("space_id", ["2", None])
+def test_move_requires_target_in_named_space(
+    adapter: ConfluenceV2Adapter, session: MagicMock, space_id: str | None
+) -> None:
+    session.get.return_value.json.side_effect = [
+        {"results": [{"key": "TEAM", "id": "1"}]},
+        {"id": "33", "spaceId": space_id},
+    ]
+    with pytest.raises(ValueError, match="TEAM"):
+        adapter.move_page("20", target_id="33", target_space_key="TEAM")
+    session.put.assert_not_called()
+
+
+def test_move_to_space_requires_homepage(
+    adapter: ConfluenceV2Adapter, session: MagicMock
+) -> None:
+    session.get.return_value.json.return_value = {
+        "results": [{"key": "TEAM", "id": "1"}]
+    }
+    with pytest.raises(ValueError, match="homepage"):
+        adapter.move_page("20", target_space_key="TEAM")
+    session.put.assert_not_called()
+
+
+@pytest.mark.parametrize("position", ["above", "after"])
+def test_move_to_space_refuses_positions_beside_homepage(
+    adapter: ConfluenceV2Adapter, session: MagicMock, position: str
+) -> None:
+    session.get.return_value.json.return_value = {
+        "results": [{"key": "TEAM", "id": "1", "homepageId": "33"}]
+    }
+    with pytest.raises(ValueError, match="target_parent_id"):
+        adapter.move_page("20", position=position, target_space_key="TEAM")
+    session.put.assert_not_called()
+
+
+def test_move_requires_destination(
+    adapter: ConfluenceV2Adapter, session: MagicMock
+) -> None:
+    with pytest.raises(ValueError, match="target"):
+        adapter.move_page("20")
+    session.get.assert_not_called()
+    session.put.assert_not_called()
+
+
 @pytest.mark.parametrize("status", [401, 403])
 def test_move_preserves_auth_error(
     adapter: ConfluenceV2Adapter, session: MagicMock, status: int
@@ -115,7 +160,7 @@ def test_move_failure_names_page_and_original_error(
 ) -> None:
     session.put.side_effect = failure
     with pytest.raises(ValueError, match=f"Failed to move page '20': {failure}") as err:
-        adapter.move_page("20")
+        adapter.move_page("20", target_id="33")
     assert err.value.__cause__ is failure
     session.put.assert_called_once()
 

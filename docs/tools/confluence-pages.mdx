@@ -181,8 +181,8 @@ Move a Confluence page to a new parent or space.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `page_id` | `string` | Yes | ID of the page to move |
-| `target_parent_id` | `string` | No | Target page ID. Use it on Cloud to identify the destination. |
-| `target_space_key` | `string` | No | Destination space on Server/Data Center. Cloud uses the target page ID. |
+| `target_parent_id` | `string` | No | Target page ID. Omit it to move to the top of the space in `target_space_key`. |
+| `target_space_key` | `string` | No | Destination space key. On Cloud, the target page must belong to this space. |
 | `position` | `string` | No | Position: 'append' (default, move as child of target), 'above' or 'before' (move before target as sibling), or 'below' or 'after' (move after target as sibling) |
 
 ```json
@@ -190,7 +190,7 @@ Move a Confluence page to a new parent or space.
 ```
 
 <Note>
-Supply a target page or a space key. On Server/Data Center, use just the space key to move to the space root. On Cloud, a space key alone does not identify the destination in the move request.
+Supply a target page or a space key. On Cloud, a space key alone moves the page under the space homepage, so it stays in the page tree. On Server/Data Center, it moves the page to the space root.
 </Note>
 
 ---
