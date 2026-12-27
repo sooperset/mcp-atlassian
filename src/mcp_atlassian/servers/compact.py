@@ -133,20 +133,22 @@ async def _keywords(catalog: list[Tool], query: str) -> list[Tool]:
         return []
 
     # Match singular/plural nouns and split compounds such as "work log".
-    terms = {word.removesuffix("s") for word in words}
-    terms.update((a + b).removesuffix("s") for a, b in pairwise(words))
-    terms.difference_update(services)
+    terms = {word.removesuffix("s") for word in words if word not in services}
 
-    def priority(tool: Tool) -> tuple[int, bool, bool, int, int]:
+    def priority(tool: Tool) -> tuple[bool, bool, bool, int, int]:
         parts = tool.name.split("_")[1:]
-        overlap = len({p.removesuffix("s") for p in parts} & terms)
-        if not overlap:
-            return 0, False, False, 0, 0
+        names = {p.removesuffix("s") for p in parts}
+        for a, b in pairwise(words):
+            if (a + b).removesuffix("s") in names:
+                names.update((a.removesuffix("s"), b.removesuffix("s")))
+        # Preserve full-text relevance for sentences with context beyond the name.
+        if not terms or not terms <= names:
+            return False, False, False, 0, 0
         # For a bare noun, prefer listing metadata to transferring files.
         listing = parts[0] in {"get", "list"}
         destructive = bool(tool.annotations and tool.annotations.destructiveHint)
         exact = len(set(parts).intersection(words))
-        return overlap, listing, not destructive, exact, -len(parts)
+        return True, listing, not destructive, exact, -len(parts)
 
     # Keep BM25 order within ties. Rerank before truncating, including tools
     # matched only by normalized name. The index lives for one request only.

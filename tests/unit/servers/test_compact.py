@@ -168,6 +168,14 @@ async def test_operation_names_rank_before_incidental_mentions(query, expected):
         assert all(t["name"].startswith(query.split()[0] + "_") for t in hits)
 
 
+async def test_long_query_still_matches_permission_descriptions():
+    async with Client(main_mcp) as client:
+        result = await search(client, "Confluence check page access permissions user")
+        assert "confluence_check_content_permissions" in {
+            t["name"] for t in result["tools"]
+        }
+
+
 @pytest.mark.parametrize(
     ("settings", "target"),
     [
