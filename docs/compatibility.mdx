@@ -68,6 +68,11 @@ The JSON report includes the negotiated protocol version, package versions,
 tool names and count. Add `--expect-protocol-version` with the revision your
 client requires. Repeat either tool check to test more names.
 
+To test another local installation, set `--server-command` to the executable
+path and `--cwd` to its working directory. Pass one `--server-arg` per argument,
+for example `--server-arg=--read-only`. Use `--output report.json` to save a
+copy of the report.
+
 ### Optional Data Center staging reads
 
 Only use `--staging-dc-pat` with staging data you may read. The probe calls
