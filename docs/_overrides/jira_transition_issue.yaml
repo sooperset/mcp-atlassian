@@ -1,4 +1,6 @@
 example: |
-  {"issue_key": "PROJ-123", "transition_name": "Done", "comment": "Closing as completed"}
+  {"issue_key": "PROJ-123", "transition_id": "31", "comment": "Closing as completed"}
+parameters:
+  comment: "On Cloud the transition screen must have a Comment field. For internal-only projects omit this argument and use `jira_add_comment` with `public: false` separately."
 tips: |
-  Use `jira_get_transitions` first to see available transitions for the current issue state.
+  Use `jira_get_transitions` to find a valid transition ID or name for this issue.

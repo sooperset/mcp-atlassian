@@ -54,6 +54,14 @@ Link an existing issue to an epic.
 | `issue_key` | `string` | Yes | The key of the issue to link (e.g., 'PROJ-123', 'ACV2-642') |
 | `epic_key` | `string` | Yes | The key of the epic to link to (e.g., 'PROJ-456') |
 
+```json
+{"issue_key": "PROJ-123", "epic_key": "PROJ-42"}
+```
+
+<Note>
+The server checks the relationship after the write. If Jira cannot confirm it, inspect the parent or Epic Link field before retrying.
+</Note>
+
 ---
 
 ### Create Remote Issue Link

@@ -1,0 +1,2 @@
+tips: |
+  Run with `validate_only: true` first. Invalid rows stop submission. Jira can still reject individual rows after submission. Compare the result with the issues on the site before retrying.

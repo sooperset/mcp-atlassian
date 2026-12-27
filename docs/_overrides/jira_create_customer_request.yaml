@@ -1,0 +1,6 @@
+example: |
+  {"service_desk_id": "4", "request_type_id": "23", "request_field_values": "{\"summary\":\"Request access\"}"}
+tips: |
+  Call `jira_get_request_type_fields` first and include all required fields. Set `strict_on_behalf` to `true` if only the named requester may be used.
+parameters:
+  raise_on_behalf_of: "Requester identifier accepted by your service desk. Server/Data Center typically uses the username or user key."

@@ -1,6 +1,10 @@
 example: |
   {"issue_key": "PROJ-123", "body": "## Investigation\n\nFound the root cause in module X."}
+parameters:
+  public: "On a service request, set `false` for an internal note or `true` for a customer reply. Omit `visibility` in either case. Omit `public` for a regular Jira comment."
 tips: |
-  Supports Markdown formatting. On Jira Cloud, mention users with `[~accountid:ACCOUNT_ID]` or `@[Display Name](accountid:ACCOUNT_ID)`. Use `visibility` to restrict a comment to a Jira group or project role. The generated schema lists `body`, but callers may use `comment` as an equivalent input alias for the same comment text.
+  Mention a Cloud user with `[~accountid:ACCOUNT_ID]`. The server also accepts `comment` as an alias for `body`.
 
-  For an ordinary comment, omit `public`. On a Jira Service Management customer request, setting `public` sends the comment through the ServiceDesk API: `public: false` posts an internal (agent-only) note and `public: true` a customer-visible reply. There is no fallback to the regular comment API if that call fails. On an issue that is not a JSM customer request, an ordinary comment is posted (any `visibility` restriction applies to it); `public: false` also sets the `sd.public.comment` internal property, so the comment stays internal if the issue later becomes a request. With `visibility` also set, `public: false` is dropped and only the restriction applies. Jira Cloud stores an ordinary comment as customer-visible, so in a JSM project a comment posted without `public: false` shows on the portal once the issue becomes a request. `public` cannot be combined with `visibility` on a request. In a project listed in `JIRA_INTERNAL_ONLY_PROJECTS`, only `public: false` is accepted on a request. On an issue there that is not a request, `public: true` is rejected too and omitting `public` marks the comment internal.
+  On a customer request, use `public: false` for private information. This is required in `JIRA_INTERNAL_ONLY_PROJECTS`. A failed service desk call never falls back to a regular comment.
+notes: |
+  On other issues `public: false` marks the comment internal in case the issue later becomes a request. If you also pass `visibility`, only that restriction applies. In internal-only projects, omitting `public` marks the comment internal and `public: true` is rejected.

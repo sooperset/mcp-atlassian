@@ -1,0 +1,2 @@
+parameters:
+  time_spent: "Jira duration such as `1h 30m`. Jira uses the site's workday and week settings for `1d` and `1w`. Use `3600` or `3600s` for exactly one hour."

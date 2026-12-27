@@ -17,7 +17,7 @@ Get details of a specific Jira issue.
 | `comment_limit` | `integer` | No | Maximum comments to include (0 to 100, default 10). Use 0 to skip comments. |
 | `properties` | `string` | No | (Optional) A comma-separated list of issue properties to return |
 | `update_history` | `boolean` | No | Whether to update the issue view history for the requesting user |
-| `include` | `string` | No | (Optional) Comma-separated sections to inline in the response, avoiding extra tool calls. Supported: all, remote_links, transitions, watchers, changelog, comments, worklogs, epic_summary. 'epic_summary' only applies when the issue is an Epic: it adds child-issue aggregations (counts by status, assignee, and type, plus a completion percentage). By default the summary is aggregate-only; set 'epic_summary_children=true' to also inline a compact child list. Note: transitions inlined via include are lightweight (no required_fields). Use jira_get_transitions with expand_fields=true for full field metadata. |
+| `include` | `string` | No | Comma-separated sections. Choose `remote_links`, `transitions`, `watchers`, `changelog`, `comments`, `worklogs`, `epic_summary` or `all`. Use `jira_get_transitions` for transition field details. |
 | `epic_summary_children` | `boolean` | No | When true and 'epic_summary' is included on an Epic, also inline a compact list of child issues (key, status, assignee) alongside the aggregates. Ignored unless 'epic_summary' is requested and the issue is an Epic. |
 | `max_epic_children` | `integer` | No | Maximum number of child issues to aggregate for 'epic_summary' (1-500). If the cap is reached the summary sets 'truncated': true. |
 | `use_display_names` | `boolean` | No | When true, custom field keys in the output use human-readable display names (e.g. 'Story Points') instead of opaque IDs (e.g. 'customfield_10243'). The 'names' expansion is added automatically. Standard fields are unaffected. |
@@ -27,16 +27,10 @@ Get details of a specific Jira issue.
 ```
 
 <Tip>
-Use `fields: "*all"` to get all fields including custom ones. Use `expand: "renderedFields"` for rendered HTML content. Use `include: "all"` to inline common enrichments that otherwise require separate tool calls. The response includes `browse_url`, a direct link to the issue in the Jira web UI.
+Request `environment` or `attachment` explicitly when you need them. Use `fields: "*all"` for all fields. Set `JIRA_URL` for a `browse_url` link in issue and search results.
 
-Set `use_display_names: true` to get human-readable keys for custom fields instead of opaque IDs like `customfield_XXXXX`. If a display name conflicts with another output key, that custom field keeps its raw ID so no value is lost.
-
-The `environment` system field is returned (as plain text; Cloud ADF is converted) when you request it via `fields`, for example `fields: "summary,environment"` or `fields: "*all"`. It is not part of the default field set and is omitted when empty.
+With `use_display_names: true`, a custom field keeps its ID if its display name would overwrite another key.
 </Tip>
-
-<Warning>
-Custom field IDs differ between Cloud and Server/DC. Use `jira_search_fields` to discover field IDs.
-</Warning>
 
 ---
 
@@ -61,12 +55,12 @@ Create a new Jira issue with optional Epic link or parent for subtasks.
 ```
 
 <Tip>
-Use Markdown in the description — it's automatically converted to ADF (Cloud) or wiki markup (Server/DC). On Jira Cloud, mention users with `[~accountid:ACCOUNT_ID]` or `@[Display Name](accountid:ACCOUNT_ID)`. Use `{expand:Title}` and `{expand}` around content to create a collapsible section on Jira Cloud. For epics, provide `epic_name` parameter.
+Check `jira_get_project_issue_types` and `jira_get_create_fields` for required fields. Pass additional fields as a JSON string in `additional_fields`.
 </Tip>
 
-<Warning>
-Cloud uses ADF format internally (auto-converted from Markdown). Server/DC uses wiki markup.
-</Warning>
+<Note>
+Cloud converts Markdown to Atlassian Document Format. A Markdown image becomes a link to its URL. Upload the file separately to attach it. Server/Data Center converts Markdown to Jira wiki markup by default.
+</Note>
 
 ---
 
@@ -79,12 +73,12 @@ Update an issue and optionally delete attachments, transition, comment, and log 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123', 'ACV2-642') |
-| `fields` | `string` | No | JSON string of fields to update. For 'assignee', provide a string identifier (email, name, or accountId). For 'description', provide text in Markdown format; on Jira Cloud, use '`{expand:Title}`...`{expand}`' for a collapsible section and '`{status:color=green\|title=Done}`' for an inline status lozenge. On Jira Cloud only, for 'parent', provide an issue key or `{"key": "PROJ-123"}` to set the parent, or null to clear it. On Server/DC, clear an Epic Link by updating its custom field directly, such as `{"customfield_10014": null}`. Example: '`{"assignee": "user@example.com", "summary": "New Summary", "description": "## Updated\nMarkdown text"}`' |
+| `fields` | `string` | No | JSON object encoded as a string. Use Markdown for descriptions and an identifier for an assignee. On Cloud use `{"parent":"PROJ-123"}` to set a parent or `{"parent":null}` to clear it. On Server/Data Center clear the Epic Link custom field by ID. |
 | `additional_fields` | `string` | No | (Optional) JSON string of additional fields to update. Use this for custom fields or more complex updates. Link to epic: `{"epicKey": "EPIC-123"}` or `{"epic_link": "EPIC-123"}`. On Jira Cloud, set a parent with `{"parent": "PROJ-123"}` and clear it with `{"parent": null}`. On Server/DC, clear an Epic Link by updating its custom field directly, such as `{"customfield_10014": null}`. |
 | `components` | `string` | No | (Optional) Comma-separated list of component names (e.g., 'Frontend,API') |
 | `attachments` | `string` | No | Comma-separated paths or a JSON array string of paths under the server's file directory. Use `attachments_base64` for files on the client. |
 | `attachments_base64` | `string` | No | (Optional) JSON string array of files to attach as base64-encoded content, without the server reading from disk. Use this when the server cannot access host file paths (e.g. a remote or containerized MCP server). Each entry needs 'filename' and 'content_base64'. Example: '[`{"filename": "hello.txt", "content_base64": "SGVsbG8="}`]'. Can be combined with 'attachments'. |
-| `delete_attachments` | `string` | No | (Optional) JSON array or comma-separated list of attachment IDs to delete from the issue. IDs come from the issue's attachment metadata (e.g. jira_get_issue). Example: '10001,10002'. |
+| `delete_attachments` | `string` | No | Attachment IDs as a comma-separated string or a JSON array encoded as a string. Duplicates are removed. |
 | `transition` | `string` | No | (Optional) Transition name or ID. Transition names are resolved case-insensitively. |
 | `comment` | `string` | No | (Optional) Comment text in Markdown format. |
 | `comment_visibility` | `string` | No | (Optional) Comment visibility as a JSON string, for example '`{"type":"group","value":"jira-users"}`'. |
@@ -93,16 +87,20 @@ Update an issue and optionally delete attachments, transition, comment, and log 
 | `return_fields` | `string` | No | Comma-separated fields to return with the issue key. Defaults to `*all`. |
 
 ```json
-{"issue_key": "PROJ-123", "fields": "{\"summary\": \"Updated title\", \"description\": \"New description\"}", "transition": "Done", "comment": "Completed the work", "worklog": "1h"}
+{"issue_key": "PROJ-123", "fields": "{\"summary\":\"Updated title\"}", "return_fields": "summary"}
+```
+
+```json
+{"issue_key": "PROJ-123", "delete_attachments": "10001,10002"}
 ```
 
 <Tip>
-Save response tokens: after an update you rarely need the whole issue back. Set `return_fields` to only the field(s) you changed (e.g., `return_fields: "duedate"`) — this can cut thousands of tokens. Use `*all` only when you need the full updated issue.
-
-`fields` is optional when you only need to transition, comment, or log work. If `transition` and `comment` are both provided, the issue is transitioned first and the comment is added separately afterward. Use `comment_visibility` to restrict the comment's visibility.
-
-Use `additional_fields` as a JSON string for any field not covered by explicit parameters. On Jira Cloud only, pass `{"parent": null}` to clear an issue's parent. Jira Server/DC rejects that parent update format; clear an Epic Link there by updating its custom field directly, for example `{"customfield_10014": null}` using the field ID returned by `jira_search_fields`.
+Use `return_fields` to limit the response. You can omit `fields` to change attachments, transition, comment or log work. When you supply both `transition` and `comment`, the transition runs first. Check `operations_performed` and `operations_failed` before retrying any part of an update.
 </Tip>
+
+<Note>
+The second example deletes files. First call `jira_get_issue` with `fields` set to `attachment` and check the IDs in `attachments`. Each ID must belong to that issue. If the server cannot list its attachments, it deletes none. Each success appears as `attachment_deleted:ID`.
+</Note>
 
 ---
 
@@ -163,6 +161,10 @@ Create multiple Jira issues in a batch.
 | `issues` | `string` | Yes | JSON array of issue objects. Each object should contain: - project_key (required): The project key (e.g., 'PROJ') - summary (required): Issue summary/title - issue_type (required): Type of issue (e.g., 'Task', 'Bug') - description (optional): Issue description in Markdown format - assignee (optional): Assignee username or email - components (optional): Array of component names or ID objects - parent (required for subtasks): Issue key or object with a key - additional_fields (optional): Object or JSON object string. Values repeated at the top level must agree. Example: [ `{"project_key": "PROJ", "summary": "Issue 1", "issue_type": "Task"}`, `{"project_key": "PROJ", "summary": "Issue 2", "issue_type": "Bug", "components": ["Frontend"]}` ] |
 | `validate_only` | `boolean` | No | If true, only validates the issues without creating them |
 
+<Tip>
+Run with `validate_only: true` first. Invalid rows stop submission. Jira can still reject individual rows after submission. Compare the result with the issues on the site before retrying.
+</Tip>
+
 ---
 
 ### Transition Issue
@@ -176,15 +178,15 @@ Transition a Jira issue to a new status.
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123', 'ACV2-642') |
 | `transition_id` | `string` | Yes | ID or name of the transition to perform (case-insensitive name match, e.g. 'In Progress', 'Done'). Use the jira_get_transitions tool first to see the available transitions for the issue. Example values: '11', '21', '31', 'In Progress' |
 | `fields` | `string` | No | (Optional) JSON string of fields to update during the transition. Some transitions require specific fields to be set (e.g., resolution). Example: '`{"resolution": {"name": "Fixed"}}`' |
-| `comment` | `string` | No | (Optional) Comment to add during the transition in Markdown format. This will be visible in the issue history. Rejected for projects listed in JIRA_INTERNAL_ONLY_PROJECTS (a transition comment may be customer-visible on JSM and cannot be forced internal): transition without a comment, then post an internal note with jira_add_comment(public=false). On Jira Cloud, the workflow transition's screen must include a Comment field; if Jira omits the comment, add it separately with jira_add_comment. |
+| `comment` | `string` | No | On Cloud the transition screen must have a Comment field. For internal-only projects omit this argument and use `jira_add_comment` with `public: false` separately. |
 | `update_data` | `string` | No | (Optional) JSON string of Jira update operations to include in the transition. Use this for worklogs and other transition-time operations. On Jira Cloud, text in comment bodies and worklog comments is treated as Markdown and converted to ADF. Example: '`{"worklog": [{"add": {"timeSpent": "1h"}}]}`' |
 
 ```json
-{"issue_key": "PROJ-123", "transition_name": "Done", "comment": "Closing as completed"}
+{"issue_key": "PROJ-123", "transition_id": "31", "comment": "Closing as completed"}
 ```
 
 <Tip>
-Use `jira_get_transitions` first to see available transitions for the current issue state.
+Use `jira_get_transitions` to find a valid transition ID or name for this issue.
 </Tip>
 
 ---
@@ -201,7 +203,7 @@ Get available status transitions for a Jira issue.
 | `expand_fields` | `boolean` | No | Whether to expand transition field metadata. When true, requests required field details (allowed values, schema) for each transition. Defaults to false (lightweight). |
 
 <Note>
-`required_fields` covers only transition **screen** fields. Jira workflow **validators** (e.g. "Time Spent required") are not exposed through the REST API — a transition may still be rejected even when all `required_fields` are satisfied.
+Set `expand_fields` to `true` for `required_fields`. This only covers the transition screen. Workflow validators can still reject a transition.
 </Note>
 
 ---

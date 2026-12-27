@@ -14,17 +14,21 @@ Add a comment to a Jira issue.
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123', 'ACV2-642') |
 | `body` | `string` | Yes | Comment text in Markdown format |
 | `visibility` | `string` | No | (Optional) Comment visibility as JSON string (e.g. '`{"type":"group","value":"jira-users"}`') |
-| `public` | `boolean` | No | (Optional) For JSM customer requests. Set to true for customer-visible comment, false for internal agent-only comment. Posted via the ServiceDesk API as a raw string; Jira Cloud renders it server-side and stores ADF (markdown observed to render on Cloud, without the client-side markdown-to-ADF guarantees of the regular comment path). Cannot be combined with visibility on a request. On an issue that is not a JSM customer request (e.g. a plain Jira Task) an ordinary comment is posted; false also marks it internal (comment property sd.public.comment), so it stays internal if the issue later becomes a request, unless visibility is also set, which then applies instead. If the issue's project is listed in JIRA_INTERNAL_ONLY_PROJECTS, only public=false is accepted on a request - public=true or omitting this field is rejected; on a non-request there, public=true is rejected too and omitting it marks the comment internal. |
+| `public` | `boolean` | No | On a service request, set `false` for an internal note or `true` for a customer reply. Omit `visibility` in either case. Omit `public` for a regular Jira comment. |
 
 ```json
 {"issue_key": "PROJ-123", "body": "## Investigation\n\nFound the root cause in module X."}
 ```
 
 <Tip>
-Supports Markdown formatting. On Jira Cloud, mention users with `[~accountid:ACCOUNT_ID]` or `@[Display Name](accountid:ACCOUNT_ID)`. Use `visibility` to restrict a comment to a Jira group or project role. The generated schema lists `body`, but callers may use `comment` as an equivalent input alias for the same comment text.
+Mention a Cloud user with `[~accountid:ACCOUNT_ID]`. The server also accepts `comment` as an alias for `body`.
 
-For an ordinary comment, omit `public`. On a Jira Service Management customer request, setting `public` sends the comment through the ServiceDesk API: `public: false` posts an internal (agent-only) note and `public: true` a customer-visible reply. There is no fallback to the regular comment API if that call fails. On an issue that is not a JSM customer request, an ordinary comment is posted (any `visibility` restriction applies to it); `public: false` also sets the `sd.public.comment` internal property, so the comment stays internal if the issue later becomes a request. With `visibility` also set, `public: false` is dropped and only the restriction applies. Jira Cloud stores an ordinary comment as customer-visible, so in a JSM project a comment posted without `public: false` shows on the portal once the issue becomes a request. `public` cannot be combined with `visibility` on a request. In a project listed in `JIRA_INTERNAL_ONLY_PROJECTS`, only `public: false` is accepted on a request. On an issue there that is not a request, `public: true` is rejected too and omitting `public` marks the comment internal.
+On a customer request, use `public: false` for private information. This is required in `JIRA_INTERNAL_ONLY_PROJECTS`. A failed service desk call never falls back to a regular comment.
 </Tip>
+
+<Note>
+On other issues `public: false` marks the comment internal in case the issue later becomes a request. If you also pass `visibility`, only that restriction applies. In internal-only projects, omitting `public` marks the comment internal and `public: true` is rejected.
+</Note>
 
 ---
 
@@ -40,7 +44,19 @@ Edit or delete an existing comment on a Jira issue.
 | `comment_id` | `string` | Yes | The ID of the comment to edit or delete |
 | `body` | `string` | No | Updated comment text in Markdown format. Required when action is 'edit'. |
 | `visibility` | `string` | No | (Optional) Comment visibility as JSON string (e.g. '`{"type":"group","value":"jira-users"}`') |
-| `action` | `string` | No | (Optional) 'edit' (default) replaces the comment body; 'delete' removes the comment and takes no body or visibility. |
+| `action` | `string` | No | Use `edit` (default) with a body. To delete, pass `delete` and omit both `body` and `visibility`. |
+
+```json
+{"issue_key": "PROJ-123", "comment_id": "10001", "body": "Fixed in the next release."}
+```
+
+```json
+{"issue_key": "PROJ-123", "comment_id": "10001", "action": "delete"}
+```
+
+<Note>
+The second example permanently removes the comment. Check the ID on the issue before running it. A successful deletion returns `deleted_comment_id`. Projects in `JIRA_INTERNAL_ONLY_PROJECTS` block edits and deletions of public comments.
+</Note>
 
 ---
 
@@ -65,7 +81,7 @@ Add a worklog entry to a Jira issue.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123', 'ACV2-642') |
-| `time_spent` | `string` | Yes | Time spent in Jira format. Examples: '1h 30m' (1 hour and 30 minutes), '1d' (1 day), '30m' (30 minutes), '4h' (4 hours) |
+| `time_spent` | `string` | Yes | Jira duration such as `1h 30m`. Jira uses the site's workday and week settings for `1d` and `1w`. Use `3600` or `3600s` for exactly one hour. |
 | `comment` | `string` | No | (Optional) Comment for the worklog in Markdown format |
 | `started` | `string` | No | (Optional) Start time in ISO format. If not provided, the current time will be used. Example: '2023-08-01T12:00:00.000+0000' |
 | `original_estimate` | `string` | No | (Optional) New value for the original estimate |
@@ -83,19 +99,15 @@ Get changelogs for multiple Jira issues (Cloud only).
 |-----------|------|----------|-------------|
 | `issue_ids_or_keys` | `string` | Yes | Comma-separated list of Jira issue IDs or keys (e.g. 'PROJ-123,PROJ-124') |
 | `fields` | `string` | No | (Optional) Comma-separated list of fields to filter changelogs by (e.g. 'status,assignee'). Default to None for all fields. |
-| `limit` | `integer` | No | Maximum number of changelogs to return in result for each issue. Default to -1 for all changelogs. Notice that it only limits the results in the response, the function will still fetch all the data. |
+| `limit` | `integer` | No | Number of changes to return per issue after fetching the history. The default `-1` returns all changes read. |
 
 ```json
-{"issue_keys": ["PROJ-1", "PROJ-2", "PROJ-3"]}
+{"issue_ids_or_keys": "PROJ-1,PROJ-2,PROJ-3", "fields": "status"}
 ```
 
 <Tip>
-Efficient for tracking field changes across multiple issues at once. Returns change history for each issue.
+If the final entry has `truncated: true`, request fewer issues at once.
 </Tip>
-
-<Warning>
-Only available on Jira Cloud.
-</Warning>
 
 ---
 

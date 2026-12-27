@@ -11,7 +11,7 @@ Search Jira issues using JQL (Jira Query Language).
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `jql` | `string` | Yes | JQL query string (Jira Query Language). Examples: - Find Epics: "issuetype = Epic AND project = PROJ" - Find issues in Epic: "parent = PROJ-123" - Find by status: "status = 'In Progress' AND project = PROJ" - Find by assignee: "assignee = currentUser()" - Find recently updated: "updated >= -7d AND project = PROJ" - Find by label: "labels = frontend AND project = PROJ" - Find by priority: "priority = High AND project = PROJ" |
+| `jql` | `string` | Yes | Jira Query Language expression, such as `project = PROJ AND assignee = currentUser()`. |
 | `fields` | `string` | No | (Optional) Comma-separated fields to return in the results. Use '*all' for all fields, or specify individual fields like 'summary,status,assignee,priority' |
 | `limit` | `integer` | No | Number of issues to return (minimum 1, default 10). The server can cap this with `ATLASSIAN_MAX_PAGINATION_LIMIT`. |
 | `start_at` | `integer` | No | Zero-based offset on Server/Data Center. Use `page_token` on Cloud. |
@@ -21,22 +21,12 @@ Search Jira issues using JQL (Jira Query Language).
 | `use_display_names` | `boolean` | No | When true, custom field keys in the output use human-readable display names (e.g. 'Story Points') instead of opaque IDs (e.g. 'customfield_10243'). The 'names' expansion is added automatically. Standard fields are unaffected. |
 
 ```json
-{"jql": "project = PROJ AND status = 'In Progress' ORDER BY updated DESC", "limit": 20}
+{"jql": "project = PROJ AND status = 'In Progress' ORDER BY updated DESC, key ASC", "limit": 20}
 ```
 
 <Tip>
-Always use `ORDER BY` for deterministic results. Use `fields` parameter to limit returned data for faster queries. Every issue in the response includes `browse_url`, a direct link to that issue in the Jira web UI.
-
-Set `use_display_names: true` to get human-readable keys for custom fields instead of opaque IDs like `customfield_XXXXX`. If a display name conflicts with another output key, that custom field keeps its raw ID so no value is lost.
-
-Cloud supports cursor-based pagination via `page_token` for deterministic results across large datasets. Continue by passing the response's `next_page_token` back as `page_token`; Server/DC uses `start_at` instead.
-
-The `environment` system field is returned (as plain text; Cloud ADF is converted) when you request it via `fields`, for example `fields: "summary,environment"` or `fields: "*all"`. It is not part of the default field set and is omitted when empty.
+Keep the same sort order across pages. Pass `next_page_token` as `page_token` on Cloud. On Server/Data Center advance `start_at` by the number returned, up to 50 per call. See [JQL examples](/docs/guides/jql-guide).
 </Tip>
-
-<Warning>
-Some JQL functions (e.g., `issueHistory()`) are Cloud-only.
-</Warning>
 
 ---
 
@@ -53,11 +43,11 @@ Search Jira fields by keyword with fuzzy match.
 | `refresh` | `boolean` | No | Whether to force refresh the field list |
 
 ```json
-{"keyword": "story points", "issue_type": "Story", "project_key": "PROJ"}
+{"keyword": "story points", "limit": 5}
 ```
 
 <Tip>
-Use this to discover custom field IDs before using them in `jira_create_issue` or `jira_update_issue`.
+Use the returned field ID in `jira_get_field_options` to look up allowed values.
 </Tip>
 
 ---
