@@ -662,8 +662,9 @@ _GROWTH_CASES = {
     "md_admonitions": ("conf_write", "'!!! note\\n# h\\n' * k", 2340),
     "md_deep_indentation": (
         "conf_write",
-        "''.join('  ' * i + '- a\\n' for i in range(k))",
-        128,
+        # The text grows with the square of the depth, so 4 * k is 4x the text.
+        "''.join('  ' * i + '- a\\n' for i in range(int(k**0.5)))",
+        256 * 256,
     ),
     "md_paragraphs": ("conf_write", "'a\\n\\n' * k", 21800),
     "jira_fence_runs": ("jira_read", "'```' * k", 10500),
