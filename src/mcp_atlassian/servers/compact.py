@@ -1,7 +1,9 @@
 """Opt-in discovery for clients that can only call tools from the first list."""
 
 import json
+import re
 from collections.abc import Callable, Sequence
+from itertools import pairwise
 from typing import Any
 
 from fastmcp.exceptions import NotFoundError
@@ -24,9 +26,9 @@ PINNED = frozenset(
         "confluence_add_comment",
         "confluence_create_page",
         "confluence_get_comments",
+        "confluence_get_labels",
         "confluence_get_page",
         "confluence_get_page_children",
-        "confluence_get_page_diff",
         "confluence_get_page_history",
         "confluence_reply_to_comment",
         "confluence_search",
@@ -34,7 +36,7 @@ PINNED = frozenset(
         "confluence_update_page_section",
         "jira_add_comment",
         "jira_create_issue",
-        "jira_edit_comment",
+        "jira_create_issue_link",
         "jira_get_create_fields",
         "jira_get_field_options",
         "jira_get_issue",
@@ -66,23 +68,29 @@ class _Run(BaseModel):
 SEARCH = MCPTool(
     name="search_tools",
     description=(
-        "The initial list is partial. If an operation or result field is missing, "
-        "search before reporting it unavailable. Use English keywords for up to "
-        "five matches, an exact tool name, or 'groups' followed by a group name "
-        "to see all its tools. Each match includes its input schema and runner."
+        "Find Jira and Confluence operations beyond the partial initial list. "
+        "Search before giving up on a missing action or field. Use short English "
+        "keywords for up to five matches, an exact tool name, or a group name "
+        "for all its tools. Query 'groups' to list groups. Pass the chosen name "
+        "and arguments matching inputSchema to its runner."
     ),
     inputSchema=_Search.model_json_schema(),
     annotations=ToolAnnotations(readOnlyHint=True),
 )
 READ = MCPTool(
     name="run_read_tool",
-    description="Run a read-only operation by name using the schema from search_tools.",
+    description=(
+        "Read data with a tool found by search_tools. Put its inputs in arguments."
+    ),
     inputSchema=_Run.model_json_schema(),
     annotations=ToolAnnotations(readOnlyHint=True),
 )
 WRITE = MCPTool(
     name="run_write_tool",
-    description="Run a write operation from search_tools. May change or delete data.",
+    description=(
+        "Run a write tool found by search_tools. Put its inputs in arguments. "
+        "May change or delete data."
+    ),
     inputSchema=_Run.model_json_schema(),
     annotations=ToolAnnotations(readOnlyHint=False),
 )
@@ -107,7 +115,49 @@ def helpers(tools: Sequence[Tool]) -> list[MCPTool]:
     runners = [r for r in (READ, WRITE) if r.name in available]
     if not runners:
         return []
-    return [tool.model_copy(deep=True) for tool in (SEARCH, *runners)]
+    # Clients may search the initial list locally before exposing this helper.
+    # Only advertise groups that are actually accessible in this request.
+    groups = {tag for t in tools if _runner(t) and (tag := get_toolset_tag(t.tags))}
+    discovery = SEARCH.model_copy(deep=True)
+    discovery.description = f"{SEARCH.description} Groups: {', '.join(sorted(groups))}."
+    return [discovery, *(tool.model_copy(deep=True) for tool in runners)]
+
+
+async def _keywords(catalog: list[Tool], query: str) -> list[Tool]:
+    """Favor operation names over incidental references in parameter descriptions."""
+    words = re.findall(r"[a-z0-9]+", query)
+    services = {"jira", "confluence"}.intersection(words)
+    if len(services) == 1:
+        catalog = [t for t in catalog if t.name.partition("_")[0] in services]
+    if not catalog:
+        return []
+
+    # Match singular/plural nouns and split compounds such as "work log".
+    terms = {word.removesuffix("s") for word in words if word not in services}
+
+    def priority(tool: Tool) -> tuple[bool, bool, bool, int, int]:
+        parts = tool.name.split("_")[1:]
+        names = {p.removesuffix("s") for p in parts}
+        for a, b in pairwise(words):
+            if (a + b).removesuffix("s") in names:
+                names.update((a.removesuffix("s"), b.removesuffix("s")))
+        # Preserve full-text relevance for sentences with context beyond the name.
+        if not terms or not terms <= names:
+            return False, False, False, 0, 0
+        # For a bare noun, prefer listing metadata to transferring files.
+        listing = parts[0] in {"get", "list"}
+        destructive = bool(tool.annotations and tool.annotations.destructiveHint)
+        exact = len(set(parts).intersection(words))
+        return True, listing, not destructive, exact, -len(parts)
+
+    # Keep BM25 order within ties. Rerank before truncating, including tools
+    # matched only by normalized name. The index lives for one request only.
+    ranked = await BM25SearchTransform(max_results=len(catalog))._search(catalog, query)
+    candidates = {t.name: t for t in ranked}
+    for tool in catalog:
+        if priority(tool)[0]:
+            candidates.setdefault(tool.name, tool)
+    return sorted(candidates.values(), key=priority, reverse=True)[:5]
 
 
 async def search(
@@ -125,13 +175,13 @@ async def search(
     matches: Sequence[Tool]
     if query == "groups":
         return [TextContent(type="text", text=json.dumps({"groups": sorted(groups)}))]
-    if query in groups:
-        matches = [t for t in catalog if get_toolset_tag(t.tags) == query]
+    group = query.removeprefix("groups ").strip()
+    if group in groups:
+        matches = [t for t in catalog if get_toolset_tag(t.tags) == group]
     elif query.startswith(("jira_", "confluence_")):
         matches = [t for t in catalog if t.name == query]
     else:
-        # The transform caches its index, so never reuse it across requests.
-        matches = await BM25SearchTransform()._search(catalog, query)
+        matches = await _keywords(catalog, query)
 
     results = []
     for tool in matches:
@@ -140,11 +190,15 @@ async def search(
             exclude_none=True,
         )
         results.append({**entry, "runner": _runner(tool)})
-    return [
-        TextContent(
-            type="text", text=json.dumps({"tools": results}, separators=(",", ":"))
+    payload: dict[str, Any] = {"tools": results}
+    if results:
+        payload["hint"] = (
+            "Discovery only. Call the chosen runner with the tool's name and "
+            "an arguments object matching its inputSchema."
         )
-    ]
+    else:
+        payload["hint"] = "Query 'groups', then search for a returned group name."
+    return [TextContent(type="text", text=json.dumps(payload, separators=(",", ":")))]
 
 
 def resolve(

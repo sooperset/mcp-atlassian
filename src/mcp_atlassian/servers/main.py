@@ -447,14 +447,16 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
             if request is not None and isinstance(result.root, ListToolsResult):
                 state = self._app_context()
                 if state and state.compact_tool_list:
+                    tools = result.root.tools
+                    permitted = [t for t in tools if t.name not in compact.HELPERS]
                     visible = compact.PINNED | compact.HELPERS
-                    # When filters leave no hidden targets, omit the helpers
-                    # from discovery only. Cached clients can still call them.
-                    if all(t.name in visible for t in result.root.tools):
-                        visible = compact.PINNED
-                    result.root.tools = [
-                        t for t in result.root.tools if t.name in visible
-                    ]
+                    short = [t for t in tools if t.name in visible]
+                    # When filters leave few tools, the helpers would make the
+                    # list no shorter. List the tools themselves instead.
+                    # Clients that cached the helpers can still call them.
+                    result.root.tools = (
+                        short if len(short) < len(permitted) else permitted
+                    )
             return result
 
         handlers[ListToolsRequest] = list_tools

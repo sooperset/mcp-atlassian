@@ -206,6 +206,6 @@ async def test_optional_allowlist_survives_a_shorter_list(
         assert _is_error(reply) and "Unknown tool" in _error_text(reply)
         jira.get_issue_watchers.assert_not_called()
     else:
-        assert shown == ({"search_tools", "run_read_tool"} if profile else {name})
+        assert shown == {name}
         assert not _is_error(reply)
         jira.get_issue_watchers.assert_called_once_with("TEST-1")

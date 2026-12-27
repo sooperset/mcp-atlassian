@@ -3341,7 +3341,11 @@ async def create_issue_link(
     link_type: Annotated[
         str,
         Field(
-            description="The type of link to create (e.g., 'Duplicate', 'Blocks', 'Relates to')"
+            description=(
+                "Use the exact configured link type name. If unsure, use the "
+                "'name' field from jira_get_link_types. The 'inward' and "
+                "'outward' fields describe how the link is displayed."
+            )
         ),
     ],
     inward_issue_key: Annotated[

@@ -130,8 +130,9 @@ what's enabled. Unset the variable to list all permitted tools again.
    to `run_read_tool`. Review the target and arguments before approving
    `run_write_tool`. Each runner appears only when it has a permitted target.
 
-If your filters leave only tools that are already on the short list, the server
-omits the helpers. For example, `TOOLSETS=jira_transitions` lists two tools.
+If your filters leave so few tools that the helpers would not shorten the list,
+the server lists those tools instead. For example, `TOOLSETS=jira_transitions`
+lists two tools.
 
 Compact mode changes the list only. Clients can still call permitted tools
 by name, including writes. Use the access controls above to restrict calls.

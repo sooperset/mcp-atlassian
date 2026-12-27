@@ -86,7 +86,10 @@ async def test_compact_clients_keep_their_own_services_and_identity(monkeypatch)
         )
         async with Client(transport) as client:
             shown = {tool.name for tool in await client.list_tools()}
-            assert ("run_write_tool" in shown) == has_wiki
+            wiki_tools = {"confluence_get_labels", "confluence_add_label"}
+            assert shown == {"jira_get_issue_watchers"} | (
+                wiki_tools if has_wiki else set()
+            )
             result = await client.call_tool_mcp(
                 "run_read_tool",
                 {"name": "jira_get_issue_watchers", "arguments": {"issue_key": "SO-1"}},

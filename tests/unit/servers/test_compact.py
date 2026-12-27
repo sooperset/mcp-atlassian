@@ -78,7 +78,13 @@ async def test_first_list_and_reachable_catalog(monkeypatch, caplog, count):
     async with Client(main_mcp) as client:
         shown = {t.name: t for t in await client.list_tools()}
         assert len(shown) == 28
-        assert {"jira_get_issue", "confluence_search"} <= shown.keys()
+        assert {
+            "jira_get_issue",
+            "confluence_search",
+            "confluence_get_labels",
+            "jira_create_issue_link",
+        } <= shown.keys()
+        assert not {"jira_edit_comment", "confluence_get_page_diff"} & shown.keys()
         assert not {WATCHERS, ADD} & shown.keys()
         assert shown.keys() - original.keys() == {SEARCH, READ, WRITE}
         assert all(shown[n] == original[n] for n in shown.keys() & original.keys())
@@ -89,6 +95,7 @@ async def test_first_list_and_reachable_catalog(monkeypatch, caplog, count):
 
         found = set()
         for group in (await search(client, "groups"))["groups"]:
+            assert group in shown[SEARCH].description
             for entry in (await search(client, group))["tools"]:
                 name = entry["name"]
                 tool = original[name]
@@ -111,12 +118,18 @@ async def test_keyword_and_exact_search(monkeypatch):
     monkeypatch.setattr(ErrorPreservingFastMCP, "_call_tool_mcp", dispatch)
     async with Client(main_mcp) as client:
         initial = await client.list_tools()
-        hits = (await search(client, "list sprints on a board"))["tools"]
+        result = await search(client, "list sprints on a board")
+        assert "runner" in result["hint"] and "arguments" in result["hint"]
+        hits = result["tools"]
         assert 1 <= len(hits) <= 5
         assert hits[0]["name"] == "jira_get_sprints_from_board"
         assert (await search(client, hits[0]["name"]))["tools"] == hits[:1]
         assert len((await search(client, "jira_agile"))["tools"]) > 5
-        assert (await search(client, "zzznomatches"))["tools"] == []
+        assert await search(client, "groups jira_agile") == await search(
+            client, "jira_agile"
+        )
+        empty = await search(client, "zzznomatches")
+        assert empty["tools"] == [] and "groups" in empty["hint"]
         for runner, name in (
             (READ, ADD),
             (WRITE, WATCHERS),
@@ -132,6 +145,35 @@ async def test_keyword_and_exact_search(monkeypatch):
         assert (await run(client, READ, WATCHERS, [])).isError
         assert await client.list_tools() == initial
     dispatch.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("confluence attachment", "confluence_get_attachments"),
+        ("confluence attachments", "confluence_get_attachments"),
+        ("confluence upload attachment", "confluence_upload_attachment"),
+        ("jira work log", "jira_get_worklog"),
+        ("jira add worklogs", "jira_add_worklog"),
+        ("jira create issue link", "jira_create_issue_link"),
+        ("jira issue link", "jira_create_issue_link"),
+        ("jira remove issue link", "jira_remove_issue_link"),
+    ],
+)
+async def test_operation_names_rank_before_incidental_mentions(query, expected):
+    async with Client(main_mcp) as client:
+        hits = (await search(client, query))["tools"]
+        assert 1 <= len(hits) <= 5
+        assert hits[0]["name"] == expected
+        assert all(t["name"].startswith(query.split()[0] + "_") for t in hits)
+
+
+async def test_long_query_still_matches_permission_descriptions():
+    async with Client(main_mcp) as client:
+        result = await search(client, "Confluence check page access permissions user")
+        assert "confluence_check_content_permissions" in {
+            t["name"] for t in result["tools"]
+        }
 
 
 @pytest.mark.parametrize(
@@ -172,6 +214,17 @@ async def test_no_service_has_no_helpers(monkeypatch):
         assert await client.list_tools() == []
         assert (await client.call_tool_mcp(SEARCH, {"query": "groups"})).isError
         assert (await run(client, READ, WATCHERS, ISSUE)).isError
+
+
+async def test_helper_description_respects_the_current_catalog(monkeypatch):
+    hidden = "jira_get_worklog,jira_get_agile_boards,jira_get_project_versions"
+    monkeypatch.setenv("ENABLED_TOOLS", f"{WATCHERS},{hidden}")
+    async with Client(main_mcp) as client:
+        tools = {t.name: t for t in await client.list_tools()}
+        assert set(tools) == {SEARCH, READ}
+        assert "jira_watchers" in tools[SEARCH].description
+        assert "confluence_labels" not in tools[SEARCH].description
+        assert "jira_links" not in tools[SEARCH].description
 
 
 @pytest.fixture
@@ -296,12 +349,13 @@ async def test_upload_respects_the_configured_directory(monkeypatch, wiki, tmp_p
         {"TOOLSETS": "jira_comments"},
         {"TOOLSETS": "jira_transitions"},
         {"ENABLED_TOOLS": "jira_search,jira_get_issue"},
+        {"ENABLED_TOOLS": WATCHERS},
+        {"ENABLED_TOOLS": f"jira_search,{WATCHERS}"},
+        {"ENABLED_TOOLS": f"{WATCHERS},jira_get_worklog"},
         {"ENABLED_TOOLS": f"jira_search,{ADD}", "READ_ONLY_MODE": "true"},
     ],
 )
-async def test_compact_omits_helpers_when_every_target_is_visible(
-    monkeypatch, settings
-):
+async def test_compact_never_lists_more_than_the_permitted_tools(monkeypatch, settings):
     for key, value in settings.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("TOOL_LIST_PROFILE")
@@ -321,8 +375,9 @@ async def test_compact_omits_helpers_when_every_target_is_visible(
         assert (await run(client, WRITE, ADD, ISSUE)).isError
 
 
-async def test_one_hidden_target_still_needs_discovery(monkeypatch):
-    monkeypatch.setenv("ENABLED_TOOLS", f"jira_search,{WATCHERS}")
+async def test_helpers_appear_once_they_shorten_the_list(monkeypatch):
+    hidden = f"{WATCHERS},jira_get_worklog,jira_get_link_types"
+    monkeypatch.setenv("ENABLED_TOOLS", f"jira_search,{hidden}")
     async with Client(main_mcp) as client:
         assert {t.name for t in await client.list_tools()} == {
             "jira_search",

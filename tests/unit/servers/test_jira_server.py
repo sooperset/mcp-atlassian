@@ -5861,8 +5861,12 @@ async def test_field_and_link_filters(
 
 @pytest.mark.anyio
 async def test_issue_link_actions(
-    jira_client: Client, mock_jira_fetcher: MagicMock
+    jira_client: Client, mock_jira_fetcher: MagicMock, jira_sub_mcp: FastMCP
 ) -> None:
+    tool = await jira_sub_mcp.get_tool("create_issue_link")
+    description = tool.parameters["properties"]["link_type"]["description"]
+    assert "'name' field from jira_get_link_types" in description
+    assert "inward" in description and "outward" in description
     fetcher = mock_jira_fetcher
     fetcher.link_issue_to_epic.return_value.to_simplified_dict.return_value = {
         "key": "TEST-1"

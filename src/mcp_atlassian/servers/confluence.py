@@ -373,7 +373,10 @@ async def get_page(
     include_metadata: Annotated[
         bool,
         Field(
-            description="Whether to include page metadata such as creation date, last update, version, and labels.",
+            description=(
+                "Include page metadata such as dates and version when available. "
+                "Labels are checked separately with confluence_get_labels."
+            ),
             default=True,
         ),
     ] = True,
@@ -459,7 +462,10 @@ async def get_page(
         )
 
     if include_metadata:
-        result = {"metadata": page_object.to_simplified_dict()}
+        # Label access is a separate toolset. An unchecked field is not an empty list.
+        result = {
+            "metadata": {**page_object.to_simplified_dict(), "labels_checked": False}
+        }
     else:
         result = {"content": {"value": page_object.content}}
 

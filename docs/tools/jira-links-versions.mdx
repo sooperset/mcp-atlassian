@@ -23,7 +23,7 @@ Create a link between two Jira issues.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `link_type` | `string` | Yes | The type of link to create (e.g., 'Duplicate', 'Blocks', 'Relates to') |
+| `link_type` | `string` | Yes | Use the exact configured link type name. If unsure, use the 'name' field from jira_get_link_types. The 'inward' and 'outward' fields describe how the link is displayed. |
 | `inward_issue_key` | `string` | Yes | The key of the inward issue (e.g., 'PROJ-123', 'ACV2-642') |
 | `outward_issue_key` | `string` | Yes | The key of the outward issue (e.g., 'PROJ-456') |
 | `comment` | `string` | No | (Optional) Comment to add to the link. Rejected when either linked issue belongs to a project listed in JIRA_INTERNAL_ONLY_PROJECTS (a link comment may be customer-visible on JSM and cannot be forced internal): create the link without a comment, then post an internal note with jira_add_comment(public=false) on the relevant issue. |
