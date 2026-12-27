@@ -39,8 +39,8 @@ class AnalyticsMixin(ConfluenceClient):
             PageViews with view statistics
 
         Raises:
-            ValueError: If the page is not found or API fails
-            HTTPError: If authentication fails (401/403 are propagated)
+            ValueError: If analytics is unavailable or the response lacks a count
+            HTTPError: If the analytics request fails
         """
         adapter = self._v2_adapter
         if adapter is None:
@@ -58,49 +58,28 @@ class AnalyticsMixin(ConfluenceClient):
             except Exception as e:
                 logger.warning(f"Could not fetch title for page {page_id}: {e}")
 
-        try:
-            views_data = self._get_page_views_direct(page_id)
+        views_data = self._get_page_views_direct(page_id)
+        if not isinstance(views_data, dict) or "count" not in views_data:
+            raise ValueError(f"Missing view count for page {page_id}")
 
-            # Parse the response
-            total_views = views_data.get("count", 0)
+        # Parse last viewed timestamp if available
+        last_viewed = None
+        last_seen_str = views_data.get("lastSeen")
+        if last_seen_str:
+            try:
+                # Try parsing ISO format timestamp
+                last_viewed = datetime.fromisoformat(
+                    last_seen_str.replace("Z", "+00:00")
+                )
+            except (ValueError, AttributeError):
+                pass
 
-            # Parse last viewed timestamp if available
-            last_viewed = None
-            last_seen_str = views_data.get("lastSeen")
-            if last_seen_str:
-                try:
-                    # Try parsing ISO format timestamp
-                    last_viewed = datetime.fromisoformat(
-                        last_seen_str.replace("Z", "+00:00")
-                    )
-                except (ValueError, AttributeError):
-                    pass
-
-            return PageViews(
-                page_id=page_id,
-                page_title=page_title,
-                total_views=total_views,
-                last_viewed=last_viewed,
-            )
-
-        except HTTPError as e:
-            # Propagate auth errors
-            if e.response is not None and e.response.status_code in [401, 403]:
-                raise
-            logger.warning(f"Failed to get views for page {page_id}: {e}")
-            # Return zero views on error (non-auth)
-            return PageViews(
-                page_id=page_id,
-                page_title=page_title,
-                total_views=0,
-            )
-        except Exception as e:
-            logger.warning(f"Unexpected error getting views for page {page_id}: {e}")
-            return PageViews(
-                page_id=page_id,
-                page_title=page_title,
-                total_views=0,
-            )
+        return PageViews(
+            page_id=page_id,
+            page_title=page_title,
+            total_views=views_data["count"],
+            last_viewed=last_viewed,
+        )
 
     def _get_page_views_direct(
         self,

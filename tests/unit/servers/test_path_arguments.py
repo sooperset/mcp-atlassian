@@ -357,7 +357,7 @@ _LONG_ID = "123456789012345678"
             "get_field_options",
             {"field_id": fid},
             _jira,
-            ("GET", f"/rest/api/3/field/{fid}/context?maxResults=100"),
+            ("GET", f"/rest/api/3/field/{fid}/context?startAt=0&maxResults=100"),
             id=f"field-{fid}",
         )
         for fid in ("customfield_10001", "priority", "statusCategory")
@@ -423,7 +423,14 @@ def _confluence_cloud_oauth() -> ConfluenceFetcher:
 
 
 def _confluence_router(method: str, path: str) -> Any:
-    for page, space in (("111", "1"), ("222", "1"), ("999", "2")):
+    if path.endswith("/api/v2/spaces"):
+        return {
+            "results": [
+                {"id": "2", "key": "SECRET", "homepageId": "999"},
+                {"id": "1", "key": "ALLOWED", "homepageId": "333"},
+            ]
+        }
+    for page, space in (("111", "1"), ("222", "1"), ("333", "1"), ("999", "2")):
         if path.endswith(f"/api/v2/pages/{page}") or path.endswith(
             f"/rest/api/content/{page}"
         ):
@@ -462,6 +469,60 @@ async def _move(
     ):
         async with Client(transport=FastMCPTransport(confluence_mcp)) as client:
             return await client.call_tool("move_page", args)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("extra", "destination"),
+    [
+        ({}, "append/333"),
+        ({"target_parent_id": "222"}, "append/222"),
+    ],
+)
+async def test_confluence_cloud_move_to_space(
+    wire: Callable[[Router], Sent], extra: dict[str, str], destination: str
+) -> None:
+    sent = wire(_confluence_router)
+    await _move({"page_id": "111", "target_space_key": "ALLOWED", **extra})
+    assert [path for method, path in sent if method == "PUT"] == [
+        f"/ex/confluence/cid-0000/rest/api/content/111/move/{destination}"
+    ]
+
+
+@pytest.mark.anyio
+async def test_confluence_move_refuses_mismatched_targets_without_filter(
+    wire: Callable[[Router], Sent],
+) -> None:
+    sent = wire(_confluence_router)
+    fetcher = _confluence_cloud_oauth()
+    fetcher.config.spaces_filter = None
+    with pytest.raises(ToolError, match="ALLOWED"):
+        await _move(
+            {
+                "page_id": "111",
+                "target_space_key": "ALLOWED",
+                "target_parent_id": "999",
+            },
+            make=lambda: fetcher,
+        )
+    assert not any(method == "PUT" for method, _ in sent)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"target_space_key": "SECRET"},
+        {"target_parent_id": "999"},
+    ],
+)
+async def test_confluence_cloud_move_checks_target_filter(
+    wire: Callable[[Router], Sent], target: dict[str, str]
+) -> None:
+    sent = wire(_confluence_router)
+    with pytest.raises(ToolError):
+        await _move({"page_id": "111", **target})
+    assert not any(method == "PUT" for method, _ in sent)
 
 
 @pytest.mark.anyio

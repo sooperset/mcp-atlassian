@@ -1,0 +1,4 @@
+parameters:
+  issues: "Encode the array as a JSON string. Include `project_key`, `summary` and `issue_type` for each issue, plus `parent` for subtasks. You can also supply `description`, `assignee`, `components` and `additional_fields`. If you repeat a field inside `additional_fields`, both values must match."
+tips: |
+  Start with [a validation call](/docs/guides/common-workflows#create-several-issues). Invalid rows stop submission. Jira can still reject individual rows after submission. Compare the result with the issues on the site before retrying.

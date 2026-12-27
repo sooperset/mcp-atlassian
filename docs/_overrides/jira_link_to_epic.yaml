@@ -1,0 +1,4 @@
+example: |
+  {"issue_key": "PROJ-123", "epic_key": "PROJ-42"}
+notes: |
+  The server checks the relationship after the write. If Jira cannot confirm it, inspect the parent or Epic Link field before retrying.

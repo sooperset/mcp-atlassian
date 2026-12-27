@@ -1,0 +1,2 @@
+platform_notes: |
+  All three Forms tools require Jira Cloud. Forms uses the Cloud ID from the OAuth configuration first, then `ATLASSIAN_OAUTH_CLOUD_ID`, then `JIRA_CLOUD_ID`, then `ATLASSIAN_CLOUD_ID`.

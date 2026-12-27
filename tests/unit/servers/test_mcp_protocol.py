@@ -3,10 +3,10 @@
 import json
 import logging
 import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastmcp import Context
+from fastmcp import Client, Context, FastMCP
 from fastmcp.tools import Tool as FastMCPTool
 from mcp.types import Tool as MCPTool
 from starlette.applications import Starlette
@@ -892,16 +892,24 @@ class TestMCPProtocolIntegration:
             # Mock tool implementations
             import anyio
 
+            pages_done = anyio.Event()
+            pages_left = 2
+
             async def mock_jira_get_issue(ctx: Context, issue_key: str):
                 execution_order.append(f"jira_get_issue_{issue_key}_start")
-                await anyio.sleep(0.1)  # Simulate API call
+                with anyio.fail_after(5):
+                    await pages_done.wait()
                 execution_order.append(f"jira_get_issue_{issue_key}_end")
                 return json.dumps({"key": issue_key, "summary": f"Issue {issue_key}"})
 
             async def mock_confluence_get_page(ctx: Context, page_id: str):
+                nonlocal pages_left
                 execution_order.append(f"confluence_get_page_{page_id}_start")
-                await anyio.sleep(0.05)  # Simulate API call (faster)
+                await anyio.lowlevel.checkpoint()
                 execution_order.append(f"confluence_get_page_{page_id}_end")
+                pages_left -= 1
+                if not pages_left:
+                    pages_done.set()
                 return json.dumps({"id": page_id, "title": f"Page {page_id}"})
 
             # Mock request context
@@ -1016,6 +1024,88 @@ class TestMCPProtocolIntegration:
                     assert app_context.full_confluence_config == conf_config
                     assert app_context.read_only is False
                     assert app_context.enabled_tools is None
+
+    @pytest.mark.parametrize("token_suffix", ["", "_COMMAND"])
+    async def test_startup_with_cloud_id_and_no_site_urls(
+        self, token_suffix: str
+    ) -> None:
+        """Both services start from a Cloud ID, with a static or deferred token."""
+        env = {"ATLASSIAN_CLOUD_ID": "cloud-1"}
+        for service in ("JIRA", "CONFLUENCE"):
+            env[f"{service}_USERNAME"] = "bot@example.com"
+            env[f"{service}_API_TOKEN{token_suffix}"] = "get-token"
+        with (
+            MockEnvironment.clean_env(),
+            patch.dict(os.environ, env),
+            patch.object(FastMCP, "run_stdio_async") as run_stdio,
+        ):
+            await AtlassianMCP(name="Test").run_stdio_async()
+            run_stdio.assert_awaited_once()
+            async with main_lifespan(MagicMock()) as context:
+                app_context = context["app_lifespan_context"]
+
+        deferred = bool(token_suffix)
+        assert app_context.has_deferred_jira_auth is deferred
+        assert app_context.has_deferred_confluence_auth is deferred
+        for config, service in (
+            (app_context.full_jira_config, "jira"),
+            (app_context.full_confluence_config, "confluence"),
+        ):
+            if deferred:
+                assert config is None
+            else:
+                assert config.url == ""
+                assert f"/ex/{service}/cloud-1" in config.api_url
+
+    async def test_client_is_told_about_a_partly_configured_service(self) -> None:
+        """The instructions name the skipped service and settings, not values."""
+        env = {
+            "CONFLUENCE_URL": "https://test.atlassian.net/wiki",
+            "CONFLUENCE_USERNAME": "test@example.com",
+            "CONFLUENCE_API_TOKEN": "confluence-secret",
+            "JIRA_URL": "https://test.atlassian.net",
+            "JIRA_API_TOKEN": "jira-secret",
+        }
+        app = AtlassianMCP("Test MCP", instructions="Be nice.", lifespan=main_lifespan)
+        with MockEnvironment.clean_env(), patch.dict(os.environ, env):
+            async with Client(app) as client:
+                instructions = client.initialize_result.instructions
+
+        assert instructions.startswith("Be nice.\n\nJira was skipped")
+        assert "Missing: JIRA_USERNAME." in instructions
+        for text in ("Confluence", "secret", "test@example.com", "atlassian.net"):
+            assert text not in instructions
+        assert app.instructions == "Be nice."
+
+    async def test_client_is_not_told_about_an_unset_service(self) -> None:
+        """Leaving a whole service out is a valid setup."""
+        env = {
+            "CONFLUENCE_URL": "https://test.atlassian.net/wiki",
+            "CONFLUENCE_USERNAME": "test@example.com",
+            "CONFLUENCE_API_TOKEN": "confluence-secret",
+        }
+        app = AtlassianMCP("Test MCP", lifespan=main_lifespan)
+        with MockEnvironment.clean_env(), patch.dict(os.environ, env):
+            async with Client(app) as client:
+                assert client.initialize_result.instructions is None
+
+    async def test_url_alone_is_reported_on_stdio_only(self) -> None:
+        """HTTP clients can send credentials later, stdio clients cannot."""
+        env = {
+            "CONFLUENCE_URL": "https://confluence.example.com",
+            "CONFLUENCE_PERSONAL_TOKEN": "confluence-secret",
+            "JIRA_URL": "https://jira.example.com",
+        }
+        app = AtlassianMCP("Test MCP", lifespan=main_lifespan)
+        with MockEnvironment.clean_env(), patch.dict(os.environ, env):
+            async with Client(app) as client:
+                assert client.initialize_result.instructions is None
+
+            with patch.object(FastMCP, "run_stdio_async", new_callable=AsyncMock):
+                await app.run_stdio_async()
+            async with Client(app) as client:
+                instructions = client.initialize_result.instructions
+                assert "Missing: JIRA_PERSONAL_TOKEN." in instructions
 
     async def test_lifespan_defers_command_without_executing_it(self) -> None:
         """Startup exposes Jira tools but leaves the secret command untouched."""

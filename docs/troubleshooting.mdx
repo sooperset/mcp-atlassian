@@ -1,318 +1,113 @@
 ---
 title: "Troubleshooting"
-description: "Fix auth errors (401/403), field issues, rate limiting, SSL problems, and debug MCP Atlassian connections"
+description: "Diagnose startup failures, missing tools, sign-in errors and rejected Jira or Confluence requests."
 ---
 
-## Common Issues
+Run the server's sign-in check with the same settings file your client uses.
+Replace the path below. Look for `OK` and the expected account for each product.
 
-<AccordionGroup>
-  <Accordion title="Authentication Failures (Cloud)">
-    - Ensure you're using API tokens, not your account password
-    - Verify the token hasn't expired
-    - Check that `JIRA_USERNAME` / `CONFLUENCE_USERNAME` is your email address
-  </Accordion>
+```bash
+uvx mcp-atlassian --env-file /full/path/to/.env --check
+```
 
-  <Accordion title="Authentication Failures (Server/Data Center)">
-    - Verify your Personal Access Token is valid and not expired
-    - For older Confluence servers, try basic auth with `CONFLUENCE_USERNAME` and `CONFLUENCE_API_TOKEN` (where token is your password)
-  </Accordion>
+If you use [credential commands](/docs/configuration#deferred-credentials)
+or [HTTP request headers](/docs/http-transport#authentication-methods),
+test a read through the client instead. The check cannot use those credentials.
 
-  <Accordion title="SSL Certificate Issues">
-    mcp-atlassian uses the OS native trust store by default (via
-    [truststore](https://truststore.readthedocs.io/)), so certificates
-    signed by enterprise CAs installed in Windows Certificate Store,
-    macOS Keychain, or the Linux system CA bundle are trusted
-    automatically.
+## The server exits or tools are missing
 
-    If you still see SSL errors with **self-signed** certificates that
-    are **not** in the OS trust store, disable verification:
+1. Run the **launch command** from a terminal with `--help`. If the client
+   cannot find `uvx`, use the executable's absolute path in its settings.
+   Use an absolute path for the environment file too. Values in that file
+   override matching environment variables.
+2. Set the **product URL and matching credentials**. A local stdio server
+   exits if neither product is configured. On builds with
+   [scoped token support](/docs/authentication), a Cloud ID can replace the
+   site URL for both startup and `--check`.
+   If a product has only some of its settings, the server skips that product.
+   Its MCP instructions and its log then name what to add, for example
+   `Missing: JIRA_USERNAME`.
+3. With `TOOL_LIST_PROFILE=compact`, check the descriptions of
+   `run_read_tool` and `run_write_tool` for a missing operation.
+   If it is absent from both, check the product,
+   [deployment support](/docs/compatibility) and [tool filters](/docs/configuration#tool-filtering).
+   `READ_ONLY_MODE=true` hides and blocks writes. Restart the server and
+   reconnect the client after changing settings.
 
-    ```bash
-    JIRA_SSL_VERIFY=false
-    CONFLUENCE_SSL_VERIFY=false
-    ```
+## Authentication errors
 
-    To disable the OS trust store integration (fall back to the bundled
-    certifi CA bundle):
+| Symptom | What to check |
+| --- | --- |
+| Cloud sign-in fails with 401 or the site returns an anonymous user | Use the token owner's email address and API token. Include `/wiki` in a Confluence Cloud site URL. For a scoped token, verify that the Cloud ID belongs to that site. |
+| Server or Data Center rejects a personal access token (PAT) | Check the product URL, including any installation path, and the token's expiry. Set the matching `JIRA_PERSONAL_TOKEN` or `CONFLUENCE_PERSONAL_TOKEN`. A PAT takes priority over Basic and OAuth. |
+| An HTTP client receives 401 even though `--check` passes | Send [credentials with the request](/docs/http-transport#authentication-methods). By default, the HTTP server requires them even when it has its own credentials. |
+| A specific operation returns 403 | Check project or space permissions and the token's scopes. If a reverse proxy receives 403 or 421 before a tool runs, check [Host and Origin](/docs/http-transport#host-and-origin-checks). |
+| An OAuth token expires | Replace an externally supplied access token. For Cloud app credentials, authorize again with the [setup wizard](/docs/authentication#cloud-setup-wizard) and include `offline_access` for refresh. |
+| A token command appears to have no effect | Remove the matching inline token. Ensure the command can print a token without input, then restart the server to clear cached credentials. |
 
-    ```bash
-    MCP_ATLASSIAN_USE_SYSTEM_TRUSTSTORE=false
-    ```
-  </Accordion>
+## Connection issues
 
-  <Accordion title="Permission Errors">
-    Ensure your Atlassian account has sufficient permissions to access the spaces/projects you're targeting.
-  </Accordion>
+- For **certificate verification errors**, check that the server trusts your
+  organization's certificate authority. Keep verification enabled. If needed,
+  point `REQUESTS_CA_BUNDLE` at a [trusted CA bundle](/docs/configuration#private-ca-bundle)
+  readable by the server. For mutual TLS, also configure a
+  [client certificate](/docs/authentication#client-certificates).
+- For **timeouts**, check the site address and [proxy settings](/docs/configuration#proxy-configuration)
+  from the machine running the server. If the site is slow, increase
+  `JIRA_TIMEOUT` or `CONFLUENCE_TIMEOUT` from the default of 75 seconds.
+- For **missing custom headers**, use comma-separated pairs such as
+  `JIRA_CUSTOM_HEADERS=X-Team=docs,X-Region=west`. The parser trims spaces
+  around `=` and ignores pairs without it.
 
-</AccordionGroup>
+## Rate limiting
+
+For HTTP 429, wait for the interval in `Retry-After`. If it exceeds
+`ATLASSIAN_RETRY_MAX_RETRY_AFTER` (60 seconds by default), the server returns
+the error immediately. Reduce parallel calls or set a positive
+`ATLASSIAN_REQUESTS_PER_SECOND` to [pace requests](/docs/configuration#http-hardening).
+Check whether a write succeeded before repeating it.
+
+## Field and data errors
+
+- If Jira rejects an issue type, call `jira_get_project_issue_types` with the
+  project key. Pass the returned type ID and project key to
+  `jira_get_create_fields` to see which fields are required.
+- If a custom field is missing, call `jira_search_fields` on that site with
+  a keyword such as `story points`. Set `refresh` to `true` after a field
+  change. Use the returned ID and check that the field is on the relevant
+  issue screen.
+- If an issue or project key fails validation before reaching Jira, match
+  the [key patterns](/docs/configuration#jira-key-validation) to your
+  Server/Data Center site and restart. The defaults require an uppercase
+  letter and at least one more character in the project key.
+- If an issue update succeeds only in part, compare `operations_performed`
+  with `operations_failed`. Retry just the failed operations. See
+  [changes in v0.25](/docs/migration-v1) for other differences.
+
+## Attachments
+
+If Confluence Cloud pages load but attachments return 401, remove any
+`CONFLUENCE_ATTACHMENT_DOWNLOAD_USE_V1=false` override. Cloud uses the v1
+REST download endpoint by default when the attachment and content IDs
+are available. Server/Data Center defaults to the original download link.
+
+For incomplete downloads, read the `failed` entries in the summary.
+Multi-file downloads share a 50 MiB limit per call, so several small
+files can exceed it together. Download large files directly from the site.
+
+If the server rejects a local file path, check that the file is inside
+the [server's file directory](/docs/http-transport#server-side-file-paths).
+For a container, use its mounted path.
 
 ## Debugging
 
-### Enable Verbose Logging
+Add `-v` for informational logs or `-vv` for debug logs. Leave
+`MCP_LOGGING_STDOUT` unset with stdio. The client reads protocol messages
+from standard output, and log lines there can break the connection.
 
-```bash
-# Standard verbose
-MCP_VERBOSE=true
-
-# Debug level (includes request details)
-MCP_VERY_VERBOSE=true
-
-# Log to stdout instead of stderr
-MCP_LOGGING_STDOUT=true
-```
-
-### View Logs
-
-<Tabs>
-  <Tab title="macOS">
-    ```bash
-    tail -n 20 -f ~/Library/Logs/Claude/mcp*.log
-    ```
-  </Tab>
-  <Tab title="Windows">
-    ```cmd
-    type %APPDATA%\Claude\logs\mcp*.log | more
-    ```
-  </Tab>
-</Tabs>
-
-### MCP Inspector
-
-Test your configuration interactively:
-
-```bash
-# With uvx
-npx @modelcontextprotocol/inspector uvx mcp-atlassian
-
-# With local development version
-npx @modelcontextprotocol/inspector uv --directory /path/to/mcp-atlassian run mcp-atlassian
-```
-
-## Debugging Custom Headers
-
-### Verify Headers Are Applied
-
-1. Enable debug logging:
-   ```bash
-   MCP_VERY_VERBOSE=true
-   MCP_LOGGING_STDOUT=true
-   ```
-
-2. Check logs for header confirmation:
-   ```
-   DEBUG Custom headers applied: {'X-Forwarded-User': '***', 'X-ALB-Token': '***'}
-   ```
-
-### Correct Header Format
-
-```bash
-# Correct
-JIRA_CUSTOM_HEADERS=X-Custom=value1,X-Other=value2
-
-# Incorrect (extra quotes)
-JIRA_CUSTOM_HEADERS="X-Custom=value1,X-Other=value2"
-
-# Incorrect (colon instead of equals)
-JIRA_CUSTOM_HEADERS=X-Custom: value1,X-Other: value2
-
-# Incorrect (spaces around equals)
-JIRA_CUSTOM_HEADERS=X-Custom = value1
-```
-
-<Note>
-Header values containing sensitive information are automatically masked in logs.
-</Note>
-
-## Authentication Errors
-
-<AccordionGroup>
-  <Accordion title="401 Unauthorized — API Token">
-    **Cause:** Invalid or expired API token.
-
-    **Fix:**
-    1. Verify your API token at [id.atlassian.com/manage-profile/security/api-tokens](https://id.atlassian.com/manage-profile/security/api-tokens)
-    2. Ensure `JIRA_USERNAME` matches the email associated with the token
-    3. Check that the token hasn't been revoked
-
-    ```bash
-    # Test your credentials
-    curl -u "your.email@example.com:your_api_token" \
-      "https://your-instance.atlassian.net/rest/api/2/myself"
-    ```
-  </Accordion>
-
-  <Accordion title="401 Unauthorized — Confluence attachment / image download (Cloud)">
-    **Symptom:** Reading pages works, but `confluence_get_page_images` returns
-    `downloaded: 0` (every image `"Fetch failed"`) and `confluence_download_attachment` /
-    `confluence_download_content_attachments` fail. Logs show
-    `401 ... /wiki/download/attachments/...`.
-
-    **Cause:** Confluence Cloud removed the legacy `/download/attachments/...` endpoint
-    (changelog [CHANGE-2735](https://developer.atlassian.com/cloud/confluence/changelog/) /
-    ["Deprecation of /download/attachments/ APIs"](https://community.developer.atlassian.com/t/deprecation-of-download-attachments-apis/94448)).
-    It now returns 401 for API-token / scoped-token auth, while metadata endpoints keep working.
-
-    **Fix:** On Cloud this is handled automatically — downloads use the v1 REST endpoint
-    `/rest/api/content/{id}/child/attachment/{aid}/download`. To force the behaviour, set
-    `CONFLUENCE_ATTACHMENT_DOWNLOAD_USE_V1=true` (or `false` to keep the legacy link).
-  </Accordion>
-
-  <Accordion title="401 Unauthorized — Personal Access Token (PAT)">
-    **Cause:** Invalid PAT or PAT doesn't have required permissions.
-
-    **Fix:**
-    1. Create a new PAT in your Jira/Confluence profile settings
-    2. Ensure the PAT has sufficient permissions for the operations you need
-    3. Note: Server/DC limits PAT count (max 10 per user)
-
-    ```bash
-    # Test PAT authentication
-    curl -H "Authorization: Bearer your_pat_token" \
-      "https://jira.your-company.com/rest/api/2/myself"
-    ```
-  </Accordion>
-
-  <Accordion title="403 Forbidden">
-    **Cause:** Your account doesn't have permission for the requested operation.
-
-    **Fix:**
-    - Verify your Jira/Confluence project permissions
-    - For write operations, ensure your account has edit permissions
-    - For admin-only fields, you may need project admin access
-    - Check if `READ_ONLY_MODE=true` is blocking write tools
-  </Accordion>
-
-  <Accordion title="OAuth Token Expired">
-    **Cause:** OAuth access token has expired and refresh failed.
-
-    **Fix:**
-    1. Re-run the OAuth setup: `mcp-atlassian --oauth-setup`
-    2. Ensure your app has `offline_access` scope for refresh tokens
-    3. Check if the OAuth app is still active in your Atlassian developer console
-  </Accordion>
-</AccordionGroup>
-
-## Field and Data Errors
-
-<AccordionGroup>
-  <Accordion title="Field 'customfield_XXXXX' not found">
-    **Cause:** Custom field ID doesn't exist or isn't available on the issue type.
-
-    **Fix:**
-    1. Use `jira_search_fields` to find the correct field ID
-    2. Check if the field is available on the target issue type's screen
-    3. Custom field IDs differ between Cloud and Server/DC instances
-
-    ```json
-    jira_search_fields: {"keyword": "story points"}
-    ```
-  </Accordion>
-
-  <Accordion title="String should match pattern — issue_key / project_key rejected">
-    **Symptom:** A tool call fails before reaching Jira with a validation error such as
-    `project_key: String should match pattern '^[A-Z][A-Z0-9_]+$'`, even though the
-    project exists and the key is correct.
-
-    **Cause:** `issue_key` and `project_key` arguments are validated against a regex
-    first. The defaults require an uppercase letter followed by at least one more
-    character, which is the fixed Cloud format. Server/Data Center instances configure
-    their own `jira.projectkey.pattern` and may allow keys the defaults reject — a
-    leading digit (`4ME`), a single character, or lowercase.
-
-    **Fix:** Widen the patterns to match your instance, then restart the server (they
-    are read once at startup):
-
-    ```bash
-    JIRA_ISSUE_KEY_PATTERN=^[A-Z0-9][A-Z0-9_]*-\d+(?:-\d+)*$
-    JIRA_PROJECT_KEY_PATTERN=^[A-Z0-9][A-Z0-9_]*$
-    ```
-
-    See [Jira Key Validation](/docs/configuration#jira-key-validation).
-  </Accordion>
-
-  <Accordion title="Issue type not found or not available">
-    **Cause:** The specified issue type doesn't exist in the project.
-
-    **Fix:**
-    - Use `jira_get_all_projects` to see available issue types per project
-    - Issue type names are case-sensitive
-    - Some issue types (e.g., "Epic") may require specific project configurations
-  </Accordion>
-
-  <Accordion title="Attachment too large">
-    **Cause:** File exceeds the 50MB attachment limit.
-
-    **Fix:**
-    - MCP Atlassian limits inline attachment downloads to 50MB
-    - For larger files, access attachments directly via the Jira/Confluence web UI
-    - Consider compressing files before uploading
-  </Accordion>
-</AccordionGroup>
-
-## Rate Limiting
-
-<AccordionGroup>
-  <Accordion title="429 Too Many Requests">
-    **Cause:** You've exceeded the Atlassian API rate limit.
-
-    **Fix:**
-    - Atlassian Cloud: ~100 requests per minute per user (varies)
-    - Server/DC: depends on instance configuration
-    - Add delays between bulk operations
-    - Use batch tools (`jira_batch_create_issues`, `jira_batch_get_changelogs`) instead of individual calls
-    - Consider using `ENABLED_TOOLS` to limit which tools are available
-  </Accordion>
-</AccordionGroup>
-
-## Connection Issues
-
-<AccordionGroup>
-  <Accordion title="SSL Certificate Verification Failed">
-    **Cause:** Server/DC instance uses a self-signed or internal CA certificate.
-
-    **Fix:**
-    ```bash
-    # Disable SSL verification (not recommended for production)
-    JIRA_SSL_VERIFY=false
-    CONFLUENCE_SSL_VERIFY=false
-    ```
-
-    For mTLS (mutual TLS) authentication, set either a combined cert/key PEM:
-    ```bash
-    JIRA_CLIENT_CERT=/path/to/client-combined.pem
-    ```
-
-    Or set separate certificate and key files:
-    ```bash
-    JIRA_CLIENT_CERT=/path/to/client-cert.pem
-    JIRA_CLIENT_KEY=/path/to/client-key.pem
-    ```
-  </Accordion>
-
-  <Accordion title="Connection Timeout">
-    **Cause:** Atlassian instance is unreachable or slow to respond.
-
-    **Fix:**
-    - Default timeout is 75 seconds
-    - Increase timeout for slow instances:
-    ```bash
-    JIRA_TIMEOUT=120
-    CONFLUENCE_TIMEOUT=120
-    ```
-    - Check if a proxy is required:
-    ```bash
-    HTTPS_PROXY=https://proxy.example.com:8443
-    ```
-    - If your network uses PAC/WPAD, enable it explicitly:
-    ```bash
-    ATLASSIAN_PROXY_WPAD_ENABLE=true
-    ATLASSIAN_PROXY_WPAD_URL=http://wpad/wpad.dat
-    ```
-  </Accordion>
-</AccordionGroup>
-
-## Getting Help
-
-- Check [GitHub Issues](https://github.com/sooperset/mcp-atlassian/issues) for known problems
-- Review [SECURITY.md](https://github.com/sooperset/mcp-atlassian/blob/main/SECURITY.md) for security-related concerns
-- Open a new issue with debug logs if the problem persists
+Search [existing issues](https://github.com/sooperset/mcp-atlassian/issues)
+or ask in [Discussions](https://github.com/sooperset/mcp-atlassian/discussions).
+For a [bug report](https://github.com/sooperset/mcp-atlassian/issues/new?template=bug_report.yml),
+include your client, transport, server version and the smallest example
+that reproduces the problem. Remove credentials, private URLs and site
+content from logs. [Report vulnerabilities privately](https://github.com/sooperset/mcp-atlassian/security/advisories/new).

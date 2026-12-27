@@ -38,6 +38,7 @@ from fastmcp import settings as fastmcp_settings
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
+from mcp_atlassian.exceptions import MissingServiceConfigurationError
 from mcp_atlassian.utils.env import is_env_truthy
 from mcp_atlassian.utils.lifecycle import (
     ensure_clean_exit,
@@ -214,7 +215,7 @@ def _warn_unrestricted_header_urls() -> None:
     Over HTTP, callers can name their own Jira/Confluence URL through
     ``X-Atlassian-Jira-Url`` / ``X-Atlassian-Confluence-Url`` (header-based
     PAT). Without ``MCP_ALLOWED_URL_DOMAINS`` any public host is accepted.
-    The allowlist becomes mandatory in v0.25.
+    A later minor release will make the allowlist mandatory.
     """
     if os.getenv("MCP_ALLOWED_URL_DOMAINS", "").strip():
         return
@@ -223,7 +224,8 @@ def _warn_unrestricted_header_urls() -> None:
         "X-Atlassian-Jira-Url / X-Atlassian-Confluence-Url headers pointing at "
         "any public host. Set it to the domains your users connect to, e.g. "
         "MCP_ALLOWED_URL_DOMAINS=atlassian.net,jira.example.com. It will be "
-        "required for HTTP transports with header-based URLs in v0.25."
+        "required for HTTP transports with header-based URLs in a later minor "
+        "release."
     )
 
 
@@ -242,6 +244,11 @@ def _warn_unrestricted_header_urls() -> None:
     "--oauth-setup",
     is_flag=True,
     help="Run OAuth 2.0 setup wizard for Atlassian Cloud",
+)
+@click.option(
+    "--check",
+    is_flag=True,
+    help="Check the Jira and Confluence credentials, then exit",
 )
 @click.option(
     "--transport",
@@ -379,6 +386,7 @@ def main(
     verbose: int,
     env_file: str | None,
     oauth_setup: bool,
+    check: bool,
     transport: str,
     stateless: bool,
     port: int,
@@ -666,6 +674,14 @@ def main(
     if click_ctx and was_option_provided(click_ctx, "jira_projects_filter"):
         os.environ["JIRA_PROJECTS_FILTER"] = jira_projects_filter
 
+    if check:
+        from mcp_atlassian.check import run_check
+
+        if current_logging_level > logging.INFO:
+            # The report already says what failed. Use -v to see the log too.
+            logging.disable(logging.CRITICAL)
+        sys.exit(run_check())
+
     from mcp_atlassian.utils.io import configure_file_root_for_transport
 
     try:
@@ -738,6 +754,8 @@ def main(
                 f"Running server for {final_transport} transport without stdin monitoring"
             )
             asyncio.run(main_mcp.run_async(**run_kwargs))
+    except MissingServiceConfigurationError as e:
+        raise click.ClickException(str(e)) from e
     except (KeyboardInterrupt, SystemExit) as e:
         logger.info(f"Server shutdown initiated: {type(e).__name__}")
     except Exception as e:

@@ -4,4 +4,7 @@ examples:
   - |
     {"content_id": "12345678", "content_base64": "SGVsbG8=", "filename": "hello.txt"}
 tips: |
-  Supports any file type. If an attachment with the same name exists, it's updated (new version created).
+  Replace the sample path with a file inside the [server's file directory](/docs/http-transport#server-side-file-paths). Use the second example for a file on the client.
+parameters:
+  filename: "Required with `content_base64`. When you use `file_path` the server uses the file's name."
+  file_path: "Path inside the server's file directory, absolute or relative to that directory."

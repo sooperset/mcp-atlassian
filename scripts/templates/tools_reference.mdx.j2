@@ -1,9 +1,14 @@
 ---
 title: "Tools Reference"
-description: "Overview of all {{ counts.total_tools }} MCP tools for Jira and Confluence — organized by category with quick links"
+description: "Overview of all {{ counts.total_tools }} MCP tools for Jira and Confluence, toolsets and compact discovery"
 ---
 
-MCP Atlassian provides **{{ counts.total_tools }} tools** for interacting with Jira and Confluence. Tools are organized by category below.
+Choose a category to find tool names, arguments and examples. MCP Atlassian
+provides **{{ counts.total_tools }} tools** across both services. The list in your client depends
+on the services you configure, your deployment and the filters below.
+
+Cloud IDs and Jira comment or attachment deletion need
+[v0.25.2 or later](/docs/migration-v1#what-changed-in-v0-25-2).
 
 ## Jira Tools
 
@@ -18,13 +23,13 @@ MCP Atlassian provides **{{ counts.total_tools }} tools** for interacting with J
     Boards, sprints, and agile management
   </Card>
   <Card title="Comments & Worklogs" icon="comment" href="/docs/tools/jira-comments-worklogs">
-    Comments, worklogs, changelogs, user profiles
+    Add, edit or delete comments and manage worklogs and watchers
   </Card>
   <Card title="Links & Versions" icon="link" href="/docs/tools/jira-links-versions">
     Issue links, epic links, versions, components
   </Card>
   <Card title="Attachments" icon="paperclip" href="/docs/tools/jira-attachments">
-    Download attachments and render images
+    Download files and view images. Use Update Issue for uploads and deletions.
   </Card>
   <Card title="Service Desk" icon="headset" href="/docs/tools/jira-service-desk">
     Customer requests, service desks, and queues
@@ -61,7 +66,15 @@ MCP Atlassian provides **{{ counts.total_tools }} tools** for interacting with J
 
 ### Toolset Groups
 
-Toolsets group related tools for easier management via `TOOLSETS` env var or `--toolsets` flag.
+Set `TOOLSETS` or pass `--toolsets` to choose groups. Leaving it empty enables
+all {{ counts.total_toolsets }} groups. Use `default` to select the {{ counts.core_toolsets }} groups marked **Core**
+({{ counts.core_tools }} tools). To add sprint tools to that set, use `TOOLSETS=default,jira_agile`.
+The server warns about unknown names. If all names are unknown, it enables no tools.
+
+```dotenv
+# Enable all toolsets ({{ counts.total_tools }} tools)
+TOOLSETS=all
+```
 
 **Jira Toolsets ({{ counts.jira_toolsets }}):**
 
@@ -79,47 +92,49 @@ Toolsets group related tools for easier management via `TOOLSETS` env var or `--
 | `{{ toolset.name }}` | {{ "Yes" if toolset.core else "No" }} | {% for tool_name in toolset.tools %}`{{ tool_name }}`{% if not loop.last %}, {% endif %}{% endfor %} |
 {% endfor %}
 
-**Migration Toolsets ({{ toolsets.legacy | length }}):**
-
-| Toolset | Core | Purpose | Tools |
-|---------|:----:|---------|-------|
-{% for toolset in toolsets.legacy -%}
-| `{{ toolset.name }}` | {{ "Yes" if toolset.core else "No" }} | {{ toolset.description }} | {% if toolset.tools %}{% for tool_name in toolset.tools %}`{{ tool_name }}`{% if not loop.last %}, {% endif %}{% endfor %}{% else %}Deprecated tools as they are migrated{% endif %} |
+{% for toolset in toolsets.legacy %}
+The `{{ toolset.name }}` group is reserved for deprecated tools.
+{% if toolset.tools %}
+It contains `{{ toolset.tools | join("`, `") }}`.
+{% else %}
+It currently contains no tools.
+{% endif %}
 {% endfor %}
-
-```bash
-# All toolsets are enabled when TOOLSETS is not set.
-# To restrict to core toolsets plus specific extras:
-TOOLSETS=default,jira_agile,jira_attachments
-
-# Enable deprecated tools only while migrating to their replacements:
-TOOLSETS=legacy
-
-# Enable all toolsets ({{ counts.total_tools }} tools)
-TOOLSETS=all
-
-# Command line
-uvx mcp-atlassian --toolsets "default,jira_agile"
-```
 
 ### Enable Specific Tools
 
-Use `ENABLED_TOOLS` environment variable or `--enabled-tools` flag:
+Set `ENABLED_TOOLS` or pass `--enabled-tools` with exact names from the
+tables. Each tool must also belong to an enabled group. An empty value
+leaves the group selection unchanged.
 
-```bash
-# Environment variable
-ENABLED_TOOLS="confluence_search,jira_get_issue,jira_search"
-
-# Command line
-uvx mcp-atlassian --enabled-tools "confluence_search,jira_get_issue,jira_search"
+```dotenv
+ENABLED_TOOLS=confluence_search,jira_get_issue,jira_search
 ```
 
 ### Read-Only Mode
 
-Disable all write operations:
+Set `READ_ONLY_MODE=true` or pass `--read-only` to block write tools,
+including ones named in `ENABLED_TOOLS`.
 
-```bash
-READ_ONLY_MODE=true
-```
+### Compact tool list
 
-When enabled, only read operations are available regardless of `ENABLED_TOOLS` setting.
+Set `TOOL_LIST_PROFILE=compact` and restart the server if your client needs a
+shorter list. It shows up to 26 common tools and two runners. Unset the
+variable to list all permitted tools again.
+
+1. Look in the descriptions of `run_read_tool` and `run_write_tool` for the
+   other operations available to this request. Each entry gives the operation
+   name and argument names. A trailing `?` marks an optional argument. Values
+   are strings unless a type is shown.
+2. Call the runner that lists the operation. For example, pass
+   `{"name":"jira_get_sprints_from_board","arguments":{"board_id":"7"}}`
+   to `run_read_tool`. Invalid arguments for a permitted operation return its
+   full schema. Check the operation and arguments before approving a write.
+   Entries marked `[destructive]` can replace or delete data.
+
+If your filters leave so few tools that the helpers would not shorten the list,
+the server lists those tools instead. For example, `TOOLSETS=jira_transitions`
+lists two tools.
+
+Compact mode changes the list only. Clients can still call permitted tools
+by name, including writes. Use the access controls above to restrict calls.

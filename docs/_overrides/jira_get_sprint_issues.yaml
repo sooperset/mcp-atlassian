@@ -1,4 +1,6 @@
 example: |
-  {"sprint_id": "42", "fields": "summary,status,assignee,story_points"}
+  {"sprint_id": "42", "fields": "summary,status,assignee"}
 tips: |
-  Get the sprint ID from `jira_get_sprints_from_board` first.
+  Get the sprint ID from `jira_get_sprints_from_board` first. Use `jira_search_fields` for the story points field ID.
+parameters:
+  start_at: "Zero-based offset on Server/Data Center. For more results on Cloud, use `jira_search` with `sprint = 42` and `page_token`."

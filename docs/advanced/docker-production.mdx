@@ -1,58 +1,42 @@
 ---
-title: "Docker Deployment"
-description: "Deploy MCP Atlassian with Docker for production — Compose examples, health checks, and Kubernetes notes"
+title: "Docker deployment"
+description: "Run a read-only HTTP service with Compose or Kubernetes and check the listener."
 ---
 
-MCP Atlassian provides Docker images for production deployment. This guide covers Docker Compose setups, health checks, and orchestration patterns.
-
-## Quick Start
-
-```bash
-docker run -i --rm \
-  -e JIRA_URL=https://your-company.atlassian.net \
-  -e JIRA_USERNAME=your.email@example.com \
-  -e JIRA_API_TOKEN=your_api_token \
-  -e CONFLUENCE_URL=https://your-company.atlassian.net/wiki \
-  -e CONFLUENCE_USERNAME=your.email@example.com \
-  -e CONFLUENCE_API_TOKEN=your_api_token \
-  ghcr.io/sooperset/mcp-atlassian:latest
-```
+Choose [how users will authenticate](/docs/http-transport#authentication-methods)
+before publishing a port. These examples use each caller's Cloud OAuth access
+token and Cloud ID. The server needs no shared token. For one local client
+using stdio, use the [Docker client configuration](/docs/installation#docker).
 
 ## Docker Compose
 
-### Basic Setup
+Save this as `compose.yaml`. Replace the example hostname with your site and
+the image tag with the [release](https://github.com/sooperset/mcp-atlassian/releases)
+you want to run.
+The server listens on all interfaces inside the container. Docker publishes
+the port only on the host's loopback address.
 
 ```yaml
-version: "3.8"
 services:
   mcp-atlassian:
-    image: ghcr.io/sooperset/mcp-atlassian:latest
-    env_file: .env
+    image: ghcr.io/sooperset/mcp-atlassian:0.25.2
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
-      - TRANSPORT=sse
-      - PORT=8000
-      - HOST=0.0.0.0
-    restart: unless-stopped
-```
-
-### With Health Checks
-
-```yaml
-version: "3.8"
-services:
-  mcp-atlassian:
-    image: ghcr.io/sooperset/mcp-atlassian:latest
-    env_file: .env
-    ports:
-      - "8000:8000"
-    environment:
-      - TRANSPORT=sse
-      - PORT=8000
-      - HOST=0.0.0.0
+      TRANSPORT: streamable-http
+      HOST: "0.0.0.0"
+      PORT: "8000"
+      ATLASSIAN_OAUTH_ENABLE: "true"
+      MCP_ALLOWED_URL_DOMAINS: your-company.atlassian.net
+      READ_ONLY_MODE: "true"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import urllib.request
+          urllib.request.urlopen("http://127.0.0.1:8000/healthz", timeout=5)
       interval: 30s
       timeout: 10s
       retries: 3
@@ -60,67 +44,42 @@ services:
     restart: unless-stopped
 ```
 
-### Multi-Service Setup
-
-Run separate Jira and Confluence services:
-
-```yaml
-version: "3.8"
-services:
-  jira-mcp:
-    image: ghcr.io/sooperset/mcp-atlassian:latest
-    env_file: .env.jira
-    ports:
-      - "8001:8000"
-    environment:
-      - TRANSPORT=sse
-      - PORT=8000
-      - TOOLSETS=jira_issues,jira_fields,jira_transitions
-
-  confluence-mcp:
-    image: ghcr.io/sooperset/mcp-atlassian:latest
-    env_file: .env.confluence
-    ports:
-      - "8002:8000"
-    environment:
-      - TRANSPORT=sse
-      - PORT=8000
-      - TOOLSETS=confluence_pages,confluence_comments
-```
-
-## Environment File Pattern
-
-Use `.env` files for sensitive credentials:
+Start the service in the directory containing `compose.yaml`.
 
 ```bash
-# .env
-JIRA_URL=https://your-company.atlassian.net
-JIRA_USERNAME=your.email@example.com
-JIRA_API_TOKEN=your_api_token
-CONFLUENCE_URL=https://your-company.atlassian.net/wiki
-CONFLUENCE_USERNAME=your.email@example.com
-CONFLUENCE_API_TOKEN=your_api_token
+docker compose up -d
+docker compose ps
 ```
 
-<Warning>
-Never commit `.env` files to version control. Add `.env` to your `.gitignore`.
-</Warning>
+Once the container is healthy, connect to `http://127.0.0.1:8000/mcp` with
+[these client headers](/docs/http-transport#basic-setup). Read a known issue
+or page to check permissions. The `/healthz` endpoint only checks the HTTP
+listener. Put a [TLS proxy](/docs/http-transport#tls-https-listener) in
+front of the service before accepting remote connections.
 
-## Read-Only Mode
+### Change the service settings
 
-For production environments where write operations should be disabled:
+- For a different authentication method, replace the OAuth settings. Load
+  secrets with a private Compose `env_file` outside version control.
+  By default, the server returns `401` if a request lacks user credentials.
+- Keep `READ_ONLY_MODE=true` to block write tools. Choose
+  [toolsets](/docs/tools-reference#toolset-groups) separately. For example,
+  `TOOLSETS=jira_issues,jira_fields` limits the service to two Jira groups.
+  The `default` group selection includes tools that can make changes.
+- The image runs as `app` in `/app`. For persistent uploads and downloads,
+  mount a dedicated directory at `/home/app/.mcp-atlassian/files` and grant
+  `app` the necessary permissions. All users share the
+  [files directory](/docs/http-transport#server-side-file-paths).
 
-```yaml
-environment:
-  - READ_ONLY_MODE=true
-  - TOOLSETS=default  # Optional: restrict to core toolsets only
-```
+## Kubernetes
 
-This disables all create, update, and delete tools at the server level.
+Use one replica for stateful sessions. For independent requests across
+replicas, set `STATELESS=true` with `TRANSPORT=streamable-http`. This does
+not share local files or pending OAuth logins between pods.
 
-## Kubernetes Notes
-
-For Kubernetes deployments:
+This example exposes the service inside the cluster. Replace the hostname
+and route clients through an ingress with HTTPS. For authentication methods
+that require server credentials, load them from a Kubernetes Secret.
 
 ```yaml
 apiVersion: apps/v1
@@ -138,30 +97,24 @@ spec:
         app: mcp-atlassian
     spec:
       containers:
-      - name: mcp-atlassian
-        image: ghcr.io/sooperset/mcp-atlassian:latest
-        ports:
-        - containerPort: 8000
-        env:
-        - name: TRANSPORT
-          value: "sse"
-        - name: PORT
-          value: "8000"
-        envFrom:
-        - secretRef:
-            name: atlassian-credentials
-        livenessProbe:
-          httpGet:
-            path: /healthz
-            port: 8000
-          initialDelaySeconds: 10
-          periodSeconds: 30
-        readinessProbe:
-          httpGet:
-            path: /healthz
-            port: 8000
-          initialDelaySeconds: 5
-          periodSeconds: 10
+        - name: mcp-atlassian
+          image: ghcr.io/sooperset/mcp-atlassian:0.25.2
+          args: ["--transport", "streamable-http", "--port", "8000", "--read-only"]
+          ports:
+            - containerPort: 8000
+          env:
+            - name: ATLASSIAN_OAUTH_ENABLE
+              value: "true"
+            - name: MCP_ALLOWED_URL_DOMAINS
+              value: your-company.atlassian.net
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
 ---
 apiVersion: v1
 kind: Service
@@ -171,14 +124,6 @@ spec:
   selector:
     app: mcp-atlassian
   ports:
-  - port: 8000
-    targetPort: 8000
+    - port: 8000
+      targetPort: 8000
 ```
-
-<Tip>
-Use Kubernetes Secrets for credentials. Create with: `kubectl create secret generic atlassian-credentials --from-env-file=.env`
-</Tip>
-
-<Tip>
-For high availability, consider running separate deployments for Jira and Confluence services with different `ENABLED_TOOLS` configurations.
-</Tip>

@@ -65,6 +65,20 @@ def restrictions_mixin_cloud_oauth(confluence_client):
 
 
 class TestGetPageRestrictions:
+    def test_dc_preserves_username_and_context_path(
+        self, restrictions_mixin_server_dc: RestrictionsMixin
+    ) -> None:
+        mixin = restrictions_mixin_server_dc
+        mixin.config.url = "https://dc.example.com/wiki"
+        mixin.confluence.get.return_value = {
+            "read": {"restrictions": {"user": {"results": [{"username": "alice"}]}}}
+        }
+        assert mixin.get_page_restrictions("1")["read"]["users"] == ["alice"]
+        mixin.confluence.get.assert_called_once_with(
+            "https://dc.example.com/wiki/rest/api/content/1/restriction/byOperation",
+            absolute=True,
+        )
+
     def test_get_restrictions_parses_users_and_groups(self, restrictions_mixin):
         """get_page_restrictions extracts user account IDs and group names."""
         restrictions_mixin.confluence.get.return_value = {

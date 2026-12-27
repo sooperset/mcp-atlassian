@@ -1,0 +1,103 @@
+---
+title: "Set up with an agent"
+description: "Have an agent configure a local client and verify the account for each product."
+---
+
+Paste this into an agent that can run commands on your computer.
+
+```text wrap
+Set up mcp-atlassian for me by following https://mcp-atlassian.soomiles.com/docs/agent-setup.md
+```
+
+Give the agent your site address. Enter tokens only in the private file it
+creates. The remaining steps are for the agent.
+
+## 1. Confirm the connection details
+
+Ask once for the products to connect, their base URLs, the deployment
+(Cloud or Server/Data Center), the Cloud sign-in email and whether to allow
+writes. Default to read-only. Ask for each Server/Data Center URL including
+its context path. Never ask for a token in chat.
+
+Run `uvx --version`. If needed, [install uv](https://docs.astral.sh/uv/getting-started/installation/)
+for the user's system.
+
+## 2. Prepare a private file
+
+Create `.config/mcp-atlassian/.env` in the user's home directory. If it
+exists, ask before replacing it. On macOS or Linux, for a new file, run
+
+```bash
+mkdir -p ~/.config/mcp-atlassian
+(umask 077 && touch ~/.config/mcp-atlassian/.env)
+```
+
+On Windows use a private folder in the user's profile. Fill in the settings
+for the requested products only. Keep `READ_ONLY_MODE=true` unless the user
+approved writes.
+
+### Cloud
+
+For both products on the same site with the same account and unscoped API
+token, use this file. The server expands references to earlier lines.
+
+```dotenv
+JIRA_URL=https://your-company.atlassian.net
+JIRA_USERNAME=you@example.com
+JIRA_API_TOKEN=PASTE_TOKEN_HERE
+CONFLUENCE_URL=${JIRA_URL}/wiki
+CONFLUENCE_USERNAME=${JIRA_USERNAME}
+CONFLUENCE_API_TOKEN=${JIRA_API_TOKEN}
+READ_ONLY_MODE=true
+```
+
+For Confluence alone, use literal values for its three settings, including
+the URL ending in `/wiki`. For a [scoped token or service account](/docs/authentication#service-account-cloud),
+use the Cloud ID and a version that supports it.
+
+### Server or Data Center
+
+Use a separate personal access token for each product.
+
+```dotenv
+JIRA_URL=https://jira.example.org
+JIRA_PERSONAL_TOKEN=PASTE_JIRA_TOKEN_HERE
+CONFLUENCE_URL=https://confluence.example.org
+CONFLUENCE_PERSONAL_TOKEN=PASTE_CONFLUENCE_TOKEN_HERE
+READ_ONLY_MODE=true
+```
+
+## 3. Let the user enter the tokens
+
+Open the file in the user's editor. Direct them to
+[Cloud API tokens](https://id.atlassian.com/manage-profile/security/api-tokens)
+or **Profile > Personal Access Tokens** on their server. Ask them to replace
+the placeholders and save. Never open, search or print the file after that.
+
+## 4. Check the account
+
+Use the absolute path to the file. `@latest` downloads the newest release,
+which the client then uses.
+
+```bash
+uvx mcp-atlassian@latest --env-file /full/path/to/.env --check
+```
+
+Expect exit code 0 and one `OK` line per requested product, for example
+
+```text
+Jira: OK, connected to https://your-company.atlassian.net as Ada Lovelace
+Confluence: OK, connected to https://your-company.atlassian.net/wiki as Ada Lovelace
+```
+
+Check the account names and make sure no product is missing. If a check
+fails, use [Troubleshooting](/docs/troubleshooting) and have the user correct
+the private file. Repeat the check before registering the server.
+
+## 5. Connect the client
+
+Follow the [client instructions](/docs/installation#3-add-your-client).
+Keep existing servers and use the same absolute path. Tell the user which
+accounts connected and whether writes are enabled. Start a new session or
+restart the client, then try a read such as “Find my open Jira issues.”
+To revoke access, the user can delete the token where they created it.

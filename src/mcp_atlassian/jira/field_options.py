@@ -1,10 +1,12 @@
 """Module for Jira custom field options operations."""
 
 import logging
+from collections.abc import Iterator
+from typing import Any
 
 from ..models.jira.field_option import FieldContext, FieldOption
 from ..utils.urls import path_segment
-from .client import JiraClient
+from .client import MAX_PAGED_REQUESTS, JiraClient
 
 logger = logging.getLogger("mcp-jira")
 
@@ -18,6 +20,25 @@ class FieldOptionsMixin(JiraClient):
     Cloud uses the Field Configuration Context API.
     Server/DC falls back to createmeta allowedValues.
     """
+
+    def _field_values(self, url: str) -> Iterator[dict[str, Any]]:
+        """Read Cloud context and option pages, even when Jira caps maxResults."""
+        start = 0
+        for _ in range(MAX_PAGED_REQUESTS):
+            page = self.jira.get(url, params={"startAt": start, "maxResults": 100})
+            if not isinstance(page, dict) or not isinstance(page.get("values"), list):
+                raise ValueError("Invalid custom field page")
+            values = page["values"]
+            yield from (value for value in values if isinstance(value, dict))
+            start += len(values)
+            if not values or page.get("isLast") is True:
+                return
+            total = page.get("total")
+            if isinstance(total, int) and start >= total:
+                return
+            if total is None and "isLast" not in page:
+                return
+        raise ValueError("Custom field pagination exceeded the page limit")
 
     def get_field_contexts(self, field_id: str) -> list[FieldContext]:
         """Get contexts for a custom field.
@@ -34,19 +55,10 @@ class FieldOptionsMixin(JiraClient):
         if not self.config.is_cloud:
             return []
 
+        url = f"rest/api/3/field/{path_segment(field_id)}/context"
         try:
-            response = self.jira.get(
-                f"rest/api/3/field/{path_segment(field_id)}/context",
-                params={"maxResults": 100},
-            )
-
-            if not isinstance(response, dict):
-                return []
-
             return [
-                FieldContext.from_api_response(ctx)
-                for ctx in response.get("values", [])
-                if isinstance(ctx, dict)
+                FieldContext.from_api_response(ctx) for ctx in self._field_values(url)
             ]
         except Exception as e:
             logger.error(f"Error getting field contexts for {field_id}: {e}")
@@ -111,7 +123,7 @@ class FieldOptionsMixin(JiraClient):
             context_id = global_ctx.id if global_ctx else contexts[0].id
 
         # Paginate through all options
-        all_options: list[FieldOption] = []
+        entries: list[tuple[FieldOption, str | None]] = []
         start_at = 0
         max_results = 100
 
@@ -129,7 +141,11 @@ class FieldOptionsMixin(JiraClient):
                 values = response.get("values", [])
                 for item in values:
                     if isinstance(item, dict):
-                        all_options.append(FieldOption.from_api_response(item))
+                        parent = item.get("optionId")
+                        option = FieldOption.from_api_response(item)
+                        entries.append(
+                            (option, str(parent) if parent is not None else None)
+                        )
 
                 total = response.get("total", len(values))
                 start_at += len(values)
@@ -143,7 +159,16 @@ class FieldOptionsMixin(JiraClient):
                 )
                 break
 
-        return all_options
+        # A child can precede its parent or arrive on a different page.
+        roots = {opt.id: opt for opt, ref in entries if ref is None and opt.id}
+        options = []
+        for option, ref in entries:
+            if ref is not None and ref in roots:
+                roots[ref].child_options.append(option)
+            else:
+                # Preserve unmatched rows if pagination stopped early.
+                options.append(option)
+        return options
 
     def _get_field_options_server(
         self,

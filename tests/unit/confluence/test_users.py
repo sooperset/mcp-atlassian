@@ -137,8 +137,14 @@ class TestUsersMixin:
         assert result["status"] == "Active"
         assert result["accountStatus"] == "active"
 
-    def test_get_user_details_by_accountid_invalid_account_id(self, users_mixin):
-        """Test getting user details with invalid account ID."""
+    @pytest.mark.parametrize(
+        "url", ["https://example.atlassian.net/wiki", "https://dc.example.com/wiki"]
+    )
+    def test_get_user_details_by_accountid_invalid_account_id(
+        self, users_mixin: UsersMixin, url: str
+    ) -> None:
+        """An unresolved account ID must not be retried as another user's login."""
+        users_mixin.config.url = url
         # Arrange
         invalid_account_id = "invalid-account-id"
         users_mixin.confluence.get_user_details_by_accountid.side_effect = Exception(
@@ -148,11 +154,13 @@ class TestUsersMixin:
         # Act/Assert
         with pytest.raises(Exception, match="User not found"):
             users_mixin.get_user_details_by_accountid(invalid_account_id)
+        users_mixin.confluence.get_user_details_by_username.assert_not_called()
 
     def test_get_user_details_by_username_success(
         self, users_mixin, mock_user_data_server
     ):
         """Test successfully getting user details by username."""
+        users_mixin.config.url = "https://dc.example.com"
         # Arrange
         username = "testuser"
         users_mixin.confluence.get_user_details_by_username.return_value = (
@@ -228,6 +236,7 @@ class TestUsersMixin:
         self, users_mixin: Any, mock_user_data_server: dict[str, Any]
     ) -> None:
         """Test successfully getting user details by userkey."""
+        users_mixin.config.url = "https://dc.example.com"
         # Arrange
         userkey = "testuser-key-12345"
         users_mixin.confluence.get_user_details_by_userkey.return_value = (
@@ -281,6 +290,16 @@ class TestUsersMixin:
         # Act/Assert
         with pytest.raises(Exception, match="User not found"):
             users_mixin.get_user_details_by_userkey(invalid_userkey)
+
+    def test_dc_current_user_identifiers(
+        self, users_mixin: UsersMixin, mock_user_data_server: dict[str, Any]
+    ) -> None:
+        users_mixin.config.url = "https://dc.example.com/wiki"
+        users_mixin.confluence.get.return_value = mock_user_data_server
+        result = users_mixin.get_current_user_info()
+        users_mixin.confluence.get.assert_called_once_with("rest/api/user/current")
+        assert result["username"] == "testuser"
+        assert result["userKey"] == "testuser-key-12345"
 
     def test_get_current_user_info_success(self, users_mixin, mock_current_user_data):
         """Test successfully getting current user info."""

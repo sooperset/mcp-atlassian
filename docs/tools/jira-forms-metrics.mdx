@@ -5,21 +5,25 @@ description: "ProForma forms, SLA metrics, dates, and development info"
 
 ### Get Issue Forms
 
-Get all ProForma forms associated with a Jira issue.
+`jira_get_issue_proforma_forms`
 
-**Parameters:**
+Get all ProForma forms associated with a Jira issue.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123') |
 
+<Warning>
+All three Forms tools require Jira Cloud. Forms uses the Cloud ID from the OAuth configuration first, then `ATLASSIAN_OAUTH_CLOUD_ID`, then `JIRA_CLOUD_ID`, then `ATLASSIAN_CLOUD_ID`.
+</Warning>
+
 ---
 
 ### Get Form Details
 
-Get detailed information about a specific ProForma form.
+`jira_get_proforma_form_details`
 
-**Parameters:**
+Get detailed information about a specific ProForma form.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -30,11 +34,9 @@ Get detailed information about a specific ProForma form.
 
 ### Update Form Answers
 
+`jira_update_proforma_form_answers` (write, disabled by `READ_ONLY_MODE=true`)
+
 Update form field answers using the Jira Forms REST API.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -46,9 +48,9 @@ Update form field answers using the Jira Forms REST API.
 
 ### Get Issue Dates
 
-Get date information and status transition history for a Jira issue.
+`jira_get_issue_dates`
 
-**Parameters:**
+Get date information and status transition history for a Jira issue.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -60,9 +62,9 @@ Get date information and status transition history for a Jira issue.
 
 ### Get Issue SLA
 
-Calculate SLA metrics for a Jira issue.
+`jira_get_issue_sla`
 
-**Parameters:**
+Calculate SLA metrics for a Jira issue.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -70,7 +72,6 @@ Calculate SLA metrics for a Jira issue.
 | `metrics` | `string` | No | Comma-separated list of SLA metrics to calculate. Available: cycle_time, lead_time, time_in_status, due_date_compliance, resolution_time, first_response_time. Defaults to configured metrics or 'cycle_time,time_in_status'. |
 | `working_hours_only` | `boolean` | No | Calculate using working hours only (excludes weekends/non-business hours). Defaults to value from JIRA_SLA_WORKING_HOURS_ONLY environment variable. |
 | `include_raw_dates` | `boolean` | No | Include raw date values in the response |
-**Example:**
 
 ```json
 {"issue_key": "SD-456", "metrics": "cycle_time,time_in_status"}
@@ -84,28 +85,28 @@ Configure SLA calculation via `JIRA_SLA_*` environment variables. Set `JIRA_SLA_
 
 ### Get Issue Development Info
 
-Get development information (PRs, commits, branches) linked to a Jira issue.
+`jira_get_issue_development_info`
 
-**Parameters:**
+Get development information (PRs, commits, branches) linked to a Jira issue.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123') |
-| `application_type` | `string` | No | (Optional) Filter by application type (case-sensitive). Examples: 'stash' (Bitbucket Server), 'bitbucket', 'GitHub', 'githube' (GitHub Enterprise Server), 'GitLab'. If omitted, types are discovered automatically. |
+| `application_type` | `string` | No | (Optional) Omit to discover active integrations. Filter by instance key or display name, such as 'GitHub', 'stash' or 'GitLab'. Matches in the Jira summary ignore case. If no match is found, the exact value is queried. |
 | `data_type` | `string` | No | (Optional) Filter by data type. Examples: 'pullrequest', 'branch', 'repository' |
 
 ---
 
 ### Get Issues Development Info
 
-Get development information for multiple Jira issues.
+`jira_get_issues_development_info`
 
-**Parameters:**
+Get development information for multiple Jira issues.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_keys` | `string` | Yes | Comma-separated list of Jira issue keys (e.g., 'PROJ-123,PROJ-456') |
-| `application_type` | `string` | No | (Optional) Filter by application type (case-sensitive). Examples: 'stash' (Bitbucket Server), 'bitbucket', 'GitHub', 'githube' (GitHub Enterprise Server), 'GitLab'. If omitted, types are discovered automatically. |
+| `application_type` | `string` | No | (Optional) Omit to discover active integrations. Filter by instance key or display name, such as 'GitHub', 'stash' or 'GitLab'. Matches in the Jira summary ignore case. If no match is found, the exact value is queried. |
 | `data_type` | `string` | No | (Optional) Filter by data type. Examples: 'pullrequest', 'branch', 'repository' |
 
 ---

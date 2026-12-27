@@ -1,7 +1,6 @@
 """Attachment operations for Confluence API."""
 
 import logging
-import mimetypes
 import os
 import re
 import urllib.parse
@@ -23,9 +22,14 @@ from ..utils.io import (
 from ..utils.media import (
     ATTACHMENT_MAX_BYTES,
     AttachmentTooLargeError,
+    guess_attachment_type,
     read_capped,
 )
-from ..utils.ssrf_adapter import ensure_attachment_origin
+from ..utils.ssrf_adapter import (
+    ensure_attachment_origin,
+    loggable_error,
+    loggable_url,
+)
 from ..utils.urls import path_segment, resolve_relative_url
 from .client import ConfluenceClient
 from .protocols import AttachmentsOperationsProto
@@ -136,7 +140,7 @@ def _guess_attachment_content_type(filename: str, file_obj: Any) -> str:
     """
     if filename.lower().endswith(".drawio") or _is_drawio_diagram(_read_head(file_obj)):
         return DRAWIO_MEDIA_TYPE
-    return mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    return guess_attachment_type(filename)
 
 
 #: Key under which ``_send_attachment_request`` reports, on the attachment it
@@ -515,14 +519,14 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
 
         try:
             self._ensure_same_origin(url)
-            logger.info(f"Fetching attachment from {url}")
+            logger.info(f"Fetching attachment from {loggable_url(url)}")
             response = self.confluence._session.get(url, stream=True)
             try:
                 response.raise_for_status()
 
                 data = read_capped(response, ATTACHMENT_MAX_BYTES)
                 logger.info(
-                    f"Successfully fetched attachment from {url} "
+                    f"Successfully fetched attachment from {loggable_url(url)} "
                     f"(size: {len(data)} bytes)"
                 )
                 return data
@@ -531,12 +535,12 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
 
         except AttachmentTooLargeError:
             logger.warning(
-                f"Attachment from {url} is larger than "
+                f"Attachment from {loggable_url(url)} is larger than "
                 f"{ATTACHMENT_MAX_BYTES} bytes; stopped reading"
             )
             raise
         except Exception as e:
-            logger.error(f"Error fetching attachment: {str(e)}")
+            logger.error(f"Error fetching attachment: {loggable_error(e)}")
             return None
 
     def download_attachment(self, url: str, target_path: str) -> bool:
@@ -576,7 +580,9 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 return False
 
             self._ensure_same_origin(url)
-            logger.info(f"Downloading attachment from {url} to {target_path}")
+            logger.info(
+                f"Downloading attachment from {loggable_url(url)} to {target_path}"
+            )
 
             # Create the directory if it doesn't exist
             os.makedirs(os.path.dirname(target_path), exist_ok=True)
@@ -607,7 +613,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 return False
 
         except Exception as e:
-            logger.error(f"Error downloading attachment: {str(e)}")
+            logger.error(f"Error downloading attachment: {loggable_error(e)}")
             return False
 
     def download_content_attachments(
@@ -764,24 +770,34 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 logger.debug(
                     f"Using v1 API on Server/DC to get attachments for '{content_id}'"
                 )
-                # V1 API doesn't support filtering - fetch all, then filter client-side
                 response = self.confluence.get_attachments_from_content(
-                    path_segment(content_id), start=start, limit=limit
+                    path_segment(content_id),
+                    start=start,
+                    limit=limit,
+                    filename=filename,
+                    media_type=media_type,
                 )
 
             attachments = response.get("results", [])
             total = response.get("size", 0)
 
-            # Apply client-side filtering for V1 API when filters are specified
+            # Keep exact matches if a v1 server ignores a requested filter.
             if not v2_adapter and (filename or media_type):
                 filtered = []
                 for att in attachments:
                     # Filter by filename (exact match)
                     if filename and att.get("title") != filename:
                         continue
-                    # Filter by media_type (exact match)
-                    if media_type and att.get("mediaType") != media_type:
-                        continue
+                    if media_type:
+                        actual = att.get("mediaType")
+                        extensions = att.get("extensions")
+                        if actual is None and isinstance(extensions, dict):
+                            actual = extensions.get("mediaType")
+                        metadata = att.get("metadata")
+                        if actual is None and isinstance(metadata, dict):
+                            actual = metadata.get("mediaType")
+                        if actual != media_type:
+                            continue
                     filtered.append(att)
 
                 attachments = filtered

@@ -1,6 +1,7 @@
 """Unit tests for generated tool documentation helpers."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from jinja2 import Environment, FileSystemLoader
@@ -76,6 +77,35 @@ def test_tool_override_preserves_legacy_positional_fields() -> None:
     assert override.notes == "legacy notes"
     assert override.platform_notes == "legacy platform notes"
     assert override.all_examples == ["legacy example", "additional example"]
+
+
+def test_parameter_notes_only_replace_known_descriptions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the registered type and required flag, and catch stale overrides."""
+    monkeypatch.setattr(generator, "CATEGORY_TOOLS", {"example": ["jira_example"]})
+    (tmp_path / "jira_example.yaml").write_text(
+        "parameters:\n  limit: Up to 50 issues.\n", encoding="utf-8"
+    )
+    overrides = load_overrides(tmp_path)
+    schema = {
+        "properties": {"limit": {"type": "integer", "description": "Old text"}},
+        "required": ["limit"],
+    }
+    tools = {
+        "jira_example": {
+            "mcp_tool": SimpleNamespace(inputSchema=schema, description="Example"),
+            "annotations": None,
+            "is_write": False,
+        }
+    }
+    result = generator.build_tool_docs(tools, overrides)
+    assert result["example"][0].parameters == [
+        ToolParam("limit", "integer", required=True, description="Up to 50 issues.")
+    ]
+    overrides["jira_example"].parameters["old_limit"] = "Obsolete"
+    with pytest.raises(ValueError, match="old_limit"):
+        generator.build_tool_docs(tools, overrides)
 
 
 def test_attachment_and_jira_guidance_are_preserved_in_overrides() -> None:
@@ -349,27 +379,31 @@ def test_category_template_renders_notes_and_safe_nested_json() -> None:
 def _write_count_documents(root: Path, counts: ToolCounts) -> None:
     """Write count-bearing documents with the supplied registry values."""
     (root / "docs").mkdir()
-    (root / "README.md").write_text(f"**{counts.total_tools} tools total**\n")
+    (root / "README.md").write_text(
+        f"**{counts.total_tools} tools total**\n", encoding="utf-8"
+    )
     (root / ".env.example").write_text(
         f"# Only core tools (~{counts.core_tools} tools)\n"
         f"# All {counts.total_toolsets} toolsets ({counts.total_tools} tools)\n"
-        f"# If unset, all toolsets are enabled ({counts.total_tools} tools).\n"
+        f"# If unset, all toolsets are enabled ({counts.total_tools} tools).\n",
+        encoding="utf-8",
     )
     (root / "docs.json").write_text(
-        f'{{"description": "all {counts.total_tools} tools enabled by default"}}\n'
+        f'{{"description": "all {counts.total_tools} tools enabled by default"}}\n',
+        encoding="utf-8",
     )
     (root / "docs" / "tools-reference.mdx").write_text(
         f'---\ndescription: "Overview of all {counts.total_tools} MCP tools"\n---\n'
         f"MCP Atlassian provides **{counts.total_tools} tools**.\n"
         f"**Jira Toolsets ({counts.jira_toolsets}):**\n"
         f"**Confluence Toolsets ({counts.confluence_toolsets}):**\n"
-        f"# Enable all toolsets ({counts.total_tools} tools)\n"
+        f"# Enable all toolsets ({counts.total_tools} tools)\n",
+        encoding="utf-8",
     )
     (root / "docs" / "configuration.mdx").write_text(
         f"# Restrict to core tools only (~{counts.core_tools} tools across "
-        f"{counts.core_toolsets} core toolsets)\n"
-        f"In v0.22.0, the default will change from all toolsets to "
-        f"{counts.core_toolsets} core toolsets only.\n"
+        f"{counts.core_toolsets} core toolsets)\n",
+        encoding="utf-8",
     )
 
 
@@ -397,9 +431,9 @@ def _write_count_documents(root: Path, counts: ToolCounts) -> None:
         ),
         (
             "docs/configuration.mdx",
-            "to 6 core toolsets only",
-            "to 30 core toolsets only",
-            "core_toolsets",
+            "20 tools across",
+            "30 tools across",
+            "core_tools",
         ),
     ],
 )
@@ -425,7 +459,10 @@ def test_check_counts_rejects_valid_number_in_wrong_context(
     )
     _write_count_documents(tmp_path, counts)
     path = tmp_path / relative_path
-    path.write_text(path.read_text().replace(old_text, new_text))
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(old_text, new_text),
+        encoding="utf-8",
+    )
 
     monkeypatch.setattr(generator, "ROOT", tmp_path)
     monkeypatch.setattr(generator, "get_tool_counts", lambda tools: counts)
@@ -436,12 +473,12 @@ def test_check_counts_rejects_valid_number_in_wrong_context(
     assert f"for {metric}" in error
 
 
-def test_check_mode_rejects_stale_warning_core_toolset_count(
+def test_check_mode_rejects_stale_core_toolset_count(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The CLI check must validate the second core-toolset count as well."""
+    """The CLI check must validate the core toolset count in the guide."""
     counts = ToolCounts(
         total_tools=100,
         jira_tools=60,
@@ -455,10 +492,11 @@ def test_check_mode_rejects_stale_warning_core_toolset_count(
     _write_count_documents(tmp_path, counts)
     path = tmp_path / "docs" / "configuration.mdx"
     path.write_text(
-        path.read_text().replace(
-            "to 6 core toolsets only",
-            "to 30 core toolsets only",
-        )
+        path.read_text(encoding="utf-8").replace(
+            "6 core toolsets",
+            "30 core toolsets",
+        ),
+        encoding="utf-8",
     )
 
     async def fake_get_all_tools() -> dict[str, dict[str, object]]:
@@ -532,10 +570,13 @@ def test_check_generated_pages_detects_stale_toolset_membership(
     )
     for path, content in rendered.items():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content)
+        path.write_text(content, encoding="utf-8")
 
     reference_output.write_text(
-        reference_output.read_text().replace("`jira_example_tool`", "`stale_jira_tool`")
+        reference_output.read_text(encoding="utf-8").replace(
+            "`jira_example_tool`", "`stale_jira_tool`"
+        ),
+        encoding="utf-8",
     )
 
     assert not check_generated_pages(
