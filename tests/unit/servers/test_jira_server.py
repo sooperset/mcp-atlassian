@@ -6,6 +6,7 @@ import logging
 import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -14,10 +15,12 @@ from fastmcp import Client, FastMCP
 from fastmcp.client import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from mcp.types import BlobResourceContents, EmbeddedResource, TextContent
+from requests import HTTPError, Response
 from starlette.requests import Request
 
 from src.mcp_atlassian.jira import JiraFetcher
 from src.mcp_atlassian.jira.config import JiraConfig
+from src.mcp_atlassian.jira.issues import BatchCreateResult
 from src.mcp_atlassian.models.jira import (
     JiraCustomerRequest,
     JiraRequestType,
@@ -26,6 +29,7 @@ from src.mcp_atlassian.models.jira import (
     JiraRequestTypesResult,
 )
 from src.mcp_atlassian.servers.context import MainAppContext
+from src.mcp_atlassian.servers.jira import _parse_id_list
 from src.mcp_atlassian.servers.main import AtlassianMCP
 from src.mcp_atlassian.utils.media import ATTACHMENT_MAX_BYTES
 from src.mcp_atlassian.utils.oauth import OAuthConfig
@@ -210,7 +214,7 @@ def mock_jira_fetcher():
                 issues = parsed_issues
             except (json.JSONDecodeError, TypeError):
                 raise ValueError("Issues must be a list or a valid JSON array string.")
-        mock_issues = []
+        mock_issues = BatchCreateResult()
         for idx, issue_data in enumerate(issues, 1):
             mock_issue = MagicMock()
             mock_issue.to_simplified_dict.return_value = {
@@ -450,25 +454,13 @@ def mock_base_jira_config():
     )
 
 
-@pytest.fixture
-def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
-    """Create a test FastMCP instance with standard configuration."""
-
-    @asynccontextmanager
-    async def test_lifespan(app: FastMCP) -> AsyncGenerator[MainAppContext, None]:
-        try:
-            yield MainAppContext(
-                full_jira_config=mock_base_jira_config, read_only=False
-            )
-        finally:
-            pass
-
-    test_mcp = AtlassianMCP(
-        "TestJira", instructions="Test Jira MCP Server", lifespan=test_lifespan
-    )
+@pytest.fixture(scope="module")
+def jira_sub_mcp() -> FastMCP:
+    """Register tools once, keeping the parent lifespan and client per test."""
     from src.mcp_atlassian.servers.jira import (
         add_comment,
         add_issues_to_sprint,
+        add_watcher,
         add_worklog,
         assign_issue,
         batch_create_issues,
@@ -479,6 +471,7 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
         create_issue_link,
         create_remote_issue_link,
         create_sprint,
+        create_version,
         delete_issue,
         download_attachments,
         edit_comment,
@@ -517,6 +510,7 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
         move_issue,
         move_issues_to_backlog,
         remove_issue_link,
+        remove_watcher,
         search,
         search_assignable_users,
         search_fields,
@@ -577,17 +571,43 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
     jira_sub_mcp.add_tool(add_comment)
     jira_sub_mcp.add_tool(edit_comment)
     jira_sub_mcp.add_tool(add_worklog)
+    jira_sub_mcp.add_tool(add_watcher)
     jira_sub_mcp.add_tool(link_to_epic)
     jira_sub_mcp.add_tool(create_issue_link)
     jira_sub_mcp.add_tool(create_remote_issue_link)
     jira_sub_mcp.add_tool(remove_issue_link)
+    jira_sub_mcp.add_tool(remove_watcher)
     jira_sub_mcp.add_tool(transition_issue)
     jira_sub_mcp.add_tool(update_proforma_form_answers)
     jira_sub_mcp.add_tool(create_sprint)
+    jira_sub_mcp.add_tool(create_version)
     jira_sub_mcp.add_tool(update_sprint)
     jira_sub_mcp.add_tool(add_issues_to_sprint)
     jira_sub_mcp.add_tool(batch_create_versions)
     jira_sub_mcp.add_tool(update_version)
+    return jira_sub_mcp
+
+
+@pytest.fixture
+def test_jira_mcp(
+    mock_jira_fetcher: MagicMock,
+    mock_base_jira_config: JiraConfig,
+    jira_sub_mcp: FastMCP,
+) -> AtlassianMCP:
+    """Create a test FastMCP instance with standard configuration."""
+
+    @asynccontextmanager
+    async def test_lifespan(app: FastMCP) -> AsyncGenerator[MainAppContext, None]:
+        try:
+            yield MainAppContext(
+                full_jira_config=mock_base_jira_config, read_only=False
+            )
+        finally:
+            pass
+
+    test_mcp = AtlassianMCP(
+        "TestJira", instructions="Test Jira MCP Server", lifespan=test_lifespan
+    )
     test_mcp.mount(jira_sub_mcp, namespace="jira")
     return test_mcp
 
@@ -681,6 +701,29 @@ async def test_get_issue(jira_client, mock_jira_fetcher):
         properties=None,
         update_history=True,
     )
+
+
+@pytest.mark.anyio
+async def test_get_issue_comment_limit_schema(jira_client, mock_jira_fetcher):
+    """The advertised way to omit comments must pass tool validation."""
+    from src.mcp_atlassian.servers.jira import jira_mcp
+
+    tools = {tool.name: tool for tool in await jira_mcp.list_tools()}
+    limit = tools["get_issue"].parameters["properties"]["comment_limit"]
+    assert limit["type"] == "integer"
+    assert (limit["minimum"], limit["maximum"], limit["default"]) == (0, 100, 10)
+
+    with pytest.raises(ToolError, match="comment_limit"):
+        await jira_client.call_tool(
+            "jira_get_issue", {"issue_key": "TEST-123", "comment_limit": None}
+        )
+    mock_jira_fetcher.get_issue.assert_not_called()
+    await jira_client.call_tool(
+        "jira_get_issue", {"issue_key": "TEST-123", "comment_limit": 0}
+    )
+    assert mock_jira_fetcher.get_issue.call_args.kwargs["comment_limit"] == 0
+    assert "null" not in limit["description"].lower()
+    assert "0 to skip comments" in limit["description"]
 
 
 @pytest.mark.anyio
@@ -1049,6 +1092,35 @@ async def test_create_issue(jira_client, mock_jira_fetcher):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
+    "visibility",
+    [
+        '{"type":"group"}',
+        '{"value":"team"}',
+        "{}",
+        '{"type":"role","value":" "}',
+        '{"type":null,"value":"team"}',
+    ],
+)
+async def test_invalid_link_is_rejected_before_submission(
+    jira_client: Client, mock_jira_fetcher: MagicMock, visibility: str
+) -> None:
+    mock_jira_fetcher.create_issue_link.return_value = {"success": True}
+    with pytest.raises(ToolError, match="comment_visibility"):
+        await jira_client.call_tool(
+            "jira_create_issue_link",
+            {
+                "link_type": "Blocks",
+                "inward_issue_key": "TEST-1",
+                "outward_issue_key": "TEST-2",
+                "comment": "Ready",
+                "comment_visibility": visibility,
+            },
+        )
+    mock_jira_fetcher.create_issue_link.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
     ("tool_arguments", "expected_link_data"),
     [
         pytest.param(
@@ -1302,8 +1374,8 @@ async def test_batch_create_issues(jira_client, mock_jira_fetcher):
     text_content = response.content[0]
     assert text_content.type == "text"
     content = json.loads(text_content.text)
-    assert "message" in content
-    assert "issues" in content
+    assert set(content) == {"message", "issues"}
+    assert content["message"] == "Issues created successfully"
     assert len(content["issues"]) == 2
     assert content["issues"][0]["key"] == "TEST-1"
     assert content["issues"][1]["key"] == "TEST-2"
@@ -1311,6 +1383,113 @@ async def test_batch_create_issues(jira_client, mock_jira_fetcher):
     assert call_args[0] == test_issues
     assert "validate_only" in call_kwargs
     assert call_kwargs["validate_only"] is False
+
+
+@pytest.fixture
+def bulk_api(mock_jira_fetcher):
+    """Use the real batch implementation with a mock Jira API."""
+    fetcher = JiraFetcher(
+        config=JiraConfig(
+            url="https://test.atlassian.net",
+            auth_type="basic",
+            username="test",
+            api_token="dummy",
+        )
+    )
+    fetcher.jira = MagicMock()
+    mock_jira_fetcher.batch_create_issues.side_effect = fetcher.batch_create_issues
+    return fetcher.jira
+
+
+@pytest.mark.anyio
+async def test_batch_create_issues_reports_rejections_and_refetches(
+    jira_client, bulk_api
+):
+    rows = [
+        {"project_key": "TEST", "summary": title, "issue_type": "Task"}
+        for title in ("First", "Second", "Third")
+    ]
+    bulk_api.create_issues.return_value = {
+        "issues": [{"key": "TEST-1", "id": "1"}, {"key": "TEST-2", "id": "2"}],
+        "errors": [
+            {
+                "failedElementNumber": 1,
+                "elementErrors": {
+                    "errorMessages": ["Invalid input"],
+                    "errors": {"priority": "Unknown priority"},
+                },
+            }
+        ],
+    }
+    bulk_api.get_issue.side_effect = [
+        {"key": "TEST-1", "id": "1", "fields": {"summary": "First"}},
+        HTTPError("Forbidden"),
+    ]
+    response = await jira_client.call_tool(
+        "jira_batch_create_issues", {"issues": json.dumps(rows)}
+    )
+    result = json.loads(response.content[0].text)
+    assert [item["key"] for item in result["issues"]] == ["TEST-1", "TEST-2"]
+    assert result["issues"][0]["summary"] == "First"
+    assert result["issues"][1] == {"id": "2", "key": "TEST-2"}
+    assert "Created 2 of 3" in result["message"]
+    assert result["total_count"] == 3
+    # TEST-2 exists in Jira although reading it back failed.
+    assert result["success_count"] == 2
+    assert result["error_count"] == 2
+    assert result["errors"] == [
+        {
+            "stage": "create",
+            "index": 1,
+            "error": "Invalid input; priority: Unknown priority",
+        },
+        {"stage": "refetch", "issue_key": "TEST-2", "error": "Forbidden"},
+    ]
+    bulk_api.create_issues.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_batch_create_issues_all_rejected(jira_client, bulk_api):
+    row = {"project_key": "TEST", "summary": "First", "issue_type": "Task"}
+    response = Response()
+    response.status_code = 400
+    response._content = json.dumps(
+        {
+            "issues": [],
+            "errors": [
+                {
+                    "failedElementNumber": 0,
+                    "elementErrors": {"errors": {"summary": "Too long"}},
+                }
+            ],
+        }
+    ).encode()
+    bulk_api.create_issues.side_effect = HTTPError(response=response)
+    reply = await jira_client.call_tool(
+        "jira_batch_create_issues", {"issues": json.dumps([row])}
+    )
+    result = json.loads(reply.content[0].text)
+    assert "Created 0 of 1" in result["message"]
+    assert result["issues"] == []
+    assert result["success_count"] == 0
+    assert result["error_count"] == 1
+    assert result["errors"] == [
+        {"stage": "create", "index": 0, "error": "summary: Too long"}
+    ]
+    bulk_api.get_issue.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_batch_create_issues_validation_response(jira_client, bulk_api):
+    row = {"project_key": "TEST", "summary": "First", "issue_type": "Task"}
+    reply = await jira_client.call_tool(
+        "jira_batch_create_issues", {"issues": json.dumps([row]), "validate_only": True}
+    )
+    assert json.loads(reply.content[0].text) == {
+        "message": "Issues validated successfully",
+        "issues": [],
+    }
+    bulk_api.create_issues.assert_not_called()
 
 
 @pytest.mark.anyio
@@ -2971,11 +3150,46 @@ async def test_transition_issue_comment_schema_warns_about_cloud_screen():
     assert "jira_add_comment" in description
 
 
-@pytest.mark.parametrize(
-    "tool_name", ["get_issue", "search", "get_board_issues", "get_sprint_issues"]
-)
+_READ_TOOLS = ("get_issue", "search", "get_board_issues", "get_sprint_issues")
+
+
+@pytest.fixture(scope="module")
+def read_tool_defaults() -> list[dict[str, str]]:
+    """Load all four defaults in one fresh interpreter per hash seed."""
+    import subprocess
+    import sys
+
+    script = """
+import asyncio, json, sys
+import mcp_atlassian.servers.jira as s
+
+async def main():
+    tools = {tool.name: tool for tool in await s.jira_mcp.list_tools()}
+    print(json.dumps({
+        name: tools[name].parameters["properties"]["fields"]["default"]
+        for name in sys.argv[1:]
+    }))
+
+asyncio.run(main())
+"""
+    defaults = []
+    for seed in ("0", "1", "2", "3"):
+        completed = subprocess.run(
+            [sys.executable, "-c", script, *_READ_TOOLS],
+            env={**os.environ, "PYTHONHASHSEED": seed},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        defaults.append(json.loads(completed.stdout))
+    return defaults
+
+
+@pytest.mark.parametrize("tool_name", _READ_TOOLS)
 @pytest.mark.anyio
-async def test_read_tool_fields_default_is_hash_seed_independent(tool_name):
+async def test_read_tool_fields_default_is_hash_seed_independent(
+    tool_name: str, read_tool_defaults: list[dict[str, str]]
+) -> None:
     """Regression test for #1662.
 
     DEFAULT_READ_JIRA_FIELDS is a set; joining it without sorting first makes
@@ -2993,28 +3207,7 @@ async def test_read_tool_fields_default_is_hash_seed_independent(tool_name):
     `sorted(...)` around the join, this test fails intermittently depending on
     which seeds happen to collide.
     """
-    import subprocess
-    import sys
-
-    script = (
-        "import asyncio\n"
-        "import mcp_atlassian.servers.jira as s\n"
-        "async def main():\n"
-        "    t = {x.name: x for x in await s.jira_mcp.list_tools()}\n"
-        f"    print(t[{tool_name!r}].parameters['properties']['fields']['default'])\n"
-        "asyncio.run(main())\n"
-    )
-
-    seen_defaults = set()
-    for seed in ("0", "1", "2", "3"):
-        completed = subprocess.run(
-            [sys.executable, "-c", script],
-            env={**os.environ, "PYTHONHASHSEED": seed},
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        seen_defaults.add(completed.stdout.strip())
+    seen_defaults = {defaults[tool_name] for defaults in read_tool_defaults}
 
     assert len(seen_defaults) == 1, (
         f"'{tool_name}' fields default differs by PYTHONHASHSEED: {seen_defaults}"
@@ -5717,3 +5910,326 @@ async def test_schema_flag_matches_config_flag(monkeypatch, value, expected):
     described = await _markup_descriptions(monkeypatch, value)
     for field, description in described.items():
         assert ("wiki markup" in description) is expected, field
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("field", "identifier"), [("account_id", "712020:abc"), ("username", "alice")]
+)
+async def test_watcher_identifiers(
+    jira_client: Client, mock_jira_fetcher: MagicMock, field: str, identifier: str
+) -> None:
+    fetcher = mock_jira_fetcher
+    fetcher.config.is_cloud = field == "account_id"
+    fetcher.add_watcher.return_value = fetcher.remove_watcher.return_value = {
+        "success": True,
+        "user": identifier,
+    }
+    await jira_client.call_tool(
+        "jira_add_watcher", {"issue_key": "TEST-1", "user_identifier": identifier}
+    )
+    fetcher.add_watcher.assert_called_once_with("TEST-1", identifier)
+    response = await jira_client.call_tool(
+        "jira_remove_watcher", {"issue_key": "TEST-1", field: identifier}
+    )
+    assert fetcher.remove_watcher.call_args.kwargs[field] == identifier
+    assert isinstance(response.content[0], TextContent)
+    assert json.loads(response.content[0].text)["user"] == identifier
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("tool", "method", "args"),
+    [
+        ("get_agile_boards", "get_all_agile_boards_model", {"project_key": "TEST"}),
+        (
+            "get_sprints_from_board",
+            "get_all_sprints_from_board_model",
+            {"board_id": "1"},
+        ),
+        (
+            "get_board_issues",
+            "get_board_issues",
+            {"board_id": "1", "jql": "project = TEST"},
+        ),
+        ("get_sprint_issues", "get_sprint_issues", {"sprint_id": "2"}),
+    ],
+)
+async def test_agile_window(
+    jira_client: Client,
+    mock_jira_fetcher: MagicMock,
+    tool: str,
+    method: str,
+    args: dict[str, str],
+) -> None:
+    fetch = getattr(mock_jira_fetcher, method)
+    if tool.endswith("_issues"):
+        fetch.return_value.to_simplified_dict.return_value = {"issues": []}
+    else:
+        fetch.return_value = []
+    await jira_client.call_tool(f"jira_{tool}", {**args, "start_at": 7, "limit": 3})
+    assert fetch.call_args.kwargs["start"] == 7
+    assert fetch.call_args.kwargs["limit"] == 3
+    assert args.items() <= fetch.call_args.kwargs.items()
+
+
+@pytest.mark.anyio
+async def test_field_and_link_filters(
+    jira_client: Client, mock_jira_fetcher: MagicMock
+) -> None:
+    fetcher = mock_jira_fetcher
+    fetcher.search_fields.return_value = [{"id": "customfield_10000"}]
+    await jira_client.call_tool("jira_search_fields", {"keyword": "Points", "limit": 2})
+    fetcher.search_fields.assert_called_once_with("Points", limit=2, refresh=False)
+    link = MagicMock()
+    link.to_simplified_dict.return_value = {"name": "Blocks"}
+    fetcher.get_issue_link_types.return_value = [link]
+    response = await jira_client.call_tool(
+        "jira_get_link_types", {"name_filter": "clone"}
+    )
+    assert isinstance(response.content[0], TextContent)
+    assert json.loads(response.content[0].text) == []
+
+
+@pytest.mark.anyio
+async def test_issue_link_actions(
+    jira_client: Client, mock_jira_fetcher: MagicMock, jira_sub_mcp: FastMCP
+) -> None:
+    tool = await jira_sub_mcp.get_tool("create_issue_link")
+    description = tool.parameters["properties"]["link_type"]["description"]
+    assert "'name' field from jira_get_link_types" in description
+    assert "inward" in description and "outward" in description
+    fetcher = mock_jira_fetcher
+    fetcher.link_issue_to_epic.return_value.to_simplified_dict.return_value = {
+        "key": "TEST-1"
+    }
+    fetcher.create_issue_link.return_value = {"id": "42"}
+    fetcher.remove_issue_link.return_value = {"success": True}
+    await jira_client.call_tool(
+        "jira_link_to_epic", {"issue_key": "TEST-1", "epic_key": "TEST-2"}
+    )
+    fetcher.link_issue_to_epic.assert_called_once_with("TEST-1", "TEST-2")
+    await jira_client.call_tool(
+        "jira_create_issue_link",
+        {
+            "link_type": "Blocks",
+            "inward_issue_key": "TEST-1",
+            "outward_issue_key": "TEST-3",
+        },
+    )
+    fetcher.create_issue_link.assert_called_once_with(
+        {
+            "type": {"name": "Blocks"},
+            "inwardIssue": {"key": "TEST-1"},
+            "outwardIssue": {"key": "TEST-3"},
+        }
+    )
+    await jira_client.call_tool("jira_remove_issue_link", {"link_id": "42"})
+    fetcher.remove_issue_link.assert_called_once_with("42")
+    await jira_client.call_tool("jira_delete_issue", {"issue_key": "TEST-1"})
+    fetcher.delete_issue.assert_called_once_with("TEST-1")
+
+
+@pytest.mark.anyio
+async def test_version_project_key(
+    jira_client: Client, mock_jira_fetcher: MagicMock
+) -> None:
+    mock_jira_fetcher.create_project_version.return_value = {"id": "51"}
+    result = await jira_client.call_tool(
+        "jira_create_version", {"project_key": "TEST", "name": "v1"}
+    )
+    assert (
+        mock_jira_fetcher.create_project_version.call_args.kwargs["project_key"]
+        == "TEST"
+    )
+    assert isinstance(result.content[0], TextContent)
+    assert json.loads(result.content[0].text)["id"] == "51"
+
+
+# ============================================================================
+# Comment and attachment deletion
+# ============================================================================
+
+
+class TestParseIdList:
+    """Tests for the id-list parameters of jira_update_issue."""
+
+    def test_empty_input_yields_nothing(self):
+        assert _parse_id_list(None, "delete_attachments") == []
+        assert _parse_id_list("  ", "delete_attachments") == []
+
+    def test_comma_separated_ids(self):
+        assert _parse_id_list("10001, 10002 ,", "delete_attachments") == [
+            "10001",
+            "10002",
+        ]
+
+    def test_json_array_of_strings(self):
+        assert _parse_id_list('["10001", "10002"]', "delete_attachments") == [
+            "10001",
+            "10002",
+        ]
+
+    def test_json_array_of_numbers_is_stringified(self):
+        assert _parse_id_list("[10001, 10002]", "delete_attachments") == [
+            "10001",
+            "10002",
+        ]
+
+    def test_repeated_ids_are_dropped(self):
+        """A second deletion of the same id would fail and look like an error."""
+        assert _parse_id_list("2,1,2", "delete_attachments") == ["2", "1"]
+        assert _parse_id_list('["2", 1, 2]', "delete_attachments") == ["2", "1"]
+
+    def test_malformed_json_array_is_rejected(self):
+        with pytest.raises(ValueError, match="not valid JSON"):
+            _parse_id_list("[10001,", "delete_attachments")
+
+    def test_nested_structures_are_rejected(self):
+        with pytest.raises(ValueError, match="must be a JSON array of ids"):
+            _parse_id_list('[{"id": "10001"}]', "delete_attachments")
+
+
+@pytest.mark.anyio
+async def test_update_issue_deletes_attachments(jira_client, mock_jira_fetcher):
+    """Attachment removal is folded into the issue-update outcome tool."""
+    mock_jira_fetcher.delete_attachment = MagicMock(return_value={"success": True})
+    mock_jira_fetcher.get_issue_attachments = MagicMock(
+        return_value=[SimpleNamespace(id="10001"), SimpleNamespace(id="10002")]
+    )
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {
+            "issue_key": "TEST-123",
+            "fields": "{}",
+            "delete_attachments": "10001,10002",
+        },
+    )
+
+    content = json.loads(response.content[0].text)
+    assert mock_jira_fetcher.delete_attachment.call_args_list == [
+        call("10001"),
+        call("10002"),
+    ]
+    assert "attachment_deleted:10001" in content["operations_performed"]
+    assert "attachment_deleted:10002" in content["operations_performed"]
+
+
+@pytest.mark.anyio
+async def test_update_issue_reports_a_failed_attachment_deletion(
+    jira_client, mock_jira_fetcher
+):
+    """A refused deletion is reported without aborting the rest of the update."""
+    mock_jira_fetcher.delete_attachment = MagicMock(
+        return_value={"success": False, "error": "403 Forbidden"}
+    )
+    mock_jira_fetcher.get_issue_attachments = MagicMock(
+        return_value=[SimpleNamespace(id="10001")]
+    )
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {
+            "issue_key": "TEST-123",
+            "fields": "{}",
+            "delete_attachments": "10001",
+            "comment": "still posted",
+        },
+    )
+
+    content = json.loads(response.content[0].text)
+    assert any("403 Forbidden" in item for item in content["operations_failed"])
+    assert "comment_added" in content["operations_performed"]
+
+
+@pytest.mark.anyio
+async def test_update_issue_refuses_a_foreign_attachment_id(
+    jira_client, mock_jira_fetcher
+):
+    """Deletion is instance-wide, so an id from another issue must be refused."""
+    mock_jira_fetcher.delete_attachment = MagicMock(return_value={"success": True})
+    mock_jira_fetcher.get_issue_attachments = MagicMock(
+        return_value=[SimpleNamespace(id="10001")]
+    )
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {
+            "issue_key": "TEST-123",
+            "fields": "{}",
+            "delete_attachments": "10001,99999",
+        },
+    )
+
+    content = json.loads(response.content[0].text)
+    assert mock_jira_fetcher.delete_attachment.call_args_list == [call("10001")]
+    assert "attachment_deleted:10001" in content["operations_performed"]
+    assert any(
+        "99999" in item and "not an attachment" in item
+        for item in content["operations_failed"]
+    )
+
+
+@pytest.mark.anyio
+async def test_update_issue_deletes_nothing_when_attachments_cannot_be_listed(
+    jira_client, mock_jira_fetcher
+):
+    """Without the issue's attachment list, ownership is unknown: fail closed."""
+    mock_jira_fetcher.delete_attachment = MagicMock(return_value={"success": True})
+    mock_jira_fetcher.get_issue_attachments = MagicMock(side_effect=OSError("boom"))
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {"issue_key": "TEST-123", "fields": "{}", "delete_attachments": "10001"},
+    )
+
+    content = json.loads(response.content[0].text)
+    mock_jira_fetcher.delete_attachment.assert_not_called()
+    assert any("could not verify" in item for item in content["operations_failed"])
+
+
+@pytest.mark.anyio
+async def test_edit_comment_delete_action(jira_client, mock_jira_fetcher):
+    """Comment removal is an action on jira_edit_comment, not a new tool."""
+    mock_jira_fetcher.delete_comment = MagicMock(return_value=True)
+
+    response = await jira_client.call_tool(
+        "jira_edit_comment",
+        {"issue_key": "TEST-123", "comment_id": "10001", "action": "delete"},
+    )
+
+    mock_jira_fetcher.delete_comment.assert_called_once_with("TEST-123", "10001")
+    mock_jira_fetcher.edit_comment.assert_not_called()
+    content = json.loads(response.content[0].text)
+    assert content["deleted_comment_id"] == "10001"
+
+
+@pytest.mark.anyio
+async def test_edit_comment_delete_rejects_a_body(jira_client, mock_jira_fetcher):
+    """A body with action='delete' is refused rather than silently dropped."""
+    mock_jira_fetcher.delete_comment = MagicMock()
+
+    with pytest.raises(ToolError, match="takes no 'body'"):
+        await jira_client.call_tool(
+            "jira_edit_comment",
+            {
+                "issue_key": "TEST-123",
+                "comment_id": "10001",
+                "body": "New text",
+                "action": "delete",
+            },
+        )
+
+    mock_jira_fetcher.delete_comment.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_edit_comment_requires_a_body(jira_client, mock_jira_fetcher):
+    """The default 'edit' action still needs a body."""
+    with pytest.raises(ToolError, match="'body' is required"):
+        await jira_client.call_tool(
+            "jira_edit_comment", {"issue_key": "TEST-123", "comment_id": "10001"}
+        )
+
+    mock_jira_fetcher.edit_comment.assert_not_called()

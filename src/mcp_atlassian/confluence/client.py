@@ -7,6 +7,7 @@ import os
 from atlassian import Confluence
 from requests import Session
 from requests.exceptions import ConnectionError as RequestsConnectionError
+from requests.exceptions import HTTPError
 
 from ..exceptions import MCPAtlassianAuthenticationError
 from ..preprocessing.base import user_lookup_scope
@@ -151,14 +152,18 @@ class ConfluenceClient:
             # Ensure no Authorization header is carried over from defaults
             self.confluence._session.headers.pop("Authorization", None)
         else:  # basic auth
+            if self.config.uses_cloud_gateway is True:
+                # Only the operator sets this Cloud ID, never a request.
+                transport_url = self.config.api_url
+                proxy_trusted_urls.append(transport_url)
             logger.debug(
                 f"Initializing Confluence client with Basic auth. "
-                f"URL: {self.config.url}, Username: {self.config.username}, "
+                f"URL: {transport_url}, Username: {self.config.username}, "
                 f"API Token present: {bool(self.config.api_token)}, "
                 f"Is Cloud: {self.config.is_cloud}"
             )
             self.confluence = Confluence(
-                url=self.config.url,
+                url=transport_url,
                 username=self.config.username,
                 password=self.config.api_token,  # API token is used as password
                 cloud=self.config.is_cloud,
@@ -271,19 +276,19 @@ class ConfluenceClient:
 
     @property
     def _v2_adapter(self) -> ConfluenceV2Adapter | None:
-        """Use v2 on Cloud. Only site URLs need the /wiki product prefix."""
+        """Use v2 on Cloud. The OAuth gateway URL needs no /wiki product prefix."""
         if not self.config.is_cloud:
             return None
         base = (
             self.confluence.url.rstrip("/")
             if self.config.auth_type == "oauth"
-            else self._site_url
+            else self._v1_rest_base_url()
         )
         return ConfluenceV2Adapter(session=self.confluence._session, base_url=base)
 
     @property
     def _site_url(self) -> str:
-        """Return the browser URL, even when requests use the OAuth gateway."""
+        """Return the browser URL, even when requests use the API gateway."""
         url = self.config.url.rstrip("/")
         if url and self.config.is_cloud and not url.endswith("/wiki"):
             return f"{url}/wiki"
@@ -294,7 +299,8 @@ class ConfluenceClient:
 
         Confluence Cloud OAuth uses the Atlassian API gateway base URL stored on
         the underlying client. V1 REST calls through that gateway require the
-        ``/wiki`` product prefix before ``/rest/api``.
+        ``/wiki`` product prefix before ``/rest/api``. Scoped API tokens use the
+        same gateway through ``config.api_url``.
 
         Returns:
             Base URL suitable for appending ``/rest/api/...``.
@@ -302,7 +308,30 @@ class ConfluenceClient:
         if self.config.auth_type == "oauth" and self.config.is_cloud:
             base_url = self.confluence.url.rstrip("/")
             return base_url if base_url.endswith("/wiki") else f"{base_url}/wiki"
+        if self.config.uses_cloud_gateway is True:
+            return self.config.api_url
         return self._site_url
+
+    @staticmethod
+    def _raise_for_auth_error(error: Exception) -> None:
+        """Preserve authentication failures before a fetcher returns a fallback.
+
+        Args:
+            error: A client exception. Some Cloud methods wrap HTTP errors in
+                a ValueError and the Server client can store one in ApiError.reason.
+
+        Raises:
+            MCPAtlassianAuthenticationError: For an existing authentication error
+                or a refusal with status 401 or 403.
+        """
+        for cause in (error, error.__cause__, getattr(error, "reason", None)):
+            if isinstance(cause, MCPAtlassianAuthenticationError):
+                raise cause
+            if isinstance(cause, HTTPError) and cause.response is not None:
+                status = cause.response.status_code
+                if status in (401, 403):
+                    msg = f"Authentication failed for Confluence API ({status})."
+                    raise MCPAtlassianAuthenticationError(msg) from error
 
     def _validate_authentication(self) -> None:
         """Validate authentication by making a simple API call."""
@@ -329,7 +358,7 @@ class ConfluenceClient:
                 )
         except RequestsConnectionError as e:
             error_msg = (
-                f"Could not connect to Confluence at {self.config.url}. "
+                f"Could not connect to Confluence at {self.config.api_url}. "
                 "Check that CONFLUENCE_URL is correct and the instance is reachable."
             )
             logger.error(error_msg)

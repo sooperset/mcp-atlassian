@@ -1,7 +1,7 @@
 """Utility functions for date operations."""
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import dateutil.parser
 
@@ -29,22 +29,11 @@ def parse_date(date_str: str | int | None) -> datetime | None:
         return None
     if isinstance(date_str, int) or date_str.isdigit():
         try:
-            timestamp_ms = int(date_str)
-            # Python datetime supports years 1-9999
-            # Check if timestamp is within valid range to avoid OSError
-            # Valid range: -62135596800000 (year 1) to 253402300799999 (year 9999)
-            if -62135596800000 <= timestamp_ms <= 253402300799999:
-                return datetime.fromtimestamp(timestamp_ms / 1000, tz=timezone.utc)
-            else:
-                # Timestamp out of range - return None for graceful handling
-                logger.warning(
-                    f"Timestamp {timestamp_ms} is out of Python datetime range"
-                    f" (year 1-9999). Returning None. "
-                    "This may occur with legacy Jira Server instances."
-                )
-                return None
-        except (OSError, OverflowError, ValueError) as e:
-            # Handle edge cases where fromtimestamp still fails
+            # The Windows CRT cannot convert Jira's year-9999 sentinel.
+            return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(
+                milliseconds=int(date_str)
+            )
+        except (OverflowError, ValueError) as e:
             logger.warning(
                 f"Failed to parse timestamp {date_str}: {e}. Returning None."
             )

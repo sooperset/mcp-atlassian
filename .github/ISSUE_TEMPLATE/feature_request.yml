@@ -1,42 +1,34 @@
-name: "\U0001F680 Feature Request"
-description: Suggest an idea or enhancement for mcp-atlassian
+name: Feature request
+description: Describe a task the server cannot handle yet.
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for suggesting an idea! Please describe your proposal clearly.
+        While [#1104](https://github.com/sooperset/mcp-atlassian/issues/1104) is in progress,
+        we defer community PRs that add tools until the relevant module is restructured.
+        Describe the use case here before implementing a new tool.
+        Remove credentials and private data from examples.
   - type: textarea
     id: problem
     attributes:
-      label: Is your feature request related to a problem? Please describe.
-      description: A clear and concise description of what the problem is.
-      placeholder: "e.g., I'm always frustrated when [...] because [...]"
+      label: What are you trying to do?
+      description: Give a minimal example of the current steps or tool call and explain where it falls short.
     validations:
       required: true
   - type: textarea
     id: solution
     attributes:
-      label: Describe the solution you'd like
-      description: A clear and concise description of what you want to happen. How should the feature work?
-      placeholder: "Add a new tool `confluence_move_page` that takes `page_id` and `target_parent_id` arguments..."
+      label: What result do you need?
+      description: Show the expected outcome. Mention a workaround if you have one.
     validations:
       required: true
   - type: textarea
-    id: alternatives
+    id: environment
     attributes:
-      label: Describe alternatives you've considered
-      description: A clear and concise description of any alternative solutions or features you've considered.
-      placeholder: "I considered modifying the `confluence_update_page` tool, but..."
-  - type: textarea
-    id: use-case
-    attributes:
-      label: Use Case
-      description: How would this feature benefit users? Who is the target audience?
-      placeholder: "This would allow AI agents to automatically organize documentation..."
-  - type: textarea
-    id: additional-context
-    attributes:
-      label: Additional Context
-      description: Add any other context, mockups, or links about the feature request here.
+      label: Which setups need this change?
+      description: |
+        If relevant, include the mcp-atlassian server version, Jira or Confluence
+        deployment (Cloud or Server/Data Center with version), authentication
+        method and MCP transport (stdio, Streamable HTTP or SSE).

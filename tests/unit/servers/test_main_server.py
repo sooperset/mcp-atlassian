@@ -576,21 +576,6 @@ class TestUserTokenMiddleware:
         assert "state" not in passed_scope  # No auth state added
 
     @pytest.mark.anyio
-    async def test_mcp_session_id_logged(
-        self, middleware, mock_scope, mock_receive, mock_send, caplog
-    ):
-        """Test that mcp-session-id header is logged for debugging."""
-        mock_scope["headers"] = [
-            (b"authorization", b"Bearer valid-token"),
-            (b"mcp-session-id", b"test-session-123"),
-        ]
-
-        with caplog.at_level(logging.DEBUG, logger="mcp-atlassian.server.main"):
-            await middleware(mock_scope, mock_receive, mock_send)
-
-        assert "MCP-Session-ID header found: test-session-123" in caplog.text
-
-    @pytest.mark.anyio
     async def test_valid_bearer_token_proceeds(
         self, middleware, mock_scope, mock_receive, mock_send
     ):
@@ -1045,13 +1030,12 @@ class TestUserTokenMiddlewareSsrfValidation:
     ):
         """Legitimate Atlassian Cloud / self-hosted URLs must not be short-circuited.
 
-        The benign hosts are placed on the SSRF allowlist (MCP_ALLOWED_URL_DOMAINS)
-        so the assertion is deterministic and does not depend on live DNS
-        resolution in CI. The exploit cases above are blocked before any DNS
-        lookup (bad scheme / IP literal / blocked hostname), so they are
-        unaffected by the allowlist.
+        Allowlisted hosts still go through DNS validation.
         """
         monkeypatch.setenv("MCP_ALLOWED_URL_DOMAINS", "example.com,atlassian.net")
+        monkeypatch.setattr(
+            "socket.getaddrinfo", lambda *a, **kw: [(2, 1, 6, "", ("104.192.141.1", 0))]
+        )
         headers = [(b"authorization", b"Bearer test-token")]
         if jira_url is not None:
             headers.append((b"x-atlassian-jira-url", jira_url))

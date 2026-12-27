@@ -1,135 +1,119 @@
 ---
-title: "Common Workflows"
-description: "Practical recipes for common Jira and Confluence tasks with MCP Atlassian"
+title: "Common workflows"
+description: "Triage issues, plan a sprint, create a batch and link Jira to Confluence."
 ---
 
-This guide provides step-by-step workflows for common tasks using MCP Atlassian tools.
+Use each JSON object as the arguments to the named tool. Replace the example
+keys, IDs and URLs with yours. Check the destination before making changes.
+Write tools require write access and are unavailable in read-only mode.
 
-## Jira Workflows
+## Triage an issue
 
-### Triage New Issues
+Find unassigned issues with [`jira_search`](/docs/guides/jql-guide).
 
-1. **Find untriaged issues:**
 ```json
-jira_search: {"jql": "project = PROJ AND status = 'Open' AND assignee IS EMPTY ORDER BY created DESC", "limit": 20}
+{"jql": "project = PROJ AND assignee IS EMPTY AND resolution IS EMPTY ORDER BY created DESC", "limit": 20}
 ```
 
-2. **Review each issue** to understand the problem:
+Read one result with `jira_get_issue`.
+
 ```json
-jira_get_issue: {"issue_key": "PROJ-123", "comment_limit": 5}
+{"issue_key": "PROJ-123", "comment_limit": 5}
 ```
 
-3. **Assign and prioritize:**
+Assign it with `jira_assign_issue`. Use the account ID on Cloud or the login
+name on Server/Data Center. An empty assignee clears the assignment.
+
 ```json
-jira_update_issue: {"issue_key": "PROJ-123", "additional_fields": "{\"assignee\": {\"accountId\": \"user-id\"}, \"priority\": {\"name\": \"High\"}}"}
+{"issue_key": "PROJ-123", "assignee": "your-account-id"}
 ```
 
-4. **Add a triage comment:**
+Set the priority with `jira_update_issue`. The `fields` value is a JSON string.
+
 ```json
-jira_add_comment: {"issue_key": "PROJ-123", "body": "Triaged: High priority, assigned to backend team."}
+{"issue_key": "PROJ-123", "fields": "{\"priority\":{\"name\":\"High\"}}"}
 ```
 
-### Sprint Planning
+Record the next step with `jira_add_comment`. For an internal note on a Jira
+Service Management request, also set `public` to `false`.
 
-1. **Get the board and active sprint:**
 ```json
-jira_get_agile_boards: {"project_key": "PROJ", "board_type": "scrum"}
-```
-```json
-jira_get_sprints_from_board: {"board_id": "42", "state": "active,future"}
+{"issue_key": "PROJ-123", "body": "Please check the deployment logs before the next release."}
 ```
 
-2. **Review current sprint progress:**
+## Plan a sprint
+
+Use the IDs returned by each call in the next one. These tools belong to
+the `jira_agile` [toolset](/docs/configuration).
+
+| Tool | Arguments |
+| --- | --- |
+| `jira_get_agile_boards` | `{"project_key":"PROJ","board_type":"scrum"}` |
+| `jira_get_sprints_from_board` | `{"board_id":"42","state":"active"}` |
+| `jira_get_sprint_issues` | `{"sprint_id":"100","fields":"summary,status,assignee"}` |
+
+To check status changes across issues on Cloud, call `jira_batch_get_changelogs`
+with comma-separated keys. If the response includes `truncated: true`, request
+fewer issues at a time.
+
 ```json
-jira_get_sprint_issues: {"sprint_id": "100", "fields": "summary,status,story_points,assignee"}
+{"issue_ids_or_keys": "PROJ-1,PROJ-2,PROJ-3", "fields": "status"}
 ```
 
-3. **Find backlog items for next sprint:**
-```json
-jira_search: {"jql": "project = PROJ AND sprint IS EMPTY AND status = 'Open' ORDER BY priority DESC, created ASC", "limit": 30}
-```
+## Create several issues
 
-### Bulk Issue Creation
+Call `jira_batch_create_issues` with `validate_only` set to `true` first. Encode
+the array as a JSON string. Include `project_key`, `summary` and `issue_type`
+in every item.
 
-Create multiple related issues at once:
 ```json
-jira_batch_create_issues: {
-  "project_key": "PROJ",
-  "issues": [
-    {"issue_type": "Task", "summary": "Set up CI pipeline", "description": "Configure GitHub Actions"},
-    {"issue_type": "Task", "summary": "Write unit tests", "description": "Add tests for core module"},
-    {"issue_type": "Task", "summary": "Update documentation", "description": "Document new API endpoints"}
-  ]
+{
+  "issues": "[{\"project_key\":\"PROJ\",\"summary\":\"Set up CI\",\"issue_type\":\"Task\"},{\"project_key\":\"PROJ\",\"summary\":\"Write tests\",\"issue_type\":\"Task\"}]",
+  "validate_only": true
 }
 ```
 
-### Track Issue Changes
+Validation checks the inputs without submitting a bulk create request.
+To create the issues, repeat the call with `validate_only` set to `false`.
+Compare the returned issues with the ones you requested before retrying.
 
-Monitor what changed across multiple issues:
+## Publish a page and link it to Jira
+
+Create the page with `confluence_create_page`. Add `parent_id` to place it under
+an existing page.
+
 ```json
-jira_batch_get_changelogs: {"issue_keys": ["PROJ-1", "PROJ-2", "PROJ-3"]}
+{"space_key": "DEV", "title": "Sprint 42 retrospective", "content": "## Follow-up\n\nReview PROJ-123."}
 ```
 
-<Note>Changelog tracking is only available on Jira Cloud.</Note>
+Use the new page ID with `confluence_add_label`.
 
-## Confluence Workflows
-
-### Create Documentation Structure
-
-1. **Create a parent page:**
 ```json
-confluence_create_page: {"space_key": "DEV", "title": "Project Documentation", "content": "## Overview\n\nThis space contains all project docs."}
+{"page_id": "12345678", "name": "retrospective"}
 ```
 
-2. **Create child pages:**
+Pass the page URL to `jira_create_remote_issue_link`.
+
 ```json
-confluence_create_page: {"space_key": "DEV", "title": "API Reference", "content": "## API Endpoints\n\n...", "parent_id": "12345678"}
+{"issue_key": "PROJ-123", "url": "https://your-site.atlassian.net/wiki/spaces/DEV/pages/12345678", "title": "Sprint 42 retrospective"}
 ```
 
-3. **Add labels for organization:**
+## Review and copy an older page
+
+Use [`confluence_search`](/docs/guides/cql-guide) to find candidates.
+
 ```json
-confluence_add_label: {"page_id": "12345678", "label": "api-docs"}
+{"query": "space = DEV AND type = page AND lastModified < startOfYear() ORDER BY lastModified ASC"}
 ```
 
-### Content Migration
+Read a candidate with `confluence_get_page` using `{"page_id":"12345678"}`.
+On Cloud, `confluence_get_page_views` accepts the same arguments. If the
+request returns an error, the view count is unknown.
 
-1. **Search for pages to migrate:**
+Check who can read the destination space before calling `confluence_copy_page`.
+The copy does not carry over page restrictions or labels. Cloud copies
+attachments by default. Server/Data Center copies only the page body.
+
 ```json
-confluence_search: {"query": "space = OLD_SPACE AND label = 'migrate' ORDER BY title ASC"}
-```
-
-2. **Read each page's content:**
-```json
-confluence_get_page: {"page_id": "12345678", "include_metadata": true}
-```
-
-3. **Create in new space:**
-```json
-confluence_create_page: {"space_key": "NEW_SPACE", "title": "Migrated Page", "content": "...migrated content..."}
-```
-
-### Identify Stale Content
-
-Find pages that haven't been updated recently:
-```json
-confluence_search: {"query": "space = DEV AND type = page AND lastModified < '2024-01-01' ORDER BY lastModified ASC", "limit": 50}
-```
-
-Check page view analytics:
-```json
-confluence_get_page_views: {"page_id": "12345678"}
-```
-
-## Cross-Product Workflows
-
-### Link Jira Issues to Confluence Pages
-
-1. **Create a Confluence page with project context:**
-```json
-confluence_create_page: {"space_key": "DEV", "title": "Sprint 42 Retrospective", "content": "## Sprint 42\n\nSee PROJ-100 through PROJ-120 for completed work."}
-```
-
-2. **Add a remote link from Jira to Confluence:**
-```json
-jira_create_remote_issue_link: {"issue_key": "PROJ-100", "url": "https://your-instance.atlassian.net/wiki/spaces/DEV/pages/12345678", "title": "Sprint 42 Retro"}
+{"source_page_id": "12345678", "destination_space_key": "TEAM", "new_title": "Sprint 42 retrospective"}
 ```

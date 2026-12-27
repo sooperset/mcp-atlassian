@@ -5,9 +5,9 @@ description: "Issue links, epic links, remote links, versions, components, and c
 
 ### Get Link Types
 
-Get all available issue link types.
+`jira_get_link_types`
 
-**Parameters:**
+Get all available issue link types.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -17,15 +17,13 @@ Get all available issue link types.
 
 ### Create Issue Link
 
+`jira_create_issue_link` (write, disabled by `READ_ONLY_MODE=true`)
+
 Create a link between two Jira issues.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `link_type` | `string` | Yes | The type of link to create (e.g., 'Duplicate', 'Blocks', 'Relates to') |
+| `link_type` | `string` | Yes | Use the exact configured link type name. If unsure, use the 'name' field from jira_get_link_types. The 'inward' and 'outward' fields describe how the link is displayed. |
 | `inward_issue_key` | `string` | Yes | The key of the inward issue (e.g., 'PROJ-123', 'ACV2-642') |
 | `outward_issue_key` | `string` | Yes | The key of the outward issue (e.g., 'PROJ-456') |
 | `comment` | `string` | No | (Optional) Comment to add to the link. Rejected when either linked issue belongs to a project listed in JIRA_INTERNAL_ONLY_PROJECTS (a link comment may be customer-visible on JSM and cannot be forced internal): create the link without a comment, then post an internal note with jira_add_comment(public=false) on the relevant issue. |
@@ -35,11 +33,9 @@ Create a link between two Jira issues.
 
 ### Remove Issue Link
 
+`jira_remove_issue_link` (write, disabled by `READ_ONLY_MODE=true`)
+
 Remove a link between two Jira issues.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -49,26 +45,30 @@ Remove a link between two Jira issues.
 
 ### Link to Epic
 
+`jira_link_to_epic` (write, disabled by `READ_ONLY_MODE=true`)
+
 Link an existing issue to an epic.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_key` | `string` | Yes | The key of the issue to link (e.g., 'PROJ-123', 'ACV2-642') |
 | `epic_key` | `string` | Yes | The key of the epic to link to (e.g., 'PROJ-456') |
 
+```json
+{"issue_key": "PROJ-123", "epic_key": "PROJ-42"}
+```
+
+<Note>
+The server checks the relationship after the write. If Jira cannot confirm it, inspect the parent or Epic Link field before retrying.
+</Note>
+
 ---
 
 ### Create Remote Issue Link
 
+`jira_create_remote_issue_link` (write, disabled by `READ_ONLY_MODE=true`)
+
 Create a remote issue link (web link or Confluence link) for a Jira issue.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -83,9 +83,9 @@ Create a remote issue link (web link or Confluence link) for a Jira issue.
 
 ### Get Project Versions
 
-Get all fix versions for a specific Jira project.
+`jira_get_project_versions`
 
-**Parameters:**
+Get all fix versions for a specific Jira project.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -95,9 +95,9 @@ Get all fix versions for a specific Jira project.
 
 ### Get Project Components
 
-Get all components for a specific Jira project.
+`jira_get_project_components`
 
-**Parameters:**
+Get all components for a specific Jira project.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -107,11 +107,9 @@ Get all components for a specific Jira project.
 
 ### Create Version
 
+`jira_create_version` (write, disabled by `READ_ONLY_MODE=true`)
+
 Create a new fix version in a Jira project.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -125,11 +123,9 @@ Create a new fix version in a Jira project.
 
 ### Batch Create Versions
 
+`jira_batch_create_versions` (write, disabled by `READ_ONLY_MODE=true`)
+
 Batch create multiple versions in a Jira project.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -140,11 +136,9 @@ Batch create multiple versions in a Jira project.
 
 ### Update Version
 
+`jira_update_version` (write, disabled by `READ_ONLY_MODE=true`)
+
 Update an existing fix version in a Jira project.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -160,9 +154,9 @@ Update an existing fix version in a Jira project.
 
 ### Get Project Epic Hierarchy
 
-Group a project's epics under their cross-project parent issues.
+`jira_get_project_epic_hierarchy`
 
-**Parameters:**
+Group a project's epics under their cross-project parent issues.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -173,9 +167,9 @@ Group a project's epics under their cross-project parent issues.
 
 ### Get Cross-Project Dependencies
 
-Find all cross-project issue links for a project.
+`jira_get_cross_project_dependencies`
 
-**Parameters:**
+Find all cross-project issue links for a project.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

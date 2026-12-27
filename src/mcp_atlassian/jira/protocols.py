@@ -181,12 +181,15 @@ class FieldsOperationsProto(Protocol):
     """Protocol defining fields operations interface."""
 
     @abstractmethod
-    def _generate_field_map(self, force_regenerate: bool = False) -> dict[str, str]:
+    def _generate_field_map(
+        self, force_regenerate: bool = False, *, raise_errors: bool = False
+    ) -> dict[str, str]:
         """
         Generates and caches a map of lowercase field names to field IDs.
 
         Args:
             force_regenerate: If True, forces regeneration even if cache exists.
+            raise_errors: Propagate failures when loading field definitions.
 
         Returns:
             A dictionary mapping lowercase field names and field IDs to actual field IDs.

@@ -171,6 +171,7 @@ oauth:
   clientId: ""
   clientSecret: ""
   redirectUri: "http://localhost:8080/callback"
+  # Match the scopes authorized for your app. See docs/authentication.mdx for Confluence Cloud reads.
   scope: "read:jira-work write:jira-work read:confluence-content.all write:confluence-content offline_access"
 
   # For BYOT mode (authMode: byot)

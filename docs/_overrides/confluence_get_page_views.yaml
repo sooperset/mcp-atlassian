@@ -1,6 +1,4 @@
 example: |
-  {"page_id": "12345678", "period": "lastMonth"}
-tips: |
-  Useful for identifying popular or stale content. Available periods depend on your Confluence analytics configuration.
-platform_notes: |
-  Analytics features may require additional permissions on Server/DC.
+  {"page_id": "12345678", "include_title": false}
+notes: |
+  Page analytics requires Confluence Cloud. A failed analytics request returns an error. A count of zero means Confluence reported no views.

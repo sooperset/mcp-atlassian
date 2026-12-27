@@ -6,21 +6,16 @@ description: "{{ category.description }}"
 
 ### {{ tool.display_name }}
 
-{{ tool.description }}
-{% if tool.is_write %}
+`{{ tool.name }}`{{ ' (write, disabled by `READ_ONLY_MODE=true`)' if tool.is_write else '' }}
 
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-{% endif %}
-
-**Parameters:**
+{{ tool.description.rstrip(',') }}{{ '.' if tool.description.endswith(',') else '' }}
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 {% for param in tool.parameters -%}
-| `{{ param.name }}` | `{{ param.type }}` | {{ "Yes" if param.required else "No" }} | {{ param.description | escape_pipe | escape_mdx }} |
+| `{{ param.name }}` | `{{ param.type }}` | {{ "Yes" if param.required else "No" }} | {{ param.description | replace(" \u2014 ", " - ") | escape_pipe | escape_mdx }} |
 {% endfor %}
 {% if tool.override and tool.override.all_examples %}
-**Example{% if tool.override.all_examples | length > 1 %}s{% endif %}:**
 
 {% for example in tool.override.all_examples %}
 ```json

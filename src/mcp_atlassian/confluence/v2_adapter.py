@@ -93,17 +93,11 @@ class ConfluenceV2Adapter:
         return {"accountId": account_id, "displayName": account_id}
 
     def _get_space_id(self, space_key: str) -> str:
-        """Get space ID from space key using v2 API.
+        """Get the ID of the space with this key."""
+        return self._get_space_by_key(space_key)["id"]
 
-        Args:
-            space_key: The space key to look up
-
-        Returns:
-            The space ID
-
-        Raises:
-            ValueError: If space not found or API error
-        """
+    def _get_space_by_key(self, space_key: str) -> dict[str, Any]:
+        """Look up a space by exact key, including its ID and homepage ID."""
         try:
             if not space_key or not space_key.strip():
                 raise ValueError("Space key is empty")
@@ -134,7 +128,7 @@ class ConfluenceV2Adapter:
             if not space_id:
                 raise ValueError(f"No ID found for space '{space_key}'")
 
-            return space_id
+            return match
 
         except Exception as e:
             if isinstance(e, HTTPError) and e.response is not None:
@@ -646,6 +640,59 @@ class ConfluenceV2Adapter:
             raise ValueError(
                 f"Failed to list pages for space '{space_key}': {e}"
             ) from e
+
+    def enrich_child_summaries(self, children: list[dict[str, Any]]) -> None:
+        """Fill in space and revision fields for selected pages without bodies."""
+        pages: dict[str, list[dict[str, Any]]] = {}
+        spaces: dict[str, dict[str, str]] = {}
+        for child in children:
+            if child.get("type", "page") != "page" or not child.get("id"):
+                continue
+            pages.setdefault(str(child["id"]), []).append(child)
+            if child.get("spaceId") and (child.get("space") or {}).get("key"):
+                spaces[str(child["spaceId"])] = child["space"]
+
+        ids = list(pages)
+        for offset in range(0, len(ids), 100):
+            batch = ids[offset : offset + 100]
+            details = self._get_all_cursor_results(
+                f"{self.base_url}/api/v2/pages",
+                params={"id": batch, "limit": len(batch)},
+                max_pages=len(batch),
+            )
+            wanted = set(batch)
+            for detail in details:
+                page_id = str(detail.get("id"))
+                if page_id not in wanted:
+                    continue
+                wanted.remove(page_id)
+                space_id = str(detail.get("spaceId") or "")
+                if space_id and space_id not in spaces:
+                    spaces[space_id] = self._get_space_from_id(space_id)
+                space = spaces.get(space_id)
+                fields = self._convert_v2_to_v1_format(
+                    detail, (space or {}).get("key", "")
+                )
+                # The converter defaults missing version numbers to 1. Only
+                # merge values actually supplied by the detail response.
+                if (detail.get("version") or {}).get("number") is None:
+                    fields["version"].pop("number", None)
+                for item in pages[page_id]:
+                    if space:
+                        item["space"] = space
+                    if fields["version"]:
+                        item["version"] = {
+                            **(item.get("version") or {}),
+                            **fields["version"],
+                        }
+                    if history := fields.get("history"):
+                        previous = item.get("history") or {}
+                        item["history"] = {**previous, **history}
+                        if last_edit := history.get("lastUpdated"):
+                            item["history"]["lastUpdated"] = {
+                                **(previous.get("lastUpdated") or {}),
+                                **last_edit,
+                            }
 
     def get_page_direct_children(
         self,
@@ -1514,6 +1561,7 @@ class ConfluenceV2Adapter:
         page_id: str,
         position: str = "append",
         target_id: str | None = None,
+        target_space_key: str | None = None,
     ) -> None:
         """Move a page using the v1 REST API.
 
@@ -1526,8 +1574,9 @@ class ConfluenceV2Adapter:
                 - "append": Move as child of target (default).
                 - "above" or "before": Move before target as sibling.
                 - "below" or "after": Move after target as sibling.
-            target_id: Target page ID. Required for "append", "before",
-                and "after" positions.
+            target_id: Target page ID for a child or sibling move.
+            target_space_key: Space containing the target. If supplied alone,
+                move under the space homepage.
 
         Raises:
             ValueError: If the position is unknown or the move fails.
@@ -1536,19 +1585,47 @@ class ConfluenceV2Adapter:
         api_position = _MOVE_POSITIONS.get(position)
         if api_position is None:
             raise ValueError(f"Invalid move position: {position!r}")
+        if target_space_key:
+            space = self._get_space_by_key(target_space_key)
+            if target_id:
+                target = self.session.get(
+                    f"{self.base_url}/api/v2/pages/{path_segment(target_id)}"
+                )
+                target.raise_for_status()
+                page = target.json()
+                if not isinstance(page, dict) or str(page.get("spaceId")) != str(
+                    space["id"]
+                ):
+                    raise ValueError(
+                        f"Cannot confirm target page '{target_id}' belongs to "
+                        f"space '{target_space_key}'."
+                    )
+            else:
+                # Pages beside the homepage are left out of the page tree, and
+                # Atlassian advises against moving pages there.
+                if api_position != "append":
+                    raise ValueError(
+                        f"Position '{position}' needs target_parent_id on Cloud."
+                    )
+                target_id = space.get("homepageId")
+                if not target_id:
+                    raise ValueError(
+                        f"Space '{target_space_key}' has no homepage. "
+                        "Provide target_parent_id."
+                    )
+        if not target_id or not str(target_id).strip():
+            raise ValueError("A target page ID or target space key is required.")
         url = (
             f"{self.base_url}/rest/api/content/{path_segment(page_id)}"
-            f"/move/{api_position}"
+            f"/move/{api_position}/{path_segment(target_id)}"
         )
-        if target_id:
-            url = f"{url}/{path_segment(target_id)}"
         try:
             response = self.session.put(url)
             response.raise_for_status()
 
             logger.debug(
                 f"Successfully moved page '{page_id}' "
-                f"(position={position}, target={target_id})"
+                f"(position={api_position}, target={target_id})"
             )
 
         except HTTPError as e:
@@ -1701,7 +1778,7 @@ class ConfluenceV2Adapter:
             return False
 
     def get_page_versions_list(self, page_id: str) -> list[dict[str, Any]]:
-        """Get list of all versions for a page using v2 API.
+        """Read page versions in API order, following v2 pagination cursors.
 
         Args:
             page_id: The ID of page
@@ -1713,14 +1790,8 @@ class ConfluenceV2Adapter:
             ValueError: If page retrieval fails
         """
         try:
-            # Use to versions API endpoint to list all versions
             url = f"{self.base_url}/api/v2/pages/{path_segment(page_id)}/versions"
-
-            response = self.session.get(url)
-            response.raise_for_status()
-
-            data = response.json()
-            versions = data.get("results", [])
+            versions = self._get_all_cursor_results(url, params={"limit": 250})
             logger.debug(f"Retrieved {len(versions)} versions for page '{page_id}'")
 
             return versions
@@ -1769,9 +1840,11 @@ class ConfluenceV2Adapter:
             response.raise_for_status()
 
             v2_response = response.json()
-            returned = (v2_response.get("version") or {}).get("number")
-            if returned is not None and int(returned) != int(version):
-                raise ValueError(f"Version {version} not found for page '{page_id}'")
+            nested = (v2_response.get("version") or {}).get("number")
+            for returned in (nested, v2_response.get("number")):
+                if returned is not None and int(returned) != int(version):
+                    msg = f"Version {version} not found for page '{page_id}'"
+                    raise ValueError(msg)
             logger.debug(f"Successfully retrieved page '{page_id}' version {version}")
 
             v1_compatible = self._normalize_page(v2_response, expand)
@@ -1846,7 +1919,7 @@ class ConfluenceV2Adapter:
             if filename:
                 params["filename"] = filename
             if media_type:
-                params["media-type"] = media_type
+                params["mediaType"] = media_type
             if sort:
                 params["sort"] = sort
 

@@ -5,31 +5,30 @@ description: "Download attachments and render issue images"
 
 ### Download Attachments
 
-Download attachments from a Jira issue.
+`jira_download_attachments`
 
-**Parameters:**
+Download attachments from a Jira issue.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123', 'ACV2-642') |
-| `decode_text` | `boolean` | No | Set to true to return UTF-8 or ASCII text attachments as readable text with a filename header. Defaults to false (Base64). |
-**Example:**
+| `decode_text` | `boolean` | No | Return supported UTF-8 or ASCII files as text. Images remain embedded resources and other files use Base64 in JSON. |
 
 ```json
 {"issue_key": "PROJ-123", "decode_text": true}
 ```
 
 <Tip>
-Set `decode_text` to `true` to read UTF-8 or ASCII attachments such as Markdown, CSV, JSON, XML, and YAML directly. Each decoded attachment starts with its filename, followed by a blank line and the file contents. The default response uses embedded resources for images and Base64 in JSON for other attachments. With decoding enabled, binary files and files that cannot be decoded still use those same formats. Downloads are subject to a 50 MB inline limit.
+Downloads share a 50 MiB budget per call. To upload or delete attachments, use [`jira_update_issue`](/docs/tools/jira-issues#update-issue).
 </Tip>
 
 ---
 
 ### Get Issue Images
 
-Get all images attached to a Jira issue as inline image content.
+`jira_get_issue_images`
 
-**Parameters:**
+Get all images attached to a Jira issue as inline image content.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

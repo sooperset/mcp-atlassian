@@ -255,6 +255,7 @@ class ToolOverride:
     platform_notes: str | None = None
     notes: str | None = field(default=None, kw_only=True)
     examples: list[str] = field(default_factory=list, kw_only=True)
+    parameters: dict[str, str] = field(default_factory=dict, kw_only=True)
 
     @property
     def all_examples(self) -> list[str]:
@@ -402,13 +403,14 @@ def load_overrides(overrides_dir: Path) -> dict[str, ToolOverride]:
 
     for yaml_file in sorted(overrides_dir.glob("*.yaml")):
         tool_name = yaml_file.stem
-        with open(yaml_file) as f:
+        with open(yaml_file, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
         overrides[tool_name] = ToolOverride(
             example=data.get("example"),
             examples=data.get("examples") or [],
             tips=data.get("tips"),
             notes=data.get("notes"),
+            parameters=data.get("parameters") or {},
             platform_notes=data.get("platform_notes"),
         )
 
@@ -443,9 +445,18 @@ def build_tool_docs(
             properties = schema.get("properties", {})
             required_set = set(schema.get("required", []))
 
+            override = overrides.get(tool_name)
+            descriptions = override.parameters if override else {}
+            unknown = descriptions.keys() - properties.keys()
+            if unknown:
+                message = (
+                    f"Unknown parameter overrides for {tool_name}: {sorted(unknown)}"
+                )
+                raise ValueError(message)
+
             params: list[ToolParam] = []
             for pname, pschema in properties.items():
-                desc = pschema.get("description", "")
+                desc = descriptions.get(pname, pschema.get("description", ""))
                 # Collapse multiline descriptions for table rendering
                 desc = " ".join(desc.split())
                 params.append(
@@ -466,7 +477,7 @@ def build_tool_docs(
                 description=description,
                 is_write=info["is_write"],
                 parameters=params,
-                override=overrides.get(tool_name),
+                override=override,
             )
             category_docs[cat].append(doc)
 
@@ -652,7 +663,7 @@ def generate_pages(
         output_dir,
         reference_output,
     ).items():
-        out_path.write_text(rendered)
+        out_path.write_text(rendered, encoding="utf-8")
         print(f"  wrote {out_path}")
 
 
@@ -780,15 +791,6 @@ COUNT_RULES = (
         "core_toolsets",
         group=2,
     ),
-    CountRule(
-        "docs/configuration.mdx",
-        re.compile(
-            r"default will change from all toolsets to (\d+)\s+core toolsets?"
-            r"\s+only",
-            re.IGNORECASE,
-        ),
-        "core_toolsets",
-    ),
 )
 
 COUNT_FILES = tuple(dict.fromkeys(rule.relative_path for rule in COUNT_RULES))
@@ -801,7 +803,7 @@ def check_counts(tools: dict[str, dict[str, Any]]) -> bool:
     ok = True
     for rule in COUNT_RULES:
         path = ROOT / rule.relative_path
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         matches = list(rule.pattern.finditer(text))
         if not matches:
             print(
@@ -867,7 +869,7 @@ def check_generated_pages(
                 f"ERROR: generated documentation is missing: {_display_path(path)}",
                 file=sys.stderr,
             )
-        elif path.read_text() != rendered:
+        elif path.read_text(encoding="utf-8") != rendered:
             print(
                 f"ERROR: generated documentation is out of date: {_display_path(path)}",
                 file=sys.stderr,

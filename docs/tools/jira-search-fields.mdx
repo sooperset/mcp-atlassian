@@ -5,70 +5,58 @@ description: "Search issues with JQL, explore fields and field options"
 
 ### Search Issues
 
-Search Jira issues using JQL (Jira Query Language).
+`jira_search`
 
-**Parameters:**
+Search Jira issues using JQL (Jira Query Language).
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `jql` | `string` | Yes | JQL query string (Jira Query Language). Examples: - Find Epics: "issuetype = Epic AND project = PROJ" - Find issues in Epic: "parent = PROJ-123" - Find by status: "status = 'In Progress' AND project = PROJ" - Find by assignee: "assignee = currentUser()" - Find recently updated: "updated >= -7d AND project = PROJ" - Find by label: "labels = frontend AND project = PROJ" - Find by priority: "priority = High AND project = PROJ" |
+| `jql` | `string` | Yes | Jira Query Language expression, such as `project = PROJ AND assignee = currentUser()`. |
 | `fields` | `string` | No | (Optional) Comma-separated fields to return in the results. Use '*all' for all fields, or specify individual fields like 'summary,status,assignee,priority' |
-| `limit` | `integer` | No | Maximum number of results (1-50) |
-| `start_at` | `integer` | No | Starting index for pagination (0-based) |
-| `projects_filter` | `string` | No | (Optional) Comma-separated list of project keys to filter results by. Overrides the environment variable JIRA_PROJECTS_FILTER if provided. |
+| `limit` | `integer` | No | Number of issues to return (minimum 1, default 10). The server can cap this with `ATLASSIAN_MAX_PAGINATION_LIMIT`. |
+| `start_at` | `integer` | No | Zero-based offset on Server/Data Center. Use `page_token` on Cloud. |
+| `projects_filter` | `string` | No | Comma-separated project keys. This can only narrow `JIRA_PROJECTS_FILTER`. An empty value keeps the server filter. |
 | `expand` | `string` | No | (Optional) fields to expand. Examples: 'renderedFields', 'transitions', 'changelog' |
-| `page_token` | `string` | No | (Optional) Pagination token from a previous search result. Cloud only — Server/DC uses start_at for pagination. |
+| `page_token` | `string` | No | (Optional) Pagination token from a previous search result. Cloud only - Server/DC uses start_at for pagination. |
 | `use_display_names` | `boolean` | No | When true, custom field keys in the output use human-readable display names (e.g. 'Story Points') instead of opaque IDs (e.g. 'customfield_10243'). The 'names' expansion is added automatically. Standard fields are unaffected. |
-**Example:**
 
 ```json
-{"jql": "project = PROJ AND status = 'In Progress' ORDER BY updated DESC", "limit": 20}
+{"jql": "project = PROJ AND status = 'In Progress' ORDER BY updated DESC, key ASC", "limit": 20}
 ```
 
 <Tip>
-Always use `ORDER BY` for deterministic results. Use `fields` parameter to limit returned data for faster queries. Every issue in the response includes `browse_url`, a direct link to that issue in the Jira web UI.
-
-Set `use_display_names: true` to get human-readable keys for custom fields instead of opaque IDs like `customfield_XXXXX`. If a display name conflicts with another output key, that custom field keeps its raw ID so no value is lost.
-
-Cloud supports cursor-based pagination via `page_token` for deterministic results across large datasets. Continue by passing the response's `next_page_token` back as `page_token`; Server/DC uses `start_at` instead.
-
-The `environment` system field is returned (as plain text; Cloud ADF is converted) when you request it via `fields`, for example `fields: "summary,environment"` or `fields: "*all"`. It is not part of the default field set and is omitted when empty.
+Keep the same sort order across pages. Pass `next_page_token` as `page_token` on Cloud. On Server/Data Center advance `start_at` by the number returned, up to 50 per call. See [JQL examples](/docs/guides/jql-guide).
 </Tip>
-
-<Warning>
-Some JQL functions (e.g., `issueHistory()`) are Cloud-only.
-</Warning>
 
 ---
 
 ### Search Fields
 
-Search Jira fields by keyword with fuzzy match.
+`jira_search_fields`
 
-**Parameters:**
+Search Jira fields by keyword with fuzzy match.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `keyword` | `string` | No | Keyword for fuzzy search. If left empty, lists the first 'limit' available fields in their default order. |
 | `limit` | `integer` | No | Maximum number of results |
 | `refresh` | `boolean` | No | Whether to force refresh the field list |
-**Example:**
 
 ```json
-{"keyword": "story points", "issue_type": "Story", "project_key": "PROJ"}
+{"keyword": "story points", "limit": 5}
 ```
 
 <Tip>
-Use this to discover custom field IDs before using them in `jira_create_issue` or `jira_update_issue`.
+Use the returned field ID in `jira_get_field_options` to look up allowed values.
 </Tip>
 
 ---
 
 ### Get Field Options
 
-Get allowed option values for a custom field.
+`jira_get_field_options`
 
-**Parameters:**
+Get allowed option values for a custom field.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -78,8 +66,7 @@ Get allowed option values for a custom field.
 | `issue_type` | `string` | No | Issue type name (required for Server/DC). Example: 'Bug' |
 | `contains` | `string` | No | Case-insensitive substring filter on option values. Also matches child values in cascading selects. |
 | `return_limit` | `integer` | No | Maximum number of results to return (applied after filtering). |
-| `values_only` | `boolean` | No | If true, return only value strings in a compact JSON format instead of full option objects. |
-**Example:**
+| `values_only` | `boolean` | No | Return strings for simple options. A cascading option with children returns an object with `value` and `children`. |
 
 ```json
 {"field_id": "customfield_10001", "contains": "high", "return_limit": 5, "values_only": true}
@@ -93,14 +80,13 @@ Use `contains` to filter large option lists (e.g., hundreds of values). Combine 
 
 ### Get Project Issue Types
 
-Get available issue types for a Jira project.
+`jira_get_project_issue_types`
 
-**Parameters:**
+Get available issue types for a Jira project.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `project_key` | `string` | Yes | Jira project key (e.g., 'PROJ', 'JTEST') |
-**Example:**
 
 ```json
 {"project_key": "PROJ"}
@@ -114,15 +100,14 @@ The response includes each type's ID, name, description, subtask flag, and untra
 
 ### Get Create Fields
 
-Get fields available for creating an issue of a specific type.
+`jira_get_create_fields`
 
-**Parameters:**
+Get fields available for creating an issue of a specific type.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `project_key` | `string` | Yes | Jira project key (e.g., 'PROJ', 'JTEST') |
 | `issue_type_id` | `string` | Yes | The issue type ID (from get_project_issue_types). Example: '10002' for Task. |
-**Example:**
 
 ```json
 {"project_key": "PROJ", "issue_type_id": "10002"}
@@ -140,9 +125,9 @@ Each field includes its field ID, name, required flag, and schema.
 
 ### Get Project Fields
 
-Get the fields available on issues of a project (the create schema),
+`jira_get_project_fields`
 
-**Parameters:**
+Get the fields available on issues of a project (the create schema).
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -152,9 +137,9 @@ Get the fields available on issues of a project (the create schema),
 
 ### Search Projects
 
-Search for Jira projects by name or key prefix.
+`jira_search_projects`
 
-**Parameters:**
+Search for Jira projects by name or key prefix.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
