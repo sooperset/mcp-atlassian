@@ -7,6 +7,8 @@ from typing import Any
 import click
 import requests
 
+from mcp_atlassian.utils.env import get_cloud_id_from_env
+
 
 def _jira_user() -> dict[str, Any]:
     from mcp_atlassian.jira import JiraFetcher
@@ -45,6 +47,21 @@ def _describe(error: BaseException) -> str:
     return f"unexpected {type(error).__name__}. Run again with -vv for details."
 
 
+def _site(service: str) -> str | None:
+    """Name the site a service is set up for, or None when it is not set up.
+
+    A shared Cloud ID alone does not say which services are wanted, so it counts
+    only for a service that also has a username.
+    """
+    prefix = service.upper()
+    if url := os.getenv(f"{prefix}_URL"):
+        return url
+    cloud_id = get_cloud_id_from_env(service)
+    if cloud_id and os.getenv(f"{prefix}_USERNAME"):
+        return f"Cloud ID {cloud_id}"
+    return None
+
+
 def run_check() -> int:
     """Sign in to each configured service once and report who the user is.
 
@@ -52,27 +69,30 @@ def run_check() -> int:
         0 when every configured service accepted the credentials, 1 otherwise.
     """
     services: dict[str, tuple[str | None, Callable[[], dict[str, Any]]]] = {
-        "Jira": (os.getenv("JIRA_URL"), _jira_user),
-        "Confluence": (os.getenv("CONFLUENCE_URL"), _confluence_user),
+        "Jira": (_site("jira"), _jira_user),
+        "Confluence": (_site("confluence"), _confluence_user),
     }
     configured = {name: item for name, item in services.items() if item[0]}
     if not configured:
-        click.echo("No service configured. Set JIRA_URL, CONFLUENCE_URL or both.")
+        click.echo(
+            "No service configured. Set JIRA_URL, CONFLUENCE_URL or both, or a "
+            "Cloud ID with the service's username and API token."
+        )
         return 1
 
     failed = False
-    for name, (url, get_user) in configured.items():
+    for name, (site, get_user) in configured.items():
         try:
             user = get_user()
         except Exception as error:  # noqa: BLE001 - report every failure and go on
             failed = True
-            click.echo(f"{name}: FAILED for {url}: {_describe(error)}")
+            click.echo(f"{name}: FAILED for {site}: {_describe(error)}")
             continue
         who = user.get("displayName") if isinstance(user, dict) else None
         # Confluence answers a request without valid credentials as "Anonymous".
         if not who or user.get("type") == "anonymous":
             failed = True
-            click.echo(f"{name}: FAILED for {url}: the site did not name a user.")
+            click.echo(f"{name}: FAILED for {site}: the site did not name a user.")
             continue
-        click.echo(f"{name}: OK, connected to {url} as {who}")
+        click.echo(f"{name}: OK, connected to {site} as {who}")
     return 1 if failed else 0
