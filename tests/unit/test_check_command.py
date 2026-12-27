@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 
 import pytest
+import requests
 from click.testing import CliRunner
 
 from mcp_atlassian import main
@@ -50,7 +51,7 @@ def check(clean_environment, monkeypatch, tmp_path):
         monkeypatch.delenv(name, raising=False)
 
     def run(**settings):
-        for name in ("JIRA_URL", "CONFLUENCE_URL"):
+        for name in ("JIRA_URL", "CONFLUENCE_URL", "ATLASSIAN_CLOUD_ID"):
             monkeypatch.delenv(name, raising=False)
         for name, value in settings.items():
             monkeypatch.setenv(name, value)
@@ -107,3 +108,37 @@ def test_unreachable_site_and_empty_configuration(check):
     result = check()
     assert result.exit_code == 1
     assert "JIRA_URL" in result.output
+
+
+def test_cloud_id_without_a_site_url_checks_the_services_with_a_username(
+    check, monkeypatch
+):
+    """A scoped token needs only the Cloud ID. The gateway must be asked."""
+    seen: list[str] = []
+
+    def request(self, method, url, **kwargs):
+        seen.append(url)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"displayName": "Bot"}'
+        return response
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    result = check(
+        ATLASSIAN_CLOUD_ID="cloud-1",
+        JIRA_USERNAME="bot@example.com",
+        JIRA_API_TOKEN="scoped-token",
+    )
+    assert result.exit_code == 0, result.output
+    assert "Jira: OK, connected to Cloud ID cloud-1 as Bot" in result.output
+    assert "Confluence" not in result.output
+    assert seen
+    assert all(
+        url.startswith("https://api.atlassian.com/ex/jira/cloud-1/") for url in seen
+    )
+
+
+def test_cloud_id_with_a_missing_token_names_the_variable(check):
+    result = check(ATLASSIAN_CLOUD_ID="cloud-1", JIRA_USERNAME="bot@example.com")
+    assert result.exit_code == 1
+    assert "JIRA_API_TOKEN" in result.output
