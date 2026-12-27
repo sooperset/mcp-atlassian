@@ -1280,10 +1280,16 @@ class _KeepAliveServer:
             assert not handler.is_alive()
 
 
+@pytest.mark.parametrize("miss_disconnect", [False, True])
 def test_abort_leaves_a_connection_another_call_took_over_alone(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, miss_disconnect: bool
 ):
     """Stopping one call does not break a call that reuses its pooled connection."""
+    if miss_disconnect:
+        # The peer's FIN may not have arrived when urllib3 polls for readability.
+        monkeypatch.setattr(
+            "urllib3.connection.wait_for_read", lambda sock, timeout: False
+        )
     server = _KeepAliveServer(requests=2)
     session = _new_session()
     # One pooled connection, so the second call waits for the first one's.
@@ -1310,6 +1316,7 @@ def test_abort_leaves_a_connection_another_call_took_over_alone(
         real_track(self, conn)
         if self is not results.get("budget"):
             taken.append(conn)
+            results["socket_at_checkout"] = repr(getattr(conn, "sock", None))
 
     def untrack(self: CallBudget, conn: object) -> None:
         real_untrack(self, conn)
@@ -1361,17 +1368,18 @@ def test_abort_leaves_a_connection_another_call_took_over_alone(
             budget.abort()
         first.join(5)
         second.join(5)
+        state = f"{results=}, {server.conns=}, {first=}, {second=}"
+        assert not first.is_alive() and not second.is_alive(), state
     finally:
         session.close()
         server.close()
-    assert results["blocked"] is True
-    assert results["released_during_abort"] is False
-    # The second call got the very connection the first one handed back,
-    # found its socket shut down, reopened it and got its answer.
-    assert handed and taken and taken[0] is handed[0]
-    assert server.arrived[1].is_set()
-    assert server.conns == [0, 1]
-    assert results["second"] == 200
+    assert results.get("blocked") is True, state
+    assert results.get("released_during_abort") is False, state
+    # The second call reused the pooled object but opened a fresh socket.
+    assert handed and taken and taken[0] is handed[0], state
+    assert server.arrived[1].is_set(), state
+    assert server.conns == [0, 1], state
+    assert results.get("second") == 200, state
 
 
 @pytest.fixture

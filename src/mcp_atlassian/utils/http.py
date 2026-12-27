@@ -190,8 +190,7 @@ class CallBudget:
         # Everything happens under the lock: a connection goes back to a pool
         # shared with other calls only after :meth:`untrack`, which takes the
         # same lock, so every socket shut down here still belongs to this call.
-        # A connection returned with its socket shut down is detected as
-        # dropped and reopened by the next call that takes it from the pool.
+        # The returning thread closes the connection before pooling it.
         with self._lock:
             # Set under the lock so a connection that finishes opening either
             # sees the abort in :meth:`connected` or is in ``conns`` with its
@@ -1232,6 +1231,13 @@ def _track_pool_connections(pool: Any) -> Any:
         budget = current_call_budget()
         if budget is not None:
             budget.untrack(conn)
+            # A local shutdown need not be visible to urllib3's readability
+            # probe. Close on the owning thread before the next checkout.
+            if conn is not None and budget.aborted:
+                try:
+                    conn.close()
+                except OSError:
+                    conn = None  # Return the pool slot even if close failed.
         return put_conn(conn)
 
     def limited_make_request(*args: Any, **kwargs: Any) -> Any:
