@@ -1,14 +1,18 @@
 """Compact discovery through a client that only knows the initial list."""
 
 import json
-from unittest.mock import AsyncMock
+from functools import partial
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastmcp import Client
-from mcp.types import CallToolResult
+from mcp.types import EmbeddedResource, ImageContent
 
+from mcp_atlassian.confluence.attachments import AttachmentsMixin
+from mcp_atlassian.exceptions import ScopeViolationError
 from mcp_atlassian.servers.error_handling import ErrorPreservingFastMCP
 from mcp_atlassian.servers.main import main_mcp
+from mcp_atlassian.utils import media
 
 pytestmark = pytest.mark.anyio
 SEARCH, READ, WRITE = "search_tools", "run_read_tool", "run_write_tool"
@@ -39,6 +43,12 @@ async def run(client, runner, name, arguments):
     return await client.call_tool_mcp(runner, {"name": name, "arguments": arguments})
 
 
+async def compare(client, runner, name, arguments):
+    direct = await client.call_tool_mcp(name, arguments)
+    assert await run(client, runner, name, arguments) == direct
+    return direct
+
+
 @pytest.mark.parametrize("count", [98, 96], ids=["cloud", "server-dc"])
 async def test_first_list_and_reachable_catalog(monkeypatch, caplog, count):
     if count == 96:
@@ -48,23 +58,28 @@ async def test_first_list_and_reachable_catalog(monkeypatch, caplog, count):
     monkeypatch.delenv("TOOL_LIST_PROFILE")
     async with Client(main_mcp) as client:
         original = {t.name: t for t in await client.list_tools()}
+        invalid = await client.call_tool_mcp(WATCHERS, {})
+        assert invalid.isError
     assert len(original) == count
     for profile in ("", "typo"):
         caplog.clear()
         monkeypatch.setenv("TOOL_LIST_PROFILE", profile)
         async with Client(main_mcp) as client:
             assert await client.list_tools() == list(original.values())
+            assert await client.call_tool_mcp(WATCHERS, {}) == invalid
             assert (await client.call_tool_mcp(SEARCH, {"query": "groups"})).isError
             assert (await run(client, READ, WATCHERS, ISSUE)).isError
         assert ("TOOL_LIST_PROFILE" in caplog.text) == bool(profile)
 
     monkeypatch.setenv("TOOL_LIST_PROFILE", "compact")
     # Stop at dispatch so every name, including destructive writes, is safe to try.
-    dispatch = AsyncMock(return_value=CallToolResult(content=[]))
+    dispatch = AsyncMock(return_value=([], {"result": "ok"}))
     monkeypatch.setattr(ErrorPreservingFastMCP, "_call_tool_mcp", dispatch)
     async with Client(main_mcp) as client:
         shown = {t.name: t for t in await client.list_tools()}
         assert len(shown) == 28
+        assert {"jira_get_issue", "confluence_search"} <= shown.keys()
+        assert not {WATCHERS, ADD} & shown.keys()
         assert shown.keys() - original.keys() == {SEARCH, READ, WRITE}
         assert all(shown[n] == original[n] for n in shown.keys() & original.keys())
         assert "partial" in shown[SEARCH].description
@@ -85,8 +100,9 @@ async def test_first_list_and_reachable_catalog(monkeypatch, caplog, count):
                 write = "write" in tool.meta["fastmcp"]["tags"]
                 assert entry["runner"] == (WRITE if write else READ)
                 dispatch.reset_mock()
-                await run(client, entry["runner"], name, {})
-                dispatch.assert_awaited_once_with(name, {})
+                assert not (await compare(client, entry["runner"], name, {})).isError
+                assert dispatch.await_count == 2
+                assert all(c.args == (name, {}) for c in dispatch.await_args_list)
         assert found == original.keys()
 
 
@@ -156,3 +172,118 @@ async def test_no_service_has_no_helpers(monkeypatch):
         assert await client.list_tools() == []
         assert (await client.call_tool_mcp(SEARCH, {"query": "groups"})).isError
         assert (await run(client, READ, WATCHERS, ISSUE)).isError
+
+
+@pytest.fixture
+def jira(monkeypatch):
+    fetcher = MagicMock()
+    monkeypatch.setattr(
+        "mcp_atlassian.servers.jira.get_jira_fetcher", AsyncMock(return_value=fetcher)
+    )
+    return fetcher
+
+
+@pytest.fixture
+def wiki(monkeypatch):
+    fetcher = MagicMock()
+    monkeypatch.setattr(
+        "mcp_atlassian.servers.confluence.get_confluence_fetcher",
+        AsyncMock(return_value=fetcher),
+    )
+    return fetcher
+
+
+async def test_hidden_calls_keep_arguments_results_and_errors(jira):
+    jira.get_issue_watchers.return_value = {"watchers": []}
+    jira.add_watcher.return_value = {"success": True}
+    async with Client(main_mcp) as client:
+        await client.list_tools()
+        for runner, name, args in (
+            (READ, WATCHERS, ISSUE),
+            (WRITE, ADD, {**ISSUE, "user_identifier": "alice"}),
+        ):
+            reply = await compare(client, runner, name, args)
+            assert not reply.isError and reply.structuredContent
+            invalid = await compare(client, runner, name, {**args, "issue_key": "!"})
+            assert invalid.isError
+        assert jira.get_issue_watchers.call_count == jira.add_watcher.call_count == 2
+        jira.get_issue_watchers.assert_called_with("OPS-1")
+        jira.add_watcher.assert_called_with("OPS-1", "alice")
+        jira.get_issue_watchers.side_effect = ValueError("Lookup failed")
+        error = await compare(client, READ, WATCHERS, ISSUE)
+        assert error.isError and "Lookup failed" in str(error.content)
+
+
+async def test_hidden_output_schema_is_still_checked(monkeypatch):
+    bad_output = AsyncMock(return_value=([], {"result": 42}))
+    monkeypatch.setattr(ErrorPreservingFastMCP, "_call_tool_mcp", bad_output)
+    async with Client(main_mcp) as client:
+        await client.list_tools()
+        reply = await compare(client, READ, WATCHERS, ISSUE)
+        assert reply.isError and "Output validation error" in str(reply.content)
+
+
+async def test_project_and_space_scope_checks_run_before_service_calls(
+    monkeypatch, jira, wiki
+):
+    monkeypatch.setenv("JIRA_PROJECTS_FILTER", "OPS")
+    monkeypatch.setenv("CONFLUENCE_SPACES_FILTER", "DOC")
+    jira.config.projects_filter = "OPS"
+    wiki.config.spaces_filter = "DOC"
+    jira.ensure_issue_allowed.side_effect = ScopeViolationError("Denied project")
+    wiki.ensure_content_allowed.side_effect = ScopeViolationError("Denied space")
+    async with Client(main_mcp) as client:
+        project = await compare(
+            client, WRITE, ADD, {"issue_key": "NO-1", "user_identifier": "alice"}
+        )
+        space = await compare(client, READ, "confluence_get_labels", {"page_id": "7"})
+        assert project.isError and "Denied project" in str(project.content)
+        assert space.isError and "Denied space" in str(space.content)
+    jira.add_watcher.assert_not_called()
+    wiki.get_page_labels.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("name", "block"),
+    [
+        ("confluence_download_content_attachments", EmbeddedResource),
+        ("confluence_get_page_images", ImageContent),
+    ],
+)
+async def test_binary_blocks_and_per_call_byte_limit(monkeypatch, wiki, name, block):
+    monkeypatch.setattr(media, "ATTACHMENT_CALL_MAX_BYTES", 8)
+    wiki.get_content_attachments.return_value = {
+        "success": True,
+        "attachments": [
+            {
+                "id": str(n),
+                "title": f"{n}.png",
+                "_links": {"download": f"/{n}.png"},
+                "extensions": {"mediaType": "image/png", "fileSize": 4},
+            }
+            for n in range(3)
+        ],
+    }
+    wiki._resolve_attachment_download_url.side_effect = lambda url, **kw: url
+    wiki.fetch_attachment_content.side_effect = [b"left", b"last"] * 2
+    async with Client(main_mcp) as client:
+        reply = await compare(client, READ, name, {"content_id": "42"})
+    assert not reply.isError
+    summary, first, second = reply.content
+    assert isinstance(first, block) and isinstance(second, block)
+    (failed,) = json.loads(summary.text)["failed"]
+    assert failed["filename"] == "2.png" and "for one call" in failed["error"]
+    assert wiki.fetch_attachment_content.call_count == 4
+
+
+async def test_upload_respects_the_configured_directory(monkeypatch, wiki, tmp_path):
+    monkeypatch.setenv("MCP_ATLASSIAN_FILES_DIR", str(tmp_path / "allowed"))
+    wiki.upload_attachment.side_effect = partial(
+        AttachmentsMixin.upload_attachment, wiki
+    )
+    args = {"content_id": "42", "file_path": str(tmp_path / "sample.txt")}
+    async with Client(main_mcp) as client:
+        reply = await compare(client, WRITE, "confluence_upload_attachment", args)
+    result = json.loads(reply.content[0].text)["attachment"]
+    assert not result["success"] and "resolves outside" in result["error"]
+    wiki._upload_attachment_direct.assert_not_called()
