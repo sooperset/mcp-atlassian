@@ -1,225 +1,90 @@
 ---
-title: "AI Platform Compatibility"
-description: "Platform compatibility matrix — Claude Desktop, Cursor, Cline, and Cloud vs Server/DC feature comparison"
+title: "Client and deployment compatibility"
+description: "Choose a transport, check which tools work on your deployment and test discovery over stdio."
 ---
 
-MCP Atlassian works with any MCP-compatible client. This page documents platform-specific notes and known issues.
-
-## Compatibility Matrix
-
-| Platform | Status | Transport | Notes |
-|----------|--------|-----------|-------|
-| Claude Desktop | Fully supported | stdio | Primary development target |
-| Cursor | Fully supported | stdio | |
-| Windsurf | Fully supported | stdio | |
-| GitHub Copilot | Supported | stdio | See [Copilot setup](#github-copilot) |
-| Vertex AI / Google ADK | Supported | stdio / HTTP | Schema sanitization applied automatically |
-| Amazon Bedrock | Compatible | stdio / HTTP | Not explicitly tested |
-| LiteLLM | Compatible | stdio / HTTP | Passes schemas to underlying provider |
-| OpenAI Gateway | Compatible | stdio / HTTP | |
-| ChatGPT | Not tested | HTTP | See [ChatGPT notes](#chatgpt) |
-
-## MCP stdio readiness probe
-
-Maintainers can exercise the public MCP initialize and `tools/list` boundary
-without depending on FastMCP internals:
-
-```bash
-uv run python scripts/mcp_wire_probe.py \
-  --server-command uv \
-  --server-arg=run \
-  --server-arg=mcp-atlassian
-```
-
-The default probe does not invoke any Atlassian tool. It emits machine-readable
-JSON with the negotiated protocol version, discovered tool names, and installed
-versions of MCP, MCP types, FastMCP, FastMCP slim, and cryptography. Missing
-distributions are reported as `null`, making the output useful for comparing
-supported SDK and framework environments.
-
-Version-specific test lanes can make protocol negotiation an explicit gate:
-
-```bash
-uv run python scripts/mcp_wire_probe.py \
-  --server-command uv \
-  --server-arg=run \
-  --server-arg=mcp-atlassian \
-  --expect-protocol-version=2025-11-25 \
-  --expect-tool-absent=jira_create_issue
-```
-
-The expected revision is lane-specific. Do not infer it from the installed MCP
-SDK major version: an SDK can retain an older protocol revision unless the
-newer protocol era is explicitly selected. See the MCP 2 / FastMCP 4 findings
-in [issue #1541](https://github.com/sooperset/mcp-atlassian/issues/1541).
-
-Repeat `--expect-tool-present` or `--expect-tool-absent` to make public tool
-discovery an explicit gate. These checks run immediately after `tools/list` and
-before any optional staging reads, so they can diagnose policy visibility
-without contacting Atlassian. Contradictory expectations fail as a probe
-configuration error.
-
-An explicit `--staging-dc-pat` profile can additionally call one fixed Jira DC
-issue and one fixed Confluence DC page. Configure these variables securely
-before running it:
-
-| Variable | Purpose |
-|----------|---------|
-| `MCP_READINESS_JIRA_URL` | Jira DC staging URL |
-| `MCP_READINESS_JIRA_PAT` | Jira DC staging personal access token |
-| `MCP_READINESS_JIRA_ISSUE_KEY` | Fixed issue approved for a read probe |
-| `MCP_READINESS_CONFLUENCE_URL` | Confluence DC staging URL |
-| `MCP_READINESS_CONFLUENCE_PAT` | Confluence DC staging personal access token |
-| `MCP_READINESS_CONFLUENCE_PAGE_ID` | Fixed page approved for a read probe |
-| `MCP_READINESS_MAX_RPM` | Optional request rate from 1–30; defaults to 30 |
-
-Then add the live-profile flag to the preceding command:
-
-```bash
-uv run python scripts/mcp_wire_probe.py \
-  --server-command uv \
-  --server-arg=run \
-  --server-arg=mcp-atlassian \
-  --staging-dc-pat
-```
-
-The profile fails closed: it forces read-only mode, exposes only
-`jira_get_issue` and `confluence_get_page`, disables retries, limits concurrency
-to one, and caps traffic at 30 requests per minute. It stops before a live call
-if any unexpected tool is exposed. Output records only protocol and result
-shape—it excludes credentials, URLs, request identifiers, and response bodies.
-
-Direct-call policy regressions, including GHSA-3r68, are tested hermetically
-with a mocked backend. The live staging profile intentionally does not call a
-hidden write tool: if policy had regressed, such a canary could perform the
-write it was intended to detect.
-
-Passing this probe verifies the public MCP behaviors it exercises; it does not
-by itself establish compatibility with a future FastMCP major version.
-
-## Schema Compatibility
-
-MCP Atlassian includes automatic schema sanitization to ensure compatibility with strict AI platforms:
-
-- **`anyOf` flattening**: Pydantic v2 generates `anyOf` patterns for optional parameters (`T | None`). These are automatically collapsed to simple `{"type": T}` before schemas are sent to clients, since Vertex AI and Google ADK reject `anyOf` alongside `default` or `description` fields.
-- **No zero-argument tools**: All tools have at least one parameter, which is required by some OpenAI-compatible gateways.
-- **All properties have explicit `type`**: Required by Vertex AI.
-- **No `$defs` / `$ref`**: All schemas are fully inlined.
-
-These constraints are enforced by CI tests across all tools.
-
-## Platform-Specific Notes
-
-### GitHub Copilot
-
-GitHub Copilot's coding agent supports MCP servers via stdio transport. Key configuration notes:
-
-<Steps>
-  <Step title="Configure the MCP">
-    Follow the [installation docs for GitHub Copilot](/docs/installation#github-copilot).
-  </Step>
-
-  <Step title="Verify tool discovery">
-    If Copilot reports "Retrieved 0 tools", ensure you are using `mcp-atlassian >= 0.16.0` (which includes FastMCP updates for better protocol compliance). Current releases run on FastMCP v3 (`>=3.4.4,<4.0.0`) while exposing the standard MCP protocol over stdio and HTTP, so MCP clients do not need FastMCP installed. If an older client still cannot discover tools, update the client to a current MCP-compatible release.
-  </Step>
-
-  <Step title="Docker alternative">
-    When using Docker, expose via stdio (not HTTP):
-
-    ```json
-    {
-      "mcpServers": {
-        "mcp-atlassian": {
-          "command": "docker",
-          "args": [
-            "run", "-i", "--rm",
-            "-e", "JIRA_URL=https://your-instance.atlassian.net",
-            "-e", "JIRA_USERNAME=your-email@example.com",
-            "-e", "JIRA_API_TOKEN=your-api-token",
-            "ghcr.io/sooperset/mcp-atlassian:latest"
-          ]
-        }
-      }
-    }
-    ```
-  </Step>
-</Steps>
-
-### Vertex AI / Google ADK
-
-Vertex AI enforces strict JSON Schema validation. The automatic `anyOf` flattening resolves the `INVALID_ARGUMENT` errors previously reported with Google ADK.
-
-If you encounter schema errors, ensure you are running the latest version:
-
-```bash
-uvx mcp-atlassian@latest
-```
-
-### ChatGPT
-
-ChatGPT's MCP integration has reported vague "violates guidelines" errors. This may be related to schema validation but no specific diagnostics are available. If you encounter this, please [open an issue](https://github.com/sooperset/mcp-atlassian/issues) with the exact error message.
-
-## HTTP Transport
-
-For platforms that require HTTP transport (e.g., remote deployments, gateways), see the [HTTP Transport](/docs/http-transport) guide.
+Use [stdio](/docs/installation) when your client can start a local process.
+For a client that connects by URL, use [Streamable HTTP](/docs/http-transport).
+If the client limits the number of tools it accepts, try the
+[compact tool list](/docs/tools-reference#compact-tool-list).
 
 ## Cloud vs Server/Data Center
 
-MCP Atlassian supports both Atlassian Cloud and Server/Data Center deployments, but some features differ between platforms.
+Use the URL for your deployment when you [configure authentication](/docs/authentication).
+For a scoped Cloud API token, use a build with Cloud ID support and supply the
+site's ID. A Server/Data Center URL keeps requests on that server even if
+a shared Cloud ID is set for the other product.
 
-### Authentication Methods
+### Tool availability
 
-| Method | Cloud | Server/DC |
-|--------|-------|-----------|
-| API Token (username + token) | Yes | Yes (username + password) |
-| Personal Access Token (PAT) | No | Yes |
-| OAuth 2.0 | Yes (3LO) | Yes (Application Links) |
-| BYOT (Bring Your Own Token) | Yes | Yes |
+| Operation | Cloud | Server/Data Center |
+| --- | --- | --- |
+| `jira_move_issue` and `jira_batch_get_changelogs` | Available | Hidden when the deployment is known |
+| [Jira Forms](/docs/tools/jira-forms-metrics) | Requires the site's Cloud ID | Unavailable |
+| `jira_get_field_options` | Optional `context_id` | Requires `project_key` and `issue_type` |
+| `jira_add_watcher` | Use an account ID, email or exact display name. Prefix a single word with `name=`. | Use a username. |
+| `confluence_search_user` | Searches with CQL | Searches members of `group_name`, which defaults to `confluence-users` |
+| [Page templates](/docs/tools/confluence-templates), [permission checks](/docs/tools/confluence-permissions) and `confluence_get_page_views` | Available | Unavailable |
 
-### Tool Availability
+If the server recognizes a Jira Server/Data Center deployment from its
+configuration or the `X-Atlassian-Jira-Url` header, it rejects direct calls
+to the two hidden tools with `Unknown tool`. Other Cloud-only tools can still
+appear in the list and fail when called.
 
-| Tool | Cloud | Server/DC | Notes |
-|------|-------|-----------|-------|
-| `jira_batch_get_changelogs` | Yes | No | Cloud-only changelog API |
-| `jira_move_issue` | Yes | No | Cloud-only bulk move API |
-| `jira_get_issue_proforma_forms` | Yes | No | Cloud-only (requires cloud_id for Forms API) |
-| `jira_get_service_desk_queues` | Yes | Yes | Requires Jira Service Management |
-| `confluence_get_page_views` | Yes | No | Cloud-only analytics API |
-| `confluence_check_content_permissions` | Yes | No | Cloud-only content permissions API |
-| `confluence_get_space_permissions` | Yes | No | Cloud-only space permissions API |
-| `confluence_search_user` | Yes (CQL) | Yes (group member fallback) | Server/DC uses group member API; specify `group_name` |
+For Jira Forms with Basic authentication, also set `ATLASSIAN_OAUTH_CLOUD_ID`.
+The Forms client reads this variable separately from the Cloud ID used to route
+scoped tokens. With OAuth it uses the ID from the OAuth configuration.
 
-`jira_batch_get_changelogs` and `jira_move_issue` are tagged Cloud-only. When the
-configured Jira URL (or the `X-Atlassian-Jira-Url` request header) is a
-Server/Data Center instance, these tools are hidden from `tools/list`, and a
-direct call by name is refused with the same `Unknown tool` error as a tool that
-does not exist. If the deployment type cannot be determined, they stay visible.
-The other Cloud-only tools in this table remain listed on Server/DC and return an
-error when called.
+### Content format differences
 
-### Content Format Differences
+Write Jira descriptions in Markdown. Cloud converts them to Atlassian Document
+Format (ADF). Server/Data Center converts them to Jira wiki markup unless
+`DISABLE_JIRA_MARKUP_TRANSLATION=true`, in which case supply wiki markup
+directly. Confluence page tools accept Markdown or Confluence storage format
+on both deployments.
 
-| Feature | Cloud | Server/DC |
-|---------|-------|-----------|
-| Issue descriptions | ADF (Atlassian Document Format) | Wiki markup |
-| Confluence pages | Storage format (XHTML) | Storage format (XHTML) |
-| Markdown input | Auto-converted to ADF | Auto-converted to wiki markup |
-| Rich text rendering | ADF JSON | Wiki markup |
+### Schema compatibility
 
-<Tip>
-MCP Atlassian handles format conversion automatically — you always write in Markdown regardless of platform. The tools convert to the appropriate format (ADF for Cloud, wiki markup for Server/DC).
-</Tip>
+For clients such as Vertex AI and Google ADK, the server simplifies nullable
+top-level arguments in the tool schema. It keeps the description and default
+when it collapses an `anyOf` with one typed alternative and `null`. It leaves
+nested object properties and unions with multiple non-null types intact.
 
-### API Differences
+## MCP stdio readiness probe
 
-| Aspect | Cloud | Server/DC |
-|--------|-------|-----------|
-| Base URL | `*.atlassian.net` | Custom domain |
-| API version | REST API v2 + v3 | REST API v2 |
-| User identifiers | `accountId` | `username` or `userKey` |
-| Rate limiting | Enforced (~100 req/min) | Instance-dependent |
-| Webhooks | Cloud-managed | Self-managed |
+From a clean source checkout without a local `.env`, test tool discovery with
+placeholder credentials. This example initializes a read-only server and checks
+that it offers an issue read but hides comment creation. It makes no Atlassian
+tool calls.
 
-<Warning>
-When switching between Cloud and Server/DC, custom field IDs will be different. Use `jira_search_fields` to discover the correct field IDs for your instance.
-</Warning>
+```bash
+JIRA_URL=http://127.0.0.1 JIRA_PERSONAL_TOKEN=fixture \
+  TOOLSETS=all READ_ONLY_MODE=true \
+  uv run --frozen python scripts/mcp_wire_probe.py \
+    --expect-tool-present jira_get_issue --expect-tool-absent jira_add_comment
+```
+
+The JSON report includes the negotiated protocol version, package versions,
+tool names and count. Add `--expect-protocol-version` with the revision your
+client requires. Repeat either tool check to test more names.
+
+### Optional Data Center staging reads
+
+Only use `--staging-dc-pat` with staging data you may read. The probe calls
+`jira_get_issue` and `confluence_get_page` after checking that these are the
+only tools listed. Set the following variables in the probe's environment.
+
+| Variable | Value |
+| --- | --- |
+| `MCP_READINESS_JIRA_URL` | Jira staging URL |
+| `MCP_READINESS_JIRA_PAT` | Jira personal access token |
+| `MCP_READINESS_JIRA_ISSUE_KEY` | Issue key to read |
+| `MCP_READINESS_CONFLUENCE_URL` | Confluence staging URL |
+| `MCP_READINESS_CONFLUENCE_PAT` | Confluence personal access token |
+| `MCP_READINESS_CONFLUENCE_PAGE_ID` | Page ID to read |
+| `MCP_READINESS_MAX_RPM` | Optional rate from 1 to 30 requests per minute, default 30 |
+
+Run `uv run --frozen python scripts/mcp_wire_probe.py --staging-dc-pat`.
+The probe disables retries and waits between reads. At one request per
+minute the wait alone takes 60 seconds, so increase the default timeout
+with `--timeout 180`. Check `is_error` in each entry of `probes`.
