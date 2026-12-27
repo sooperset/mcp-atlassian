@@ -1720,6 +1720,7 @@ class PagesMixin(ConfluenceClient):
                     page_id=page_id,
                     position=position,
                     target_id=target_parent_id,
+                    target_space_key=target_space_key,
                 )
             else:
                 # Determine space_key for the move_page call

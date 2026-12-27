@@ -1292,8 +1292,9 @@ async def move_page(
         str | None,
         Field(
             description=(
-                "Target parent page ID. If omitted with target_space_key, "
-                "moves to space root."
+                "Target page ID. If omitted with target_space_key, moves under "
+                "the space homepage on Cloud, or to the space root on "
+                "Server/Data Center."
             ),
             default=None,
         ),
@@ -1301,7 +1302,10 @@ async def move_page(
     target_space_key: Annotated[
         str | None,
         Field(
-            description="Target space key for cross-space moves",
+            description=(
+                "Destination space key. On Cloud, the target page must belong "
+                "to this space."
+            ),
             default=None,
         ),
     ] = None,
