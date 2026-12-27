@@ -1,34 +1,30 @@
 # MCP Atlassian
 
-![PyPI Version](https://img.shields.io/pypi/v/mcp-atlassian)
-![PyPI - Downloads](https://img.shields.io/pypi/dm/mcp-atlassian)
-![PePy - Total Downloads](https://static.pepy.tech/personalized-badge/mcp-atlassian?period=total&units=international_system&left_color=grey&right_color=blue&left_text=Total%20Downloads)
+[![PyPI Version](https://img.shields.io/pypi/v/mcp-atlassian)](https://pypi.org/project/mcp-atlassian/)
+[![PyPI Downloads](https://img.shields.io/pypi/dm/mcp-atlassian)](https://pypistats.org/packages/mcp-atlassian)
 [![Run Tests](https://github.com/sooperset/mcp-atlassian/actions/workflows/tests.yml/badge.svg)](https://github.com/sooperset/mcp-atlassian/actions/workflows/tests.yml)
-![License](https://img.shields.io/github/license/sooperset/mcp-atlassian)
-[![Docs](https://img.shields.io/badge/docs-mintlify-blue)](https://mcp-atlassian.soomiles.com)
+[![License](https://img.shields.io/github/license/sooperset/mcp-atlassian)](LICENSE)
 
-Model Context Protocol (MCP) server for Atlassian products (Confluence and Jira). Supports both Cloud and Server/Data Center deployments.
+Let your AI assistant search, read and update **Jira** and **Confluence**. Works with Atlassian Cloud and with Server/Data Center, in any client that supports the [Model Context Protocol](https://modelcontextprotocol.io).
 
 https://github.com/user-attachments/assets/35303504-14c6-4ae4-913b-7c25ea511c3e
 
+## Set up
+
+Paste this into Claude Code, Codex, Cursor or another agent that can run commands on your computer:
+
+```text
+Set up mcp-atlassian for me by following https://mcp-atlassian.soomiles.com/docs/agent-setup.md
+```
+
+The agent installs the server, adds it to your client and checks the connection. You tell it your site address and paste an API token into a file on your computer. The token does not go into the chat.
+
 <details>
-<summary>Confluence Demo</summary>
+<summary><b>Set up by hand</b></summary>
 
-https://github.com/user-attachments/assets/7fe9c488-ad0c-4876-9b54-120b666bb785
-
-</details>
-
-## Quick Start
-
-### 1. Get Your API Token
-
-Go to https://id.atlassian.com/manage-profile/security/api-tokens and create a token.
-
-> For Server/Data Center, use a Personal Access Token instead. See [Authentication](https://mcp-atlassian.soomiles.com/docs/authentication).
-
-### 2. Configure Your IDE
-
-Add to your Claude Desktop, Cursor, or GitHub Copilot MCP configuration:
+1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/).
+2. Create an [API token](https://id.atlassian.com/manage-profile/security/api-tokens).
+3. Add this to your client's MCP configuration and restart the client:
 
 ```json
 {
@@ -49,82 +45,62 @@ Add to your Claude Desktop, Cursor, or GitHub Copilot MCP configuration:
 }
 ```
 
-> **Server/Data Center users**: Use `JIRA_PERSONAL_TOKEN` instead of `JIRA_USERNAME` + `JIRA_API_TOKEN`. See [Authentication](https://mcp-atlassian.soomiles.com/docs/authentication) for details.
+For Server/Data Center, replace the username and API token with `JIRA_PERSONAL_TOKEN` and `CONFLUENCE_PERSONAL_TOKEN`.
 
-#### Autohand Code
+[Installation](https://mcp-atlassian.soomiles.com/docs/installation) covers each client, Docker and pip. [Authentication](https://mcp-atlassian.soomiles.com/docs/authentication) covers OAuth 2.0.
 
-Use the same `uvx` server with your Atlassian credentials:
+</details>
 
-```bash
-autohand mcp add mcp-atlassian env \
-  JIRA_URL=https://your-company.atlassian.net \
-  JIRA_USERNAME=your.email@company.com \
-  JIRA_API_TOKEN=your_api_token \
-  CONFLUENCE_URL=https://your-company.atlassian.net/wiki \
-  CONFLUENCE_USERNAME=your.email@company.com \
-  CONFLUENCE_API_TOKEN=your_api_token \
-  uvx mcp-atlassian
-```
+## Try it
 
-Add `--scope project` after `add` to keep the configuration in the current
-project. See [Autohand Code](https://github.com/autohandai/code-cli/) for current
-installation and CLI details.
+- "Which issues assigned to me are due this week?"
+- "Read the meeting notes under this Confluence page and create a Jira story for each action item."
+- "Move PROJ-123 to In Review and add a comment that says what changed."
+- "Write a Confluence page that summarizes what we finished this sprint."
 
-### 3. Start Using
+## What it can do
 
-Ask your AI assistant to:
-- **"Find issues assigned to me in PROJ project"**
-- **"Search Confluence for onboarding docs"**
-- **"Create a bug ticket for the login issue"**
-- **"Update the status of PROJ-123 to Done"**
+| | Jira | Confluence |
+|---|---|---|
+| **Find** | Search with JQL, boards, sprints, worklogs | Search with CQL, page trees, history |
+| **Write** | Create, edit, link and transition issues | Create, edit and move pages |
+| **Discuss** | Comments, watchers | Comments, inline comments, labels |
+| **Files** | Upload and download attachments | Upload and download attachments |
+| **Service desk** | Queues, requests, SLA metrics | |
+
+**98 tools total**. See the [tools reference](https://mcp-atlassian.soomiles.com/docs/tools-reference).
+
+## Control what the agent can do
+
+| Setting | Effect |
+|---|---|
+| `READ_ONLY_MODE=true` | Turns off every tool that changes data |
+| `TOOLSETS=default` | Loads only the core tools |
+| `TOOL_LIST_PROFILE=compact` | Shows a short tool list first. The agent looks up the other tools when it needs them |
+| `ENABLED_TOOLS=jira_search,jira_get_issue` | Loads only the tools you name |
+| `JIRA_PROJECTS_FILTER=PROJ,OPS` | Limits Jira searches to these projects |
+| `CONFLUENCE_SPACES_FILTER=DEV,TEAM` | Limits Confluence searches to these spaces |
+
+The agent always has the permissions of the account that owns the token. See [Configuration](https://mcp-atlassian.soomiles.com/docs/configuration) for every setting.
+
+## Supported versions
+
+| | Cloud | Server/Data Center |
+|---|---|---|
+| **Jira** | Yes | 8.14 or later |
+| **Confluence** | Yes | 6.0 or later |
 
 ## Documentation
 
-Full documentation is available at **[mcp-atlassian.soomiles.com](https://mcp-atlassian.soomiles.com)**.
-
-Documentation is also available in [llms.txt format](https://llmstxt.org/), which LLMs can consume easily:
-- [`llms.txt`](https://mcp-atlassian.soomiles.com/llms.txt) — documentation sitemap
-- [`llms-full.txt`](https://mcp-atlassian.soomiles.com/llms-full.txt) — complete documentation
-
-| Topic | Description |
-|-------|-------------|
-| [Installation](https://mcp-atlassian.soomiles.com/docs/installation) | uvx, Docker, pip, from source |
-| [Authentication](https://mcp-atlassian.soomiles.com/docs/authentication) | API tokens, PAT, OAuth 2.0 |
-| [Configuration](https://mcp-atlassian.soomiles.com/docs/configuration) | IDE setup, environment variables |
-| [HTTP Transport](https://mcp-atlassian.soomiles.com/docs/http-transport) | SSE, streamable-http, multi-user |
-| [Tools Reference](https://mcp-atlassian.soomiles.com/docs/tools-reference) | All Jira & Confluence tools |
-| [Troubleshooting](https://mcp-atlassian.soomiles.com/docs/troubleshooting) | Common issues & debugging |
-
-## Compatibility
-
-| Product | Deployment | Support |
-|---------|------------|---------|
-| Confluence | Cloud | Fully supported |
-| Confluence | Server/Data Center | Supported (v6.0+) |
-| Jira | Cloud | Fully supported |
-| Jira | Server/Data Center | Supported (v8.14+) |
-
-## Key Tools
-
-| Jira | Confluence |
-|------|------------|
-| `jira_search` - Search with JQL | `confluence_search` - Search with CQL |
-| `jira_get_issue` - Get issue details | `confluence_get_page` - Get page content |
-| `jira_create_issue` - Create issues | `confluence_create_page` - Create pages |
-| `jira_update_issue` - Update issues | `confluence_update_page` - Update pages |
-| `jira_transition_issue` - Change status | `confluence_add_comment` - Add comments |
-
-**98 tools total** — See [Tools Reference](https://mcp-atlassian.soomiles.com/docs/tools-reference) for the complete list.
-
-## Security
-
-Never share API tokens. Keep `.env` files secure. See [SECURITY.md](SECURITY.md).
+- [Troubleshooting](https://mcp-atlassian.soomiles.com/docs/troubleshooting)
+- [Run one server for a team over HTTP](https://mcp-atlassian.soomiles.com/docs/http-transport)
+- [Common workflows](https://mcp-atlassian.soomiles.com/docs/guides/common-workflows)
+- For language models: [`llms.txt`](https://mcp-atlassian.soomiles.com/llms.txt), [`llms-full.txt`](https://mcp-atlassian.soomiles.com/llms-full.txt)
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and
-[Releasing](RELEASING.md) for release checks and publishing steps.
+[CONTRIBUTING.md](CONTRIBUTING.md) explains the development setup, and [RELEASING.md](RELEASING.md) the release steps. Report security problems as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT - See [LICENSE](LICENSE). Not an official Atlassian product.
+MIT. See [LICENSE](LICENSE). Not an official Atlassian product.
