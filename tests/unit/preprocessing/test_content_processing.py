@@ -1295,6 +1295,41 @@ class TestTaskLists:
         result = ConfluencePreprocessor._apply_task_lists(html)
         assert result == html
 
+    def test_task_list_fallback_obeys_conversion_option(self, monkeypatch):
+        def fail_conversion(*args, **kwargs):
+            raise ValueError("storage conversion failed")
+
+        monkeypatch.setattr(
+            "mcp_atlassian.preprocessing.confluence._STORAGE_CONVERTER",
+            fail_conversion,
+        )
+
+        converted = self._convert("- [ ] Todo\n- [x] **Done**")
+        assert "<ac:task-status>incomplete</ac:task-status>" in converted
+        assert "<ac:task-status>complete</ac:task-status>" in converted
+        assert "<ac:task-body>Todo" in converted
+        assert "<strong>Done</strong>" in converted
+
+        unconverted = self._convert(
+            "- [ ] Todo\n- [x] **Done**", apply_task_lists=False
+        )
+        assert "<ul>" in unconverted
+        assert "[ ] Todo" in unconverted
+        assert "[x] <strong>Done</strong>" in unconverted
+        assert "<ac:task-list>" not in unconverted
+
+    def test_task_list_storage_keeps_nested_body_and_inline_formatting(self):
+        result = self._convert("- [ ] Parent **bold**\n    - [x] Child *italic*")
+        parent_body = "<ac:task-body>Parent <strong>bold</strong><ac:task-list>"
+        child_body = (
+            "<ac:task-status>complete</ac:task-status>"
+            "<ac:task-body>Child <em>italic</em></ac:task-body>"
+        )
+        assert parent_body in result
+        assert child_body in result
+        assert result.count("</ac:task-body>") == 2
+        assert result.count("</ac:task-list>") == 2
+
     def test_task_lists_and_table_layout_are_both_applied(self):
         """Task-list conversion composes with the table layout post-processor."""
         markdown = "- [ ] Todo\n\n| A | B |\n| - | - |\n| 1 | 2 |"
