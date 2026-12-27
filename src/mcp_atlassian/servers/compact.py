@@ -24,9 +24,9 @@ PINNED = frozenset(
         "confluence_add_comment",
         "confluence_create_page",
         "confluence_get_comments",
+        "confluence_get_labels",
         "confluence_get_page",
         "confluence_get_page_children",
-        "confluence_get_page_diff",
         "confluence_get_page_history",
         "confluence_reply_to_comment",
         "confluence_search",
@@ -34,7 +34,7 @@ PINNED = frozenset(
         "confluence_update_page_section",
         "jira_add_comment",
         "jira_create_issue",
-        "jira_edit_comment",
+        "jira_create_issue_link",
         "jira_get_create_fields",
         "jira_get_field_options",
         "jira_get_issue",
@@ -66,23 +66,27 @@ class _Run(BaseModel):
 SEARCH = MCPTool(
     name="search_tools",
     description=(
-        "The initial list is partial. If an operation or result field is missing, "
-        "search before reporting it unavailable. Use English keywords for up to "
-        "five matches, an exact tool name, or 'groups' followed by a group name "
-        "to see all its tools. Each match includes its input schema and runner."
+        "Find Jira and Confluence operations beyond the partial initial list. "
+        "Search before giving up on a missing action or field. Use short English "
+        "keywords for up to five matches, an exact tool name, or a group name "
+        "for all its tools. Query 'groups' to list groups. Pass the chosen name "
+        "and arguments matching inputSchema to its runner."
     ),
     inputSchema=_Search.model_json_schema(),
     annotations=ToolAnnotations(readOnlyHint=True),
 )
 READ = MCPTool(
     name="run_read_tool",
-    description="Run a read-only operation by name using the schema from search_tools.",
+    description="Read data with a tool found by search_tools. Put its inputs in arguments.",
     inputSchema=_Run.model_json_schema(),
     annotations=ToolAnnotations(readOnlyHint=True),
 )
 WRITE = MCPTool(
     name="run_write_tool",
-    description="Run a write operation from search_tools. May change or delete data.",
+    description=(
+        "Run a write tool found by search_tools. Put its inputs in arguments. "
+        "May change or delete data."
+    ),
     inputSchema=_Run.model_json_schema(),
     annotations=ToolAnnotations(readOnlyHint=False),
 )
@@ -107,7 +111,12 @@ def helpers(tools: Sequence[Tool]) -> list[MCPTool]:
     runners = [r for r in (READ, WRITE) if r.name in available]
     if not runners:
         return []
-    return [tool.model_copy(deep=True) for tool in (SEARCH, *runners)]
+    # Clients may search the initial list locally before exposing this helper.
+    # Only advertise groups that are actually accessible in this request.
+    groups = {tag for t in tools if _runner(t) and (tag := get_toolset_tag(t.tags))}
+    discovery = SEARCH.model_copy(deep=True)
+    discovery.description = f"{SEARCH.description} Groups: {', '.join(sorted(groups))}."
+    return [discovery, *(tool.model_copy(deep=True) for tool in runners)]
 
 
 async def search(

@@ -78,7 +78,13 @@ async def test_first_list_and_reachable_catalog(monkeypatch, caplog, count):
     async with Client(main_mcp) as client:
         shown = {t.name: t for t in await client.list_tools()}
         assert len(shown) == 28
-        assert {"jira_get_issue", "confluence_search"} <= shown.keys()
+        assert {
+            "jira_get_issue",
+            "confluence_search",
+            "confluence_get_labels",
+            "jira_create_issue_link",
+        } <= shown.keys()
+        assert not {"jira_edit_comment", "confluence_get_page_diff"} & shown.keys()
         assert not {WATCHERS, ADD} & shown.keys()
         assert shown.keys() - original.keys() == {SEARCH, READ, WRITE}
         assert all(shown[n] == original[n] for n in shown.keys() & original.keys())
@@ -89,6 +95,7 @@ async def test_first_list_and_reachable_catalog(monkeypatch, caplog, count):
 
         found = set()
         for group in (await search(client, "groups"))["groups"]:
+            assert group in shown[SEARCH].description
             for entry in (await search(client, group))["tools"]:
                 name = entry["name"]
                 tool = original[name]
@@ -171,6 +178,16 @@ async def test_no_service_has_no_helpers(monkeypatch):
     async with Client(main_mcp) as client:
         assert await client.list_tools() == []
         assert (await client.call_tool_mcp(SEARCH, {"query": "groups"})).isError
+
+
+async def test_helper_description_respects_the_current_catalog(monkeypatch):
+    monkeypatch.setenv("ENABLED_TOOLS", WATCHERS)
+    async with Client(main_mcp) as client:
+        tools = {t.name: t for t in await client.list_tools()}
+        assert set(tools) == {SEARCH, READ}
+        assert "jira_watchers" in tools[SEARCH].description
+        assert "confluence_labels" not in tools[SEARCH].description
+        assert "jira_links" not in tools[SEARCH].description
         assert (await run(client, READ, WATCHERS, ISSUE)).isError
 
 
