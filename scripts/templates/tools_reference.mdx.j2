@@ -119,16 +119,18 @@ including ones named in `ENABLED_TOOLS`.
 ### Compact tool list
 
 Set `TOOL_LIST_PROFILE=compact` and restart the server if your client needs a
-shorter list. It shows up to 25 common tools plus these helpers, depending on
-what's enabled. Unset the variable to list all permitted tools again.
+shorter list. It shows up to 26 common tools and two runners. Unset the
+variable to list all permitted tools again.
 
-1. Call `search_tools` with `{"query":"sprints"}` for keyword matches or
-   `{"query":"jira_get_sprints_from_board"}` for one tool. To browse, query
-   `groups` first, then a group name such as `jira_agile`.
-2. Follow the returned `inputSchema` and call the indicated `runner`. For
-   example, pass `{"name":"jira_get_sprints_from_board","arguments":{"board_id":"7"}}`
-   to `run_read_tool`. Review the target and arguments before approving
-   `run_write_tool`. Each runner appears only when it has a permitted target.
+1. Look in the descriptions of `run_read_tool` and `run_write_tool` for the
+   other operations available to this request. Each entry gives the operation
+   name and argument names. A trailing `?` marks an optional argument. Values
+   are strings unless a type is shown.
+2. Call the runner that lists the operation. For example, pass
+   `{"name":"jira_get_sprints_from_board","arguments":{"board_id":"7"}}`
+   to `run_read_tool`. Invalid arguments for a permitted operation return its
+   full schema. Check the operation and arguments before approving a write.
+   Entries marked `[destructive]` can replace or delete data.
 
 If your filters leave so few tools that the helpers would not shorten the list,
 the server lists those tools instead. For example, `TOOLSETS=jira_transitions`
