@@ -731,8 +731,9 @@ async def add_watcher(
         str,
         Field(
             description=(
-                "User to add as watcher. For Jira Cloud, use the"
-                " account ID. For Jira Server/DC, use the username."
+                "For Jira Cloud, supply an account ID, an email or an exact "
+                "display name. Prefix single-word names with 'name=' (e.g., "
+                "'name=Jean'). For Server/DC, supply a username."
             ),
         ),
     ],
@@ -742,7 +743,8 @@ async def add_watcher(
     Args:
         ctx: The FastMCP context.
         issue_key: Jira issue key.
-        user_identifier: Account ID (Cloud) or username (Server/DC).
+        user_identifier: Cloud account ID, email or exact display name,
+            or a Server/DC username.
 
     Returns:
         JSON string with success confirmation.
@@ -2214,7 +2216,10 @@ async def batch_create_issues(
                 )
                 + "\n"
                 "- assignee (optional): Assignee username or email\n"
-                "- components (optional): Array of component names\n"
+                "- components (optional): Array of component names or ID objects\n"
+                "- parent (required for subtasks): Issue key or object with a key\n"
+                "- additional_fields (optional): Object or JSON object string. "
+                "Values repeated at the top level must agree.\n"
                 "Example: [\n"
                 '  {"project_key": "PROJ", "summary": "Issue 1", "issue_type": "Task"},\n'
                 '  {"project_key": "PROJ", "summary": "Issue 2", "issue_type": "Bug", "components": ["Frontend"]}\n'
@@ -3287,11 +3292,13 @@ async def create_issue_link(
 
     if comment:
         comment_obj: dict[str, Any] = {"body": comment}
-        if visibility_dict:
-            if "type" in visibility_dict and "value" in visibility_dict:
-                comment_obj["visibility"] = visibility_dict
-            else:
-                logger.warning("Invalid comment_visibility dictionary structure.")
+        if visibility_dict is not None:
+            for key in ("type", "value"):
+                value = visibility_dict.get(key)
+                if not isinstance(value, str) or not value.strip():
+                    msg = f"comment_visibility requires a non-empty string for '{key}'."
+                    raise ValueError(msg)
+            comment_obj["visibility"] = visibility_dict
         link_data["comment"] = comment_obj
 
     result = await run_fetcher_call(jira.create_issue_link, link_data)
@@ -5011,10 +5018,10 @@ async def get_issue_development_info(
         str | None,
         Field(
             description=(
-                "(Optional) Filter by application type (case-sensitive). "
-                "Examples: 'stash' (Bitbucket Server), 'bitbucket', 'GitHub', "
-                "'githube' (GitHub Enterprise Server), 'GitLab'. If omitted, "
-                "types are discovered automatically."
+                "(Optional) Omit to discover active integrations. "
+                "Filter by instance key or display name, such as 'GitHub', "
+                "'stash' or 'GitLab'. Matches in the Jira summary ignore "
+                "case. If no match is found, the exact value is queried."
             )
         ),
     ] = None,
@@ -5079,10 +5086,10 @@ async def get_issues_development_info(
         str | None,
         Field(
             description=(
-                "(Optional) Filter by application type (case-sensitive). "
-                "Examples: 'stash' (Bitbucket Server), 'bitbucket', 'GitHub', "
-                "'githube' (GitHub Enterprise Server), 'GitLab'. If omitted, "
-                "types are discovered automatically."
+                "(Optional) Omit to discover active integrations. "
+                "Filter by instance key or display name, such as 'GitHub', "
+                "'stash' or 'GitLab'. Matches in the Jira summary ignore "
+                "case. If no match is found, the exact value is queried."
             )
         ),
     ] = None,

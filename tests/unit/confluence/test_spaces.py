@@ -39,6 +39,38 @@ class TestSpacesMixin:
         )
         assert result == MOCK_SPACES_RESPONSE
 
+    def test_get_spaces_filters_disallowed_results(self, spaces_mixin):
+        spaces_mixin.config.spaces_filter = "TEST"
+        spaces_mixin.confluence.get_all_spaces.return_value = {
+            "results": [
+                {"key": "TEST", "name": "Allowed"},
+                {"key": "SECRET", "name": "Disallowed"},
+            ],
+            "size": 2,
+        }
+
+        result = spaces_mixin.get_spaces()
+
+        assert result["results"] == [{"key": "TEST", "name": "Allowed"}]
+        assert result["size"] == 1
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            None,
+            [],
+            {"results": {"key": "SECRET", "name": "Disallowed"}, "size": 1},
+        ],
+    )
+    def test_get_spaces_rejects_malformed_filtered_response(
+        self, spaces_mixin: SpacesMixin, response: object
+    ) -> None:
+        spaces_mixin.config.spaces_filter = "TEST"
+        spaces_mixin.confluence.get_all_spaces.return_value = response
+
+        with pytest.raises(ValueError, match="'results' is not a list"):
+            spaces_mixin.get_spaces()
+
     def test_get_user_contributed_spaces_success(self, spaces_mixin):
         """Test getting spaces that the user has contributed to."""
         # Arrange
@@ -132,6 +164,29 @@ class TestSpacesMixin:
         assert "SPACE1" in result
         assert result["SPACE1"]["name"] == "Space 1"
 
+    def test_get_user_contributed_spaces_filters_disallowed_results(self, spaces_mixin):
+        spaces_mixin.config.spaces_filter = "ALLOWED"
+        spaces_mixin.confluence.cql.return_value = {
+            "results": [
+                {
+                    "resultGlobalContainer": {
+                        "title": "Allowed",
+                        "displayUrl": "/spaces/ALLOWED",
+                    }
+                },
+                {
+                    "resultGlobalContainer": {
+                        "title": "Secret",
+                        "displayUrl": "/spaces/SECRET",
+                    }
+                },
+            ]
+        }
+
+        result = spaces_mixin.get_user_contributed_spaces()
+
+        assert result == {"ALLOWED": {"key": "ALLOWED", "name": "Allowed"}}
+
     def test_get_user_contributed_spaces_api_error(self, spaces_mixin):
         """Test handling of API errors."""
         # Arrange
@@ -209,3 +264,34 @@ class TestSpacesMixinCloudOAuth:
         adapter.get_spaces.assert_called_once_with(10, 20)
         oauth_spaces_mixin.confluence.get_all_spaces.assert_not_called()
         assert result == listing
+
+    def test_get_spaces_filters_v2_results(
+        self, oauth_spaces_mixin: SpacesMixin
+    ) -> None:
+        """Filter the v2 page without losing its pagination metadata."""
+        oauth_spaces_mixin.config.spaces_filter = " eNg , none "
+        allowed = {"id": 100, "key": "ENG", "name": "Engineering"}
+        listing = {
+            "results": [
+                allowed,
+                {"id": 101, "key": "SECRET", "name": "Secret"},
+                {"id": 102, "key": None, "name": "Missing key"},
+            ],
+            "start": 10,
+            "limit": 3,
+            "size": 3,
+            "_links": {"next": "/rest/api/space?start=13&limit=3"},
+        }
+        with patch(
+            "mcp_atlassian.confluence.client.ConfluenceV2Adapter.get_spaces",
+            return_value=listing,
+        ):
+            result = oauth_spaces_mixin.get_spaces(start=10, limit=3)
+
+        assert result == {
+            "results": [allowed],
+            "start": 10,
+            "limit": 3,
+            "size": 1,
+            "_links": {"next": "/rest/api/space?start=13&limit=3"},
+        }

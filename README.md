@@ -122,7 +122,8 @@ Never share API tokens. Keep `.env` files secure. See [SECURITY.md](SECURITY.md)
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and
+[Releasing](RELEASING.md) for release checks and publishing steps.
 
 ## License
 

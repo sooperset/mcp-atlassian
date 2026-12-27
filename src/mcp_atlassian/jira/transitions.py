@@ -497,7 +497,10 @@ class TransitionsMixin(ScopeMixin, IssueOperationsProto, UsersOperationsProto):
                 try:
                     # Check if _get_account_id is available (from UsersMixin)
                     account_id = self._get_account_id(value)
-                    sanitized_fields[key] = {"accountId": account_id}
+                    if self.config.is_cloud:
+                        sanitized_fields[key] = {"accountId": account_id}
+                    else:
+                        sanitized_fields[key] = {"name": account_id}
                 except Exception as e:  # noqa: BLE001 - Intentional fallback with logging
                     error_msg = f"Could not resolve assignee '{value}': {str(e)}"
                     logger.warning(error_msg)

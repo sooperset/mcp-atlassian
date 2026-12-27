@@ -155,10 +155,11 @@ class ScopeMixin(ConfluenceClient):
         """Resolve a numeric space ID (Cloud v2) and check its key."""
         if self.allowed_spaces() is None:
             return
+        adapter = self._v2_adapter
+        if adapter is None:
+            raise _denied("space", space_id)
         try:
-            adapter = self._v2_adapter
-            base = adapter.base_url if adapter else self.confluence.url.rstrip("/")
-            space_key = self._v2_space_key(base, space_id)
+            space_key = self._v2_space_key(adapter.base_url, space_id)
         except Exception as e:  # noqa: BLE001 - any failure denies
             logger.warning(f"Could not resolve Confluence space {space_id!r}: {e}")
             raise _denied("space", space_id) from e

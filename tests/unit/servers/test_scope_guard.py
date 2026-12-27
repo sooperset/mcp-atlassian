@@ -458,7 +458,7 @@ _EMPTY_REFUSED = "outside the configured|String should match pattern|Invalid JSO
 
 
 def _empty_values(values: dict[str, Any]) -> dict[str, Any]:
-    return {name: "" for name in values}
+    return dict.fromkeys(values, "")
 
 
 @pytest.mark.anyio
@@ -511,28 +511,17 @@ async def test_guard_checks_share_the_site_worker_limit(
 
     import anyio
 
-    from mcp_atlassian.servers.async_utils import FETCHER_MAX_WORKERS_ENV
+    from mcp_atlassian.servers import async_utils
 
-    monkeypatch.setenv(FETCHER_MAX_WORKERS_ENV, "1")
-    lock = threading.Lock()
-    active = 0
-    max_active = 0
-    second_entered = threading.Event()
-    entered = 0
+    monkeypatch.setenv(async_utils.FETCHER_MAX_WORKERS_ENV, "1")
+    started = threading.Event()
+    release = threading.Event()
+    entered: list[str] = []
 
     def check(fetcher: Any, value: str) -> None:
-        nonlocal active, max_active, entered
-        with lock:
-            active += 1
-            entered += 1
-            max_active = max(max_active, active)
-            if entered == 2:
-                second_entered.set()
-        if entered == 1:
-            # With the limit honoured the second check cannot start yet.
-            second_entered.wait(1.0)
-        with lock:
-            active -= 1
+        entered.append(value)
+        started.set()
+        assert release.wait(5)
 
     policy = dataclasses.replace(
         JIRA_SCOPE_POLICY,
@@ -541,12 +530,23 @@ async def test_guard_checks_share_the_site_worker_limit(
     fetcher = _jira_fetcher()
     guard = ToolScopeGuard(policy, AsyncMock(return_value=fetcher))
 
+    key = async_utils.call_upstream(check, (fetcher,), {})
+    pool = async_utils._site_pool(fetcher.config.url, key, trusted=True)
     async with anyio.create_task_group() as tg:
-        for key in ("ALLOWED-1", "ALLOWED-2"):
-            tg.start_soon(guard, "get_issue", {"ctx": _ctx(None), "issue_key": key})
+        try:
+            for issue in ("ALLOWED-1", "ALLOWED-2"):
+                tg.start_soon(
+                    guard, "get_issue", {"ctx": _ctx(None), "issue_key": issue}
+                )
+            # Hold the first check until the second is queued on this site's slot.
+            assert await anyio.to_thread.run_sync(started.wait, 5)
+            await anyio.wait_all_tasks_blocked()
+            assert pool.sites[key].limiter.statistics().tasks_waiting == 1
+            assert len(entered) == 1
+        finally:
+            release.set()
 
-    assert entered == 2
-    assert max_active == 1
+    assert sorted(entered) == ["ALLOWED-1", "ALLOWED-2"]
 
 
 def _allowed_update_fetcher() -> JiraFetcher:

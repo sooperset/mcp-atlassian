@@ -72,14 +72,17 @@ class ConfluenceComment(ApiModel, TimestampMixin):
         parent_comment_id: str | None = None
         if v2_parent := data.get("parentCommentId"):
             parent_comment_id = str(v2_parent)
-        elif container and container.get("type") == "comment":
-            parent_comment_id = str(container.get("id", ""))
+        elif container.get("type") == "comment" and container.get("id") not in (
+            None,
+            "",
+        ):
+            parent_comment_id = str(container["id"])
         elif isinstance(data.get("ancestors"), list):
             for ancestor in reversed(data["ancestors"]):
                 if (
                     isinstance(ancestor, dict)
                     and ancestor.get("type") == "comment"
-                    and ancestor.get("id") is not None
+                    and ancestor.get("id") not in (None, "")
                 ):
                     parent_comment_id = str(ancestor["id"])
                     break

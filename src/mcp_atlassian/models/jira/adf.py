@@ -534,7 +534,7 @@ def markdown_to_adf(markdown_text: str, jira_base_url: str = "") -> dict[str, An
         doc["content"].append({"type": "paragraph", "content": []})
         return doc
 
-    lines = markdown_text.split("\n")
+    lines = markdown_text.replace("\r\n", "\n").split("\n")
     scan = _BlockScan(lines)
     # Expand and panel blocks hold blocks of their own. Each open one is a
     # frame on this stack instead of a recursive call, so deep nesting

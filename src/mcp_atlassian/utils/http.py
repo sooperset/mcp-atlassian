@@ -34,7 +34,7 @@ from requests.adapters import BaseAdapter, HTTPAdapter
 from requests.exceptions import RequestException
 from urllib3 import response as _urllib3_response
 from urllib3.exceptions import HTTPError as Urllib3HTTPError
-from urllib3.exceptions import InvalidHeader
+from urllib3.exceptions import InvalidHeader, MaxRetryError
 from urllib3.response import GzipDecoder, MultiDecoder
 from urllib3.util.retry import Retry
 
@@ -76,8 +76,9 @@ _DEFLATE_PROBE_BYTES = 64 * 1024
 class _BoundedRetry(Retry):
     """urllib3 Retry whose ``Retry-After`` waits are bounded on both sides.
 
-    * Cap: a server ``Retry-After`` longer than ``max_retry_after`` seconds is
-      cut down to it (urllib3's own ceiling is six hours).
+    * Cap: a response whose ``Retry-After`` is longer than ``max_retry_after``
+      seconds is returned without a retry, so a long wait never holds a
+      shared worker thread (#1970).
     * Floor: when the header is present the wait is never shorter than the
       exponential backoff, nor than ``backoff_factor``, so ``Retry-After: 0``
       cannot cause zero-delay retries (the #1543 storm).
@@ -107,12 +108,28 @@ class _BoundedRetry(Retry):
             logger.debug("Ignoring invalid Retry-After header; using backoff")
             return None
 
+    def increment(
+        self,
+        method: str | None = None,
+        url: str | None = None,
+        response: Any = None,
+        error: Exception | None = None,
+        _pool: Any = None,
+        _stacktrace: Any = None,
+    ) -> "_BoundedRetry":
+        if response is not None and self.respect_retry_after_header:
+            retry_after = self.get_retry_after(response)
+            if retry_after is not None and retry_after > self.max_retry_after:
+                # With raise_on_status=False urllib3 hands back the response.
+                raise MaxRetryError(_pool, url)
+        return super().increment(method, url, response, error, _pool, _stacktrace)
+
     def sleep_for_retry(self, response: Any = None) -> bool:
         retry_after = self.get_retry_after(response)
         if retry_after is None:
             return False
         floor = max(self.backoff_factor, self.get_backoff_time())
-        delay = max(min(retry_after, self.max_retry_after), floor)
+        delay = max(retry_after, floor)
         if delay > 0:
             _sleep(delay)
         return True
@@ -469,8 +486,8 @@ def configure_retry(session: Session, *, service: str = "atlassian") -> None:
       ATLASSIAN_RETRY_IGNORE_RETRY_AFTER (bool, default false; ignore the server's
                                      Retry-After header and always use exponential
                                      backoff)
-      ATLASSIAN_RETRY_MAX_RETRY_AFTER (int, default 60 seconds; longer Retry-After
-                                     values are capped to this)
+      ATLASSIAN_RETRY_MAX_RETRY_AFTER (int, default 60 seconds; a response with a
+                                     longer Retry-After is not retried)
 
     Retries fire on 429, 502, 503, 504 and on connection errors; other statuses
     (including 401/403) are returned immediately. The Retry-After header is

@@ -7,6 +7,7 @@ import os
 from atlassian import Confluence
 from requests import Session
 from requests.exceptions import ConnectionError as RequestsConnectionError
+from requests.exceptions import HTTPError
 
 from ..exceptions import MCPAtlassianAuthenticationError
 from ..preprocessing.base import user_lookup_scope
@@ -303,6 +304,27 @@ class ConfluenceClient:
             base_url = self.confluence.url.rstrip("/")
             return base_url if base_url.endswith("/wiki") else f"{base_url}/wiki"
         return self._site_url
+
+    @staticmethod
+    def _raise_for_auth_error(error: Exception) -> None:
+        """Preserve authentication failures before a fetcher returns a fallback.
+
+        Args:
+            error: A client exception. Some Cloud methods wrap HTTP errors in
+                a ValueError and the Server client can store one in ApiError.reason.
+
+        Raises:
+            MCPAtlassianAuthenticationError: For an existing authentication error
+                or a refusal with status 401 or 403.
+        """
+        for cause in (error, error.__cause__, getattr(error, "reason", None)):
+            if isinstance(cause, MCPAtlassianAuthenticationError):
+                raise cause
+            if isinstance(cause, HTTPError) and cause.response is not None:
+                status = cause.response.status_code
+                if status in (401, 403):
+                    msg = f"Authentication failed for Confluence API ({status})."
+                    raise MCPAtlassianAuthenticationError(msg) from error
 
     def _validate_authentication(self) -> None:
         """Validate authentication by making a simple API call."""

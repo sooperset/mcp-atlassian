@@ -403,13 +403,13 @@ def function_{i}():
         assert content_size > 50000  # 50KB is enough for performance testing
 
         # Test conversion performance
-        start_time = time.time()
+        start_time = time.monotonic()
         markdown = jira_preprocessor.jira_to_markdown(large_content)
-        markdown_time = time.time() - start_time
+        markdown_time = time.monotonic() - start_time
 
-        start_time = time.time()
+        start_time = time.monotonic()
         jira_result = jira_preprocessor.markdown_to_jira(markdown)
-        jira_time = time.time() - start_time
+        jira_time = time.monotonic() - start_time
 
         # Performance assertions (should complete in reasonable time)
         assert markdown_time < 10.0  # Should complete within 10 seconds
@@ -787,11 +787,11 @@ def function_{i}():
         assert content_size > 50000  # 50KB is enough for performance testing
 
         # Test processing performance
-        start_time = time.time()
+        start_time = time.monotonic()
         processed_html, processed_markdown = (
             confluence_preprocessor.process_html_content(large_content)
         )
-        processing_time = time.time() - start_time
+        processing_time = time.monotonic() - start_time
 
         # Performance assertion
         assert processing_time < 15.0  # Should complete within 15 seconds
@@ -1126,6 +1126,44 @@ Emojis: 😀 😎 🚀 💻 ✅ ❌ ⚡ 🔥"""
             confluence_preprocessor.process_html_content(malformed_content)
         )
         assert len(confluence_result) > 0
+
+
+def test_rowspan_keeps_later_values_under_their_headers() -> None:
+    source = (
+        "<table><tbody><tr><th>Day</th><th>Lead</th><th>Backup</th><th>Room</th></tr>"
+        '<tr><td>Mon</td><td colspan="2" rowspan="2">Sam</td>'
+        '<td rowspan="0">West</td></tr>'
+        "<tr><td>Tue</td></tr>"
+        "<tr><td>Wed</td><td>Jo</td><td>Lee</td></tr></tbody></table>"
+    )
+    html, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert 'rowspan="2"' in html
+    assert markdown.splitlines()[-2:] == ["| Tue |  |  |  |", "| Wed | Jo | Lee |  |"]
+
+
+def test_rowspan_padding_ends_at_the_next_row_group() -> None:
+    source = (
+        '<table><thead><tr><th rowspan="5">Site</th><th>Shift</th></tr>'
+        "<tr><th>Time</th></tr></thead><tbody>"
+        '<tr><td rowspan="2">Lab</td><td>9</td></tr>'
+        "<tr><td>10|11</td></tr></tbody></table>"
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert markdown.splitlines()[-3:] == [
+        "|  | Time |",
+        "| Lab | 9 |",
+        r"|  | 10\|11 |",
+    ]
+
+
+def test_separate_rowspans_keep_intervening_values_in_place() -> None:
+    source = (
+        '<table><tr><td rowspan="2">A</td><td>B</td>'
+        '<td rowspan="2">C</td><td>D</td></tr>'
+        "<tr><td>E</td><td>F</td></tr></table>"
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert markdown.splitlines()[-1] == "|  | E |  | F |"
 
 
 class TestTaskLists:

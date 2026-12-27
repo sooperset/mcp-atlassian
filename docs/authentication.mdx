@@ -124,7 +124,9 @@ OAuth 2.0 provides enhanced security features but requires more setup. For most 
     Go to [Atlassian Developer Console](https://developer.atlassian.com/console/myapps/) and create an "OAuth 2.0 (3LO) integration" app
   </Step>
   <Step title="Configure Permissions">
-    Add scopes for Jira/Confluence as needed
+    [Atlassian requires](https://developer.atlassian.com/cloud/confluence/oauth-2-3lo-apps/)
+    that you enable each API scope in the developer console before requesting it.
+    Choose only the scopes for the tools you use.
   </Step>
   <Step title="Set Callback URL">
     Set to `http://localhost:8080/callback`
@@ -142,7 +144,11 @@ OAuth 2.0 provides enhanced security features but requires more setup. For most 
     ```
   </Step>
   <Step title="Complete Authorization">
-    Follow prompts for Client ID, Secret, URI, and Scope, then complete browser authorization
+    Enter your client ID, secret and redirect URI. At the scope prompt, enter
+    the full list separated by spaces, including `offline_access` for refresh.
+    Pressing Enter accepts the displayed list. The built-in default omits
+    Confluence Cloud search, current user and v2 reads. Finish authorization
+    in the browser.
   </Step>
 </Steps>
 
@@ -154,12 +160,27 @@ ATLASSIAN_OAUTH_CLOUD_ID=your_cloud_id_from_wizard
 ATLASSIAN_OAUTH_CLIENT_ID=your_oauth_client_id
 ATLASSIAN_OAUTH_CLIENT_SECRET=your_oauth_client_secret
 ATLASSIAN_OAUTH_REDIRECT_URI=http://localhost:8080/callback
-ATLASSIAN_OAUTH_SCOPE=read:jira-work write:jira-work read:confluence-content.all write:confluence-content offline_access
+# Example for Jira reads and Confluence Cloud search, page and space reads
+ATLASSIAN_OAUTH_SCOPE="read:jira-work read:jira-user read:confluence-user search:confluence read:page:confluence read:space:confluence offline_access"
 ```
 
 <Warning>
 Include `offline_access` in your scope to allow automatic token refresh.
 </Warning>
+
+#### OAuth token storage
+
+Cloud and Data Center OAuth use the system keyring and a fallback file in
+`~/.mcp-atlassian`. On POSIX the directory mode is `0700` and the file mode
+is `0600`. On native Windows, including uvx, the server creates the file with
+a protected access list for the current Windows account. It checks that list
+before writing. If the filesystem cannot enforce it, the server logs an error
+and leaves any previous file intact. Without a working keyring or private file,
+a restart can require authorization again. Use a private profile on NTFS.
+
+Docker Desktop runs the Linux code in the container. A bind mount can expose
+the file through Windows host permissions even when the container reports
+`0600`. Use a private Docker volume or restrict access to the host directory.
 
 #### Confluence Cloud granular scopes
 
@@ -179,15 +200,17 @@ authorize again so the token carries them.
 | `read:space:confluence` | Listing spaces and resolving a space key |
 | `read:comment:confluence` | Reading footer and inline comments |
 | `read:attachment:confluence` | Listing and reading attachments |
-| `read:hierarchical-content:confluence` | Listing a page's children |
+| `read:hierarchical-content:confluence` | Listing a page's children. Page summaries also use `read:page:confluence` and `read:space:confluence` |
 | `write:page:confluence` | Creating, updating and moving pages, setting the page emoji |
 | `delete:page:confluence` | Deleting pages |
 | `write:comment:confluence` | Adding comments and replies |
 | `delete:attachment:confluence` | Deleting attachments |
 
-Keep the classic scopes as well. Search and a few writes (adding a label,
-uploading an attachment) still use v1 endpoints that remain on the gateway.
-A read-only setup needs only the `read:` rows.
+For v1 endpoints, include the corresponding classic scopes too.
+Use `read:confluence-user` for current user validation and
+`search:confluence` for content search, even in read-only mode.
+Adding labels and uploading attachments still use v1 endpoints.
+For Helm, set `oauth.scope` to the same list you authorized.
 
 ### MCP OAuth Proxy (DCR + Discovery)
 
