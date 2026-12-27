@@ -461,6 +461,28 @@ class TestCreateUserConfigForFetcher:
         assert local.custom_headers == {"X-Local": "dc-only"}
         assert not local.ssl_verify and local.client_cert == "local.pem"
 
+    @pytest.mark.parametrize("service", [JiraConfig, ConfluenceConfig])
+    def test_operator_cloud_id_applies_to_user_basic_auth_only(self, service):
+        """Per-request Basic auth uses the gateway. A PAT needs the site URL."""
+        site = "https://company.atlassian.net"
+        base = service(url=site, auth_type="basic", cloud_id="cloud-1")
+        basic_credentials = {"user_email": "a@example.com", "api_token": "t"}
+        pat_credentials = {"personal_access_token": "pat"}
+
+        basic = _create_user_config_for_fetcher(base, "basic", basic_credentials)
+        pat = _create_user_config_for_fetcher(base, "pat", pat_credentials)
+
+        assert basic.api_url.startswith("https://api.atlassian.com/ex/")
+        assert basic.url == pat.url == pat.api_url == site
+        assert _validation_cache_scope(basic) == f"gateway\x00{basic.api_url}"
+        assert _validation_cache_scope(pat) == f"url\x00{site}"
+        with pytest.raises(ValueError, match="_URL is required"):
+            _create_user_config_for_fetcher(
+                service(url="", auth_type="basic", cloud_id="cloud-1"),
+                "pat",
+                pat_credentials,
+            )
+
     def test_multi_tenant_config_isolation(self):
         """Test that user configs are completely isolated from each other."""
         # Setup minimal base config
@@ -3486,6 +3508,7 @@ _HEADER_PAT_NOT_COPIED: dict[str, str] = {
     "api_token": "caller credential",
     "personal_token": "caller credential, from the request header",
     "oauth_config": "caller credential",
+    "cloud_id": "names the operator's site; header PATs go to the request's URL",
     "custom_headers": "instance secrets; never sent to a request-chosen URL",
     "client_cert": "operator mTLS identity; never sent to a request-chosen URL",
     "client_key": "operator mTLS identity; never sent to a request-chosen URL",

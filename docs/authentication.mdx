@@ -1,6 +1,6 @@
 ---
 title: "Authentication"
-description: "Configure authentication for MCP Atlassian — API tokens, PATs, mTLS, and OAuth 2.0"
+description: "Configure authentication for MCP Atlassian — API tokens, service accounts, PATs, mTLS, and OAuth 2.0"
 ---
 
 MCP Atlassian supports four authentication methods depending on your Atlassian deployment type.
@@ -31,6 +31,42 @@ CONFLUENCE_URL=https://your-company.atlassian.net/wiki
 CONFLUENCE_USERNAME=your.email@company.com
 CONFLUENCE_API_TOKEN=your_api_token
 ```
+
+## Service Account (Cloud)
+
+For AI agents and automations that should act under a dedicated bot identity instead of a personal account.
+
+<Steps>
+  <Step title="Create Service Account">
+    Go to [Atlassian Admin](https://admin.atlassian.com) → **Directory** → **Service accounts** and create a new service account
+  </Step>
+  <Step title="Generate API Token">
+    Generate an API token for the service account and select the Jira or Confluence scopes it needs
+  </Step>
+  <Step title="Get Cloud ID">
+    Copy the site ID from Atlassian Administration, or visit `https://your-company.atlassian.net/_edge/tenant_info` and copy the `cloudId` value
+  </Step>
+</Steps>
+
+**Environment variables:**
+```bash
+ATLASSIAN_CLOUD_ID=your-cloud-id-uuid
+JIRA_URL=https://your-company.atlassian.net
+JIRA_USERNAME=bot@serviceaccount.atlassian.com
+JIRA_API_TOKEN=service_account_api_token
+CONFLUENCE_URL=https://your-company.atlassian.net/wiki
+CONFLUENCE_USERNAME=bot@serviceaccount.atlassian.com
+CONFLUENCE_API_TOKEN=service_account_api_token
+```
+
+Confluence Cloud requests use REST v2, so a scoped token needs granular scopes such as `read:page:confluence`, `write:page:confluence`, `read:space:confluence` and `read:attachment:confluence`. Comments and labels need their own.
+
+<Note>
+- The Cloud ID sends username and API token (Basic) requests to the `api.atlassian.com` gateway, the only place scoped tokens work. A scoped token on a personal account works the same way.
+- OAuth, personal access token and mTLS requests ignore it. So does a service whose URL is Server/Data Center, so you can run Jira Cloud next to Confluence Data Center.
+- `JIRA_CLOUD_ID` and `CONFLUENCE_CLOUD_ID` take precedence over `ATLASSIAN_CLOUD_ID`. Use them when Jira and Confluence are on different Cloud sites.
+- `JIRA_URL` and `CONFLUENCE_URL` are optional with a Cloud ID. Keep them for browser links in results, which need your site address.
+</Note>
 
 ## Personal Access Token (Server/Data Center)
 

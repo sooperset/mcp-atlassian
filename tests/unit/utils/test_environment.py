@@ -593,6 +593,30 @@ class TestGetAvailableServicesWithHeaders:
                 result, confluence_expected=False, jira_expected=False
             )
 
+    @pytest.mark.parametrize(
+        ("cloud_id_var", "expected"),
+        [
+            ("ATLASSIAN_CLOUD_ID", {"jira": True, "confluence": True}),
+            ("JIRA_CLOUD_ID", {"jira": True, "confluence": False}),
+            ("CONFLUENCE_CLOUD_ID", {"jira": False, "confluence": True}),
+        ],
+    )
+    def test_cloud_id_replaces_site_url(self, cloud_id_var, expected, monkeypatch):
+        """Basic credentials and a Cloud ID are enough without a site URL."""
+        with MockEnvironment.clean_env():
+            for service in ("JIRA", "CONFLUENCE"):
+                monkeypatch.setenv(f"{service}_USERNAME", "bot@example.com")
+                monkeypatch.setenv(f"{service}_API_TOKEN", "token")
+            monkeypatch.setenv(cloud_id_var, "cloud-1")
+            assert get_available_services() == expected
+
+    def test_cloud_id_without_basic_credentials_is_not_available(self, monkeypatch):
+        """A Cloud ID alone, or with a Server/DC token, sets up no service."""
+        with MockEnvironment.clean_env():
+            monkeypatch.setenv("ATLASSIAN_CLOUD_ID", "cloud-1")
+            monkeypatch.setenv("JIRA_PERSONAL_TOKEN", "pat")
+            assert get_available_services() == {"jira": False, "confluence": False}
+
 
 class TestMockEnvironmentCleanEnv:
     """Regression tests for MockEnvironment.clean_env().

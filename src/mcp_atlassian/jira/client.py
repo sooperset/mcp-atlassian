@@ -159,14 +159,18 @@ class JiraClient:
             # Ensure no Authorization header is carried over from defaults
             self.jira._session.headers.pop("Authorization", None)
         else:  # basic auth
+            if self.config.uses_cloud_gateway is True:
+                # Only the operator sets this Cloud ID, never a request.
+                transport_url = self.config.api_url
+                proxy_trusted_urls.append(transport_url)
             logger.debug(
                 f"Initializing Jira client with Basic auth. "
-                f"URL: {self.config.url}, Username: {self.config.username}, "
+                f"URL: {transport_url}, Username: {self.config.username}, "
                 f"API Token present: {bool(self.config.api_token)}, "
                 f"Is Cloud: {self.config.is_cloud}"
             )
             self.jira = Jira(
-                url=self.config.url,
+                url=transport_url,
                 username=self.config.username,
                 password=self.config.api_token,
                 cloud=self.config.is_cloud,
@@ -299,7 +303,7 @@ class JiraClient:
                 )
         except RequestsConnectionError as e:
             error_msg = (
-                f"Could not connect to Jira at {self.config.url}. "
+                f"Could not connect to Jira at {self.config.api_url}. "
                 "Check that JIRA_URL is correct and the instance is reachable."
             )
             logger.error(error_msg)

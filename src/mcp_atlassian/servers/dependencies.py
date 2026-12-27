@@ -167,8 +167,8 @@ def _validation_cache_scope(config: JiraConfig | ConfluenceConfig) -> str:
 
     Cloud OAuth requests share the same API hostname, so the configured URL
     does not identify the tenant. Use the effective Cloud ID for Cloud OAuth,
-    the OAuth base URL for Data Center OAuth, and the configured URL for other
-    authentication modes.
+    the OAuth base URL for Data Center OAuth, the gateway URL for scoped API
+    tokens, and the configured URL for other authentication modes.
     """
     oauth_config = getattr(config, "oauth_config", None)
     cloud_id = getattr(oauth_config, "cloud_id", None)
@@ -177,6 +177,8 @@ def _validation_cache_scope(config: JiraConfig | ConfluenceConfig) -> str:
         return f"cloud-oauth\x00{cloud_id}"
     if config.auth_type == "oauth" and isinstance(oauth_base_url, str):
         return f"dc-oauth\x00{oauth_base_url}"
+    if getattr(config, "uses_cloud_gateway", False) is True:
+        return f"gateway\x00{config.api_url}"
     url = getattr(config, "url", "")
     return f"url\x00{url if isinstance(url, str) else ''}"
 
@@ -922,6 +924,13 @@ def _create_user_config_for_fetcher(
         user_pat = credentials.get("personal_access_token")
         if not user_pat:
             raise ValueError("PAT missing in credentials for user auth_type 'pat'")
+        if not base_config.url:
+            prefix = "JIRA" if isinstance(base_config, JiraConfig) else "CONFLUENCE"
+            error_msg = (
+                f"{prefix}_URL is required for personal access tokens. A Cloud ID "
+                "only routes username and API token authentication."
+            )
+            raise ValueError(error_msg)
 
         # Log warning if cloud_id is provided with PAT auth (not typically needed)
         if cloud_id:
