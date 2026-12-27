@@ -137,12 +137,16 @@ async def _keywords(catalog: list[Tool], query: str) -> list[Tool]:
     terms.update((a + b).removesuffix("s") for a, b in pairwise(words))
     terms.difference_update(services)
 
-    def priority(tool: Tool) -> tuple[int, bool, int]:
+    def priority(tool: Tool) -> tuple[int, bool, bool, int, int]:
         parts = tool.name.split("_")[1:]
         overlap = len({p.removesuffix("s") for p in parts} & terms)
+        if not overlap:
+            return 0, False, False, 0, 0
         # For a bare noun, prefer listing metadata to transferring files.
-        listing = overlap > 0 and parts[0] in {"get", "list"}
-        return overlap, listing, len(set(parts).intersection(words))
+        listing = parts[0] in {"get", "list"}
+        destructive = bool(tool.annotations and tool.annotations.destructiveHint)
+        exact = len(set(parts).intersection(words))
+        return overlap, listing, not destructive, exact, -len(parts)
 
     # Keep BM25 order within ties. Rerank before truncating, including tools
     # matched only by normalized name. The index lives for one request only.
@@ -169,8 +173,9 @@ async def search(
     matches: Sequence[Tool]
     if query == "groups":
         return [TextContent(type="text", text=json.dumps({"groups": sorted(groups)}))]
-    if query in groups:
-        matches = [t for t in catalog if get_toolset_tag(t.tags) == query]
+    group = query.removeprefix("groups ").strip()
+    if group in groups:
+        matches = [t for t in catalog if get_toolset_tag(t.tags) == group]
     elif query.startswith(("jira_", "confluence_")):
         matches = [t for t in catalog if t.name == query]
     else:

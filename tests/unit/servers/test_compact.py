@@ -123,6 +123,9 @@ async def test_keyword_and_exact_search(monkeypatch):
         assert hits[0]["name"] == "jira_get_sprints_from_board"
         assert (await search(client, hits[0]["name"]))["tools"] == hits[:1]
         assert len((await search(client, "jira_agile"))["tools"]) > 5
+        assert await search(client, "groups jira_agile") == await search(
+            client, "jira_agile"
+        )
         empty = await search(client, "zzznomatches")
         assert empty["tools"] == [] and "groups" in empty["hint"]
         for runner, name in (
@@ -151,6 +154,8 @@ async def test_keyword_and_exact_search(monkeypatch):
         ("jira work log", "jira_get_worklog"),
         ("jira add worklogs", "jira_add_worklog"),
         ("jira create issue link", "jira_create_issue_link"),
+        ("jira issue link", "jira_create_issue_link"),
+        ("jira remove issue link", "jira_remove_issue_link"),
     ],
 )
 async def test_operation_names_rank_before_incidental_mentions(query, expected):
