@@ -7,7 +7,7 @@ For automatic setup, [give your agent one sentence](/docs/agent-setup). For a lo
 
 ## 1. Create a private settings file
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run `uvx --version`. The first launch downloads the package. Pin a version you have reviewed for both the check and the client. For example, `mcp-atlassian==0.25.1` selects [v0.25.1](https://github.com/sooperset/mcp-atlassian/releases/tag/v0.25.1). The client examples use the equivalent `uvx` shorthand `mcp-atlassian@0.25.1`.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run `uvx --version`. The first launch downloads the package.
 
 Save a file named `.env` outside your project, readable only by your account. For a Cloud token without scopes, [create an API token](https://id.atlassian.com/manage-profile/security/api-tokens) and replace the sample values below. Keep just the products you use. The standard Confluence Cloud URL ends in `/wiki`.
 
@@ -47,7 +47,7 @@ If you use token commands, go to step 3 and test with a read in step 4.
 Replace `/full/path/to/.env` everywhere with the absolute path to your file. Quote paths containing spaces in a shell. In JSON use forward slashes or double each backslash on Windows.
 
 ```bash
-uvx --from mcp-atlassian==0.25.1 mcp-atlassian --env-file /full/path/to/.env --check
+uvx mcp-atlassian@latest --env-file /full/path/to/.env --check
 ```
 
 Look for `OK` and the expected account for **each** product. The command checks each configured service once and exits. It returns 0 if all checks pass and 1 if any fail or no service is configured. Builds with Cloud ID support also check scoped tokens configured without a site URL. If a check fails, [look up the message](/docs/troubleshooting).
@@ -59,13 +59,13 @@ Choose your client below. Keep any other servers in its configuration. If your c
 ### Claude Code
 
 ```bash
-claude mcp add --scope user mcp-atlassian -- uvx mcp-atlassian@0.25.1 --env-file /full/path/to/.env
+claude mcp add --scope user mcp-atlassian -- uvx mcp-atlassian --env-file /full/path/to/.env
 ```
 
 ### Codex
 
 ```bash
-codex mcp add mcp-atlassian -- uvx mcp-atlassian@0.25.1 --env-file /full/path/to/.env
+codex mcp add mcp-atlassian -- uvx mcp-atlassian --env-file /full/path/to/.env
 ```
 
 Or add this table to [your Codex configuration](https://developers.openai.com/codex/mcp/) in `~/.codex/config.toml`.
@@ -73,7 +73,7 @@ Or add this table to [your Codex configuration](https://developers.openai.com/co
 ```toml
 [mcp_servers.mcp-atlassian]
 command = "uvx"
-args = ["mcp-atlassian@0.25.1", "--env-file", "/full/path/to/.env"]
+args = ["mcp-atlassian", "--env-file", "/full/path/to/.env"]
 ```
 
 ### Claude Desktop, Cursor and other JSON clients
@@ -85,7 +85,7 @@ Use this format in clients that read `mcpServers`. In [Claude Desktop](https://m
   "mcpServers": {
     "mcp-atlassian": {
       "command": "uvx",
-      "args": ["mcp-atlassian@0.25.1", "--env-file", "/full/path/to/.env"]
+      "args": ["mcp-atlassian", "--env-file", "/full/path/to/.env"]
     }
   }
 }
@@ -101,7 +101,7 @@ For **[VS Code](https://code.visualstudio.com/docs/agents/reference/mcp-configur
     "mcp-atlassian": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["mcp-atlassian@0.25.1", "--env-file", "/full/path/to/.env"]
+      "args": ["mcp-atlassian", "--env-file", "/full/path/to/.env"]
     }
   }
 }
@@ -115,7 +115,7 @@ For **[Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/custo
     "mcp-atlassian": {
       "type": "local",
       "command": "uvx",
-      "args": ["mcp-atlassian@0.25.1", "--env-file", "/full/path/to/.env"],
+      "args": ["mcp-atlassian", "--env-file", "/full/path/to/.env"],
       "tools": ["*"]
     }
   }
@@ -127,12 +127,18 @@ For **[Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/custo
 Register a [local server](https://docs.autohand.ai/working-with-autohand-code/cli-reference) for your account.
 
 ```bash
-autohand mcp add -t stdio -s user mcp-atlassian uvx mcp-atlassian@0.25.1 --env-file /full/path/to/.env
+autohand mcp add -t stdio -s user mcp-atlassian uvx mcp-atlassian --env-file /full/path/to/.env
 ```
 
 ## 4. Try it
 
 Restart the client or start a new session. Ask for your open Jira issues or search for a known Confluence page. Remove `READ_ONLY_MODE=true` and restart only when you want to allow changes. [Choose which tools to enable](/docs/configuration#tool-filtering).
+
+## Update or pin the version
+
+`uvx mcp-atlassian` keeps using the version it downloaded. To update, run the check in step 2 again with `@latest`, then restart the client.
+
+To stay on a [release](https://github.com/sooperset/mcp-atlassian/releases) you have reviewed, put its number in both the check and the client configuration, for example `mcp-atlassian@0.25.1`. A pinned server gets no fixes until you change the number.
 
 ## Other ways to run the server
 
@@ -141,7 +147,7 @@ Restart the client or start a new session. Ask for your open Jira issues or sear
 Use literal values in the file. Docker reads it on the host and does not expand references like `${JIRA_URL}`. Test first, then use the client command without `--check`. Keep `-i` so the server can read from the client.
 
 ```bash
-docker run --rm -i --env-file /full/path/to/.env ghcr.io/sooperset/mcp-atlassian:0.25.1 --check
+docker run --rm -i --env-file /full/path/to/.env ghcr.io/sooperset/mcp-atlassian:latest --check
 ```
 
 ```json
@@ -149,7 +155,7 @@ docker run --rm -i --env-file /full/path/to/.env ghcr.io/sooperset/mcp-atlassian
   "mcpServers": {
     "mcp-atlassian": {
       "command": "docker",
-      "args": ["run", "--rm", "-i", "--env-file", "/full/path/to/.env", "ghcr.io/sooperset/mcp-atlassian:0.25.1"]
+      "args": ["run", "--rm", "-i", "--env-file", "/full/path/to/.env", "ghcr.io/sooperset/mcp-atlassian:latest"]
     }
   }
 }
@@ -159,10 +165,10 @@ For a shared service, follow [Docker deployment](/docs/advanced/docker-productio
 
 ### pip
 
-In a Python 3.10 or newer virtual environment, install the package. Use `"mcp-atlassian[wpad]==0.25.1"` as the package name if your network needs automatic proxy configuration.
+In a Python 3.10 or newer virtual environment, install the package. Use `"mcp-atlassian[wpad]"` as the package name if your network needs automatic proxy configuration.
 
 ```bash
-python -m pip install mcp-atlassian==0.25.1
+python -m pip install mcp-atlassian
 mcp-atlassian --env-file /full/path/to/.env --check
 ```
 

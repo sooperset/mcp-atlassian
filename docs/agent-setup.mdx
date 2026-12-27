@@ -76,11 +76,11 @@ the placeholders and save. Never open, search or print the file after that.
 
 ## 4. Check the account
 
-Use the absolute path to the file. Use the same server version here and in
-the client. This example checks v0.25.1 with the settings above.
+Use the absolute path to the file. `@latest` downloads the newest release,
+which the client then uses.
 
 ```bash
-uvx mcp-atlassian@0.25.1 --env-file /full/path/to/.env --check
+uvx mcp-atlassian@latest --env-file /full/path/to/.env --check
 ```
 
 Expect exit code 0 and one `OK` line per requested product, for example
