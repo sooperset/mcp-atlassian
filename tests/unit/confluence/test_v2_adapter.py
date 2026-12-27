@@ -24,6 +24,16 @@ class TestConfluenceV2Adapter:
             session=mock_session, base_url="https://example.atlassian.net/wiki"
         )
 
+    def test_attachment_media_type(
+        self, v2_adapter: ConfluenceV2Adapter, mock_session: MagicMock
+    ) -> None:
+        mock_session.get.return_value.json.return_value = {"results": []}
+        v2_adapter.get_page_attachments("123", media_type="image/png")
+
+        params = mock_session.get.call_args.kwargs["params"]
+        assert params["mediaType"] == "image/png"
+        assert "media-type" not in params
+
     def test_get_page_success(self, v2_adapter, mock_session):
         """Test successful page retrieval."""
         # Mock the v2 API response
@@ -796,6 +806,27 @@ class TestConfluenceV2AdapterPageByVersion:
         response.json.return_value = payload
         return response
 
+    @pytest.mark.parametrize("use_header", [False, True])
+    def test_version_list_follows_the_next_cursor(
+        self, v2_adapter: ConfluenceV2Adapter, mock_session: MagicMock, use_header: bool
+    ) -> None:
+        url = "https://example.atlassian.net/wiki/api/v2/pages/23/versions"
+        link = "?cursor=older%2Bpage"
+        first = self._response({"results": [{"number": 2}]})
+        if use_header:
+            first.links = {"next": {"url": link}}
+        else:
+            first.json.return_value["_links"] = {"next": link}
+        mock_session.get.side_effect = [
+            first,
+            self._response({"results": [{"number": 1}]}),
+        ]
+        assert v2_adapter.get_page_versions_list("23") == [{"number": 2}, {"number": 1}]
+        assert mock_session.get.call_args_list == [
+            call(url, params={"limit": 250}),
+            call(url, params={"limit": 250, "cursor": "older+page"}),
+        ]
+
     def test_fetches_page_at_version(self, v2_adapter, mock_session):
         """One page fetch with the version parameter, body included."""
         mock_session.get.side_effect = [
@@ -849,6 +880,21 @@ class TestConfluenceV2AdapterPageByVersion:
 
         with pytest.raises(ValueError, match="Version 1 not found for page '1'"):
             v2_adapter.get_page_by_version("1", 1)
+
+    @pytest.mark.parametrize("extra", [{}, {"version": {"number": 3}}])
+    def test_historical_page_rejects_wrong_flat_version(
+        self, v2_adapter: ConfluenceV2Adapter, mock_session: MagicMock, extra: dict
+    ) -> None:
+        mock_session.get.return_value = self._response(
+            {
+                "id": "20",
+                "number": 4,
+                "body": {"storage": {"value": "<p>Wrong revision</p>"}},
+                **extra,
+            }
+        )
+        with pytest.raises(ValueError, match="Version 3 not found for page '20'"):
+            v2_adapter.get_page_by_version("20", 3)
 
     def test_http_error_is_reported(self, v2_adapter, mock_session):
         """An HTTP error becomes a ValueError naming the page and version."""

@@ -32,12 +32,16 @@ from md2conf.converter import (
     elements_from_strings,
     elements_to_string,
 )
+from md2conf.csf import ParseError
 from md2conf.metadata import ConfluenceSiteMetadata
 from pymdownx import magiclink  # type: ignore[import-untyped]
 
 from .base import BasePreprocessor
 
 logger = logging.getLogger("mcp-atlassian")
+
+# Serialized code samples may themselves contain storage markup.
+_CDATA = r"<!\[CDATA\[(?s:.*?)(?:\]\]>|\Z)"
 
 
 #: The URL host part of pymdown-extensions 12.x magiclink. Host and path
@@ -1105,6 +1109,84 @@ def _storage_converter_class() -> type[ConfluenceStorageFormatConverter]:
 
 _STORAGE_CONVERTER = _storage_converter_class()
 
+# One HTML attribute: a name, then optionally a double-quoted, single-quoted
+# or unquoted value. Values may not contain ``<``.
+_HTML_ATTRIBUTE = re.compile(
+    r"\s+([^\s\"'<>/=]+)"
+    r"(?:\s*=\s*(?:\"([^\"<]*)\"|'([^'<]*)'|([^\s\"'<>=`]+)))?"
+)
+
+# Raw HTML void tags pass through Markdown unchanged, and an HTML-style
+# ``<br>`` is not well-formed XML. Because attribute values may not contain
+# ``<``, each match attempt stops at the next tag and the scan stays linear.
+# A closing tag right after the start tag (``<br></br>``) is consumed with it.
+_VOID_HTML_TAG = re.compile(
+    r"<(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)"
+    r"((?:\s+[^\s\"'<>/=]+"
+    r"(?:\s*=\s*(?:\"[^\"<]*\"|'[^'<]*'|[^\s\"'<>=`]+))?)*)"
+    r"\s*/?>(?:</\1\s*>)?",
+    re.IGNORECASE,
+)
+
+# An ``&`` that does not start a character or entity reference: valid in an
+# HTML attribute value, not in XML.
+_BARE_AMPERSAND = re.compile(r"&(?!#[0-9]+;|#[xX][0-9a-fA-F]+;|[A-Za-z][A-Za-z0-9]*;)")
+
+# Markup whose text must stay as written: (opening, closing) delimiters.
+_LITERAL_SECTIONS = (("<![CDATA[", "]]>"), ("<!--", "-->"))
+
+
+def _self_close_void_tags(html_content: str) -> str:
+    """Rewrite raw HTML void tags such as ``<br>`` as XHTML ``<br/>``.
+
+    CDATA sections and comments are copied unchanged. Tag and attribute
+    names are lowercased because XHTML names are case-sensitive. Unquoted
+    values are quoted, bare ``&`` is escaped, and valueless attributes
+    (``disabled``) get their name as value, as XML requires.
+    """
+
+    def attribute(match: re.Match[str]) -> str:
+        name, double, single, bare = match.groups()
+        name = name.lower()
+        if single is not None:
+            return f" {name}='{_BARE_AMPERSAND.sub('&amp;', single)}'"
+        value = double if double is not None else bare
+        value = name if value is None else _BARE_AMPERSAND.sub("&amp;", value)
+        return f' {name}="{value}"'
+
+    def close(match: re.Match[str]) -> str:
+        attributes = _HTML_ATTRIBUTE.sub(attribute, match[2])
+        return f"<{match[1].lower()}{attributes}/>"
+
+    parts: list[str] = []
+    position = 0
+    # Next start of each section kind, refreshed only once passed, so each
+    # kind is searched across the text once in total.
+    next_starts: list[int | None] = [-1] * len(_LITERAL_SECTIONS)
+    while True:
+        for kind, (opening, _) in enumerate(_LITERAL_SECTIONS):
+            current = next_starts[kind]
+            if current is not None and current < position:
+                found = html_content.find(opening, position)
+                next_starts[kind] = None if found == -1 else found
+        starts = [
+            (index, _LITERAL_SECTIONS[kind][1])
+            for kind, index in enumerate(next_starts)
+            if index is not None
+        ]
+        if not starts:
+            parts.append(_VOID_HTML_TAG.sub(close, html_content[position:]))
+            return "".join(parts)
+        start, closing = min(starts)
+        parts.append(_VOID_HTML_TAG.sub(close, html_content[position:start]))
+        end = html_content.find(closing, start)
+        if end == -1:
+            parts.append(html_content[start:])
+            return "".join(parts)
+        end += len(closing)
+        parts.append(html_content[start:end])
+        position = end
+
 
 def markdown_to_html(content: str) -> str:
     """Convert Markdown like ``md2conf.converter.markdown_to_html``.
@@ -1134,6 +1216,210 @@ def markdown_to_html(content: str) -> str:
     _linear_fence_reassembly(module._CONVERTER)
     _bound_inline_pass(module._CONVERTER, work)
     return str(module.markdown_to_html(content))
+
+
+#: Python-Markdown, which md2conf builds the converter with, nests a list
+#: only when the child is indented by ``tab_length`` (4). CommonMark and
+#: most LLM clients indent by 2, so those children become siblings or get
+#: merged into the parent item. ``1)`` is not a list marker here: the
+#: installed converter already leaves that form as a paragraph.
+_LIST_ITEM = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<marker>[-*+]|\d{1,9}\.)(?:[ \t]+.*|[ \t]*)$"
+)
+_FENCE_LINE = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
+_MD_TAB_WIDTH = 4
+_MD_NEST_INDENT = 4
+_MD_NEST_STEP = 2
+
+
+def _split_line_ending(raw: str) -> tuple[str, str]:
+    """Return ``raw`` without its line ending, and the ending itself."""
+    if raw.endswith("\r\n"):
+        return raw[:-2], "\r\n"
+    if raw.endswith(("\n", "\r")):
+        return raw[:-1], raw[-1]
+    return raw, ""
+
+
+def _indent_width(whitespace: str) -> int:
+    """Column width of leading spaces and tabs, with tabs at 4-column stops."""
+    if "\t" not in whitespace:
+        return len(whitespace)
+    width = 0
+    for char in whitespace:
+        if char == "\t":
+            width += _MD_TAB_WIDTH - (width % _MD_TAB_WIDTH)
+        else:
+            width += 1
+    return width
+
+
+def _leading_indent(line: str) -> tuple[int, int]:
+    """Return the indent width of ``line`` and the index of its first non-indent."""
+    index = len(line) - len(line.lstrip(" \t"))
+    return _indent_width(line[:index]), index
+
+
+def _fence_open(line: str, *, list_open: bool) -> tuple[str, int] | None:
+    """Return the fence character and length when ``line`` opens a fence."""
+    match = _FENCE_LINE.match(line)
+    if match is None:
+        return None
+    indent, _ = _leading_indent(line)
+    if indent >= _MD_NEST_INDENT and not list_open:
+        return None
+    fence = match.group("fence")
+    if fence[0] == "`" and "`" in match.group("info"):
+        return None
+    return fence[0], len(fence)
+
+
+def _fence_close(line: str, fence_char: str, fence_len: int) -> bool:
+    """Whether ``line`` closes a fence opened with ``fence_char * fence_len``."""
+    match = _FENCE_LINE.match(line)
+    if match is None:
+        return False
+    fence = match.group("fence")
+    return (
+        fence[0] == fence_char
+        and len(fence) >= fence_len
+        and match.group("info").strip() == ""
+    )
+
+
+def _rewrite_indent(line: str, new_indent: int, ending: str) -> str:
+    """Replace the leading indent of ``line`` with ``new_indent`` spaces."""
+    _, index = _leading_indent(line)
+    return (" " * new_indent) + line[index:] + ending
+
+
+def normalize_markdown_list_indentation(content: str) -> str:
+    """Re-indent nested Markdown lists to the 4-space width Python-Markdown needs.
+
+    Nested items indented by 2 or 3 spaces are moved to 4 spaces per level
+    so Confluence conversion keeps the nesting. Lists whose item indents
+    are already multiples of 4 are left unchanged. Fenced code, indented
+    code outside a list, and non-list paragraphs are copied through.
+
+    Args:
+        content: Markdown source.
+
+    Returns:
+        Markdown with nested list indentation expanded where needed.
+    """
+    lines = content.splitlines(keepends=True)
+    result: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+
+    list_original: list[str] = []
+    list_rewritten: list[str] = []
+    list_open = False
+    list_needs_rewrite = False
+    # (original indent, rewritten indent) of each open list level.
+    stack: list[tuple[int, int]] = []
+
+    def flush_list() -> None:
+        nonlocal list_open, list_needs_rewrite, stack
+        if list_original:
+            result.extend(list_rewritten if list_needs_rewrite else list_original)
+        list_original.clear()
+        list_rewritten.clear()
+        list_open = False
+        list_needs_rewrite = False
+        stack = []
+
+    def emit_list_line(original: str, rewritten: str) -> None:
+        list_original.append(original)
+        list_rewritten.append(rewritten)
+
+    for raw in lines:
+        line, ending = _split_line_ending(raw)
+
+        if fence_char is not None:
+            if list_open:
+                emit_list_line(raw, raw)
+            else:
+                result.append(raw)
+            if _fence_close(line, fence_char, fence_len):
+                fence_char = None
+                fence_len = 0
+            continue
+
+        opened = _fence_open(line, list_open=list_open)
+        if opened is not None:
+            fence_char, fence_len = opened
+            if list_open:
+                emit_list_line(raw, raw)
+            else:
+                flush_list()
+                result.append(raw)
+            continue
+
+        if not line.strip():
+            if list_open:
+                emit_list_line(raw, raw)
+            else:
+                result.append(raw)
+            continue
+
+        item = _LIST_ITEM.match(line)
+        if item is not None:
+            item_indent = _indent_width(item.group("indent"))
+            if not list_open:
+                if item_indent >= _MD_NEST_INDENT:
+                    result.append(raw)
+                    continue
+                list_open = True
+                stack = [(item_indent, 0)]
+                new_indent = 0
+            else:
+                while stack:
+                    parent_indent = stack[-1][0]
+                    if item_indent >= parent_indent + _MD_NEST_STEP:
+                        break
+                    if item_indent >= parent_indent:
+                        break
+                    stack.pop()
+                if not stack:
+                    stack = [(item_indent, 0)]
+                    new_indent = 0
+                elif item_indent >= stack[-1][0] + _MD_NEST_STEP:
+                    new_indent = stack[-1][1] + _MD_NEST_INDENT
+                    stack.append((item_indent, new_indent))
+                else:
+                    new_indent = stack[-1][1]
+                    stack[-1] = (item_indent, new_indent)
+            if item_indent % _MD_NEST_INDENT != 0:
+                list_needs_rewrite = True
+            rewritten = (
+                raw
+                if new_indent == item_indent
+                else _rewrite_indent(line, new_indent, ending)
+            )
+            emit_list_line(raw, rewritten)
+            continue
+
+        indent, _ = _leading_indent(line)
+        if list_open and indent > 0:
+            orig_item, new_item = stack[-1]
+            if indent >= orig_item:
+                shifted = indent + (new_item - orig_item)
+                rewritten = (
+                    raw
+                    if shifted == indent
+                    else _rewrite_indent(line, max(shifted, 0), ending)
+                )
+                emit_list_line(raw, rewritten)
+                continue
+            emit_list_line(raw, raw)
+            continue
+
+        flush_list()
+        result.append(raw)
+
+    flush_list()
+    return "".join(result)
 
 
 class ConfluencePreprocessor(BasePreprocessor):
@@ -1192,6 +1478,7 @@ class ConfluencePreprocessor(BasePreprocessor):
             Confluence storage format (XHTML) string
         """
         try:
+            markdown_content = normalize_markdown_list_indentation(markdown_content)
             # First convert markdown to HTML
             html_content = self._fix_attachment_images(
                 markdown_to_html(markdown_content)
@@ -1215,7 +1502,14 @@ class ConfluencePreprocessor(BasePreprocessor):
                     r"\1&#32;",
                     html_content,
                 )
-                root = elements_from_strings([html_content])
+                try:
+                    root = elements_from_strings([html_content])
+                except ParseError:
+                    # Raw void tags such as <br> (common in table cells) are
+                    # not well-formed XML. Self-close them and parse again;
+                    # well-formed input is never rewritten.
+                    html_content = _self_close_void_tags(html_content)
+                    root = elements_from_strings([html_content])
                 # md2conf strips trailing whitespace. Python-Markdown already
                 # removed the fence newline, so protect any further blank lines
                 # and the newline needed before the closing fence on readback.
@@ -1309,9 +1603,13 @@ class ConfluencePreprocessor(BasePreprocessor):
     @classmethod
     def _get_task_list_marker_prefix(cls, html_content: str) -> str:
         """Return a private-use marker sequence absent from the HTML."""
+        source = html.unescape(html_content)
         marker_prefix = cls._TASK_MARKER_PREFIX
-        while marker_prefix in html_content:
-            marker_prefix += cls._TASK_MARKER_PREFIX
+        # Each digit eliminates at least half the collisions, even on long runs.
+        while marker_prefix in source:
+            marker_prefix += min(
+                "01", key=lambda digit: source.count(marker_prefix + digit)
+            )
         return marker_prefix
 
     @classmethod
@@ -1327,7 +1625,9 @@ class ConfluencePreprocessor(BasePreprocessor):
     @staticmethod
     def _normalize_task_list_bodies(storage_html: str) -> str:
         """Match legacy task-body whitespace after md2conf 0.6 conversion."""
-        return re.sub(r"(<ac:task-body>)[ \t]+", r"\1", storage_html)
+        return re.sub(
+            _CDATA + r"|(<ac:task-body>)[ \t]+", lambda m: m[1] or m[0], storage_html
+        )
 
     @classmethod
     def _apply_task_lists(cls, storage_html: str) -> str:
@@ -1434,15 +1734,17 @@ class ConfluencePreprocessor(BasePreprocessor):
         layout = cls._TABLE_LAYOUTS.get(table_layout, "default")
         attrs = f'data-table-width="{width}" data-layout="{layout}"'
 
-        def _replace_table_tag(m: re.Match) -> str:
+        def _replace_table_tag(m: re.Match[str]) -> str:
             tag = m.group(0)
+            if tag.startswith("<!"):
+                return tag
             # Strip any existing data-table-width / data-layout attributes first
             tag = re.sub(r'\s*data-table-width="[^"]*"', "", tag)
             tag = re.sub(r'\s*data-layout="[^"]*"', "", tag)
             # Inject new attributes after <table
             return re.sub(r"^<table", f"<table {attrs}", tag)
 
-        return re.sub(r"<table\b[^>]*>", _replace_table_tag, storage_html)
+        return re.sub(_CDATA + r"|<table\b[^<>]*>", _replace_table_tag, storage_html)
 
     @staticmethod
     def _is_attachment_image_source(src: str) -> bool:

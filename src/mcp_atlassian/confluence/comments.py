@@ -268,12 +268,15 @@ class CommentsMixin(ConfluenceClient):
             return self._process_comment_response(response, space_key)
 
         except requests.RequestException as e:
+            self._raise_for_auth_error(e)
             logger.error(f"Network error when adding comment: {str(e)}")
             return None
         except (ValueError, TypeError, KeyError) as e:
+            self._raise_for_auth_error(e)
             logger.error(f"Error processing comment data: {str(e)}")
             return None
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
+            self._raise_for_auth_error(e)
             logger.error(f"Unexpected error adding comment: {str(e)}")
             logger.debug("Full exception details for adding comment:", exc_info=True)
             return None
@@ -351,7 +354,6 @@ class CommentsMixin(ConfluenceClient):
                     # Keep replies in the inline thread instead of the footer
                     data["extensions"] = {"location": "inline"}
                 response = self.confluence.post("rest/api/content/", data=data)
-                space_key = ""
 
             if not response:
                 logger.error("Failed to reply to comment: empty response")
@@ -360,12 +362,15 @@ class CommentsMixin(ConfluenceClient):
             return self._process_comment_response(response, space_key)
 
         except requests.RequestException as e:
+            self._raise_for_auth_error(e)
             logger.error(f"Network error when replying to comment: {str(e)}")
             return None
         except (ValueError, TypeError, KeyError) as e:
+            self._raise_for_auth_error(e)
             logger.error(f"Error processing reply data: {str(e)}")
             return None
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
+            self._raise_for_auth_error(e)
             logger.error(f"Unexpected error replying to comment: {str(e)}")
             logger.debug("Full exception details for comment reply:", exc_info=True)
             return None
@@ -405,7 +410,8 @@ class CommentsMixin(ConfluenceClient):
                 if page_id:
                     return page_id
 
-        raise ValueError(f"Could not resolve page for parent comment {comment_id}")
+        msg = f"Could not resolve page for parent comment {comment_id}"
+        raise ValueError(msg)
 
     def get_inline_comments(
         self, page_id: str, *, return_markdown: bool = True
@@ -484,12 +490,15 @@ class CommentsMixin(ConfluenceClient):
             logger.error(f"Missing key in inline comment data: {str(e)}")
             return []
         except requests.RequestException as e:
+            self._raise_for_auth_error(e)
             logger.error(f"Network error when fetching inline comments: {str(e)}")
             return []
         except (ValueError, TypeError) as e:
+            self._raise_for_auth_error(e)
             logger.error(f"Error processing inline comment data: {str(e)}")
             return []
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
+            self._raise_for_auth_error(e)
             logger.error(f"Unexpected error fetching inline comments: {str(e)}")
             logger.debug("Full exception details for inline comments:", exc_info=True)
             return []
@@ -591,12 +600,15 @@ class CommentsMixin(ConfluenceClient):
             return self._process_comment_response(response, space_key)
 
         except requests.RequestException as e:
+            self._raise_for_auth_error(e)
             logger.error(f"Network error when adding inline comment: {str(e)}")
             return None
         except (ValueError, TypeError, KeyError) as e:
+            self._raise_for_auth_error(e)
             logger.error(f"Error processing inline comment data: {str(e)}")
             return None
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
+            self._raise_for_auth_error(e)
             logger.error(f"Unexpected error adding inline comment: {str(e)}")
             logger.debug(
                 "Full exception details for adding inline comment:",

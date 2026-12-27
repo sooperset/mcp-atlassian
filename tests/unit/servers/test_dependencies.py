@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from requests import Response, Session
 from starlette.datastructures import Headers
 
 from mcp_atlassian.confluence import ConfluenceConfig, ConfluenceFetcher
@@ -199,6 +200,20 @@ def _assert_config_attributes(
         assert config.oauth_config is None
 
 
+def _assert_current_user_url(config: ConfluenceConfig, expected_base: str) -> None:
+    response = Response()
+    response.status_code = 200
+    response._content = b'{"accountId":"example"}'
+    with patch.object(Session, "send", return_value=response) as send:
+        fetcher = ConfluenceFetcher(config=config)
+        try:
+            assert fetcher.get_current_user_info()["accountId"] == "example"
+            request = send.call_args.args[0]
+            assert request.url == f"{expected_base}/rest/api/user/current"
+        finally:
+            fetcher.close()
+
+
 class TestCreateUserConfigForFetcher:
     """Tests for _create_user_config_for_fetcher function."""
 
@@ -237,6 +252,33 @@ class TestCreateUserConfigForFetcher:
             assert result.projects_filter == ["TEST"]
         else:
             assert result.spaces_filter == ["TEST"]
+
+    @pytest.mark.parametrize(
+        ("tenant", "expected_base"),
+        [
+            ("cloud-site", "https://api.atlassian.com/ex/confluence/cloud-site/wiki"),
+            (None, "https://docs.example.org/team"),
+        ],
+    )
+    def test_current_user_oauth_request_url(
+        self, tenant: str | None, expected_base: str
+    ) -> None:
+        """Check the final v1 request URL for gateway and self-hosted sites."""
+        site = "https://docs.example.org/team"
+        oauth = BYOAccessTokenOAuthConfig(
+            access_token="test-only",
+            cloud_id=tenant,
+            base_url=None if tenant else site,
+        )
+        config = ConfluenceConfig(url=site, auth_type="oauth", oauth_config=oauth)
+        _assert_current_user_url(config, expected_base)
+
+    def test_current_user_site_request_url(self) -> None:
+        site = "https://team.atlassian.net"
+        config = ConfluenceConfig(
+            url=site, auth_type="basic", username="demo", api_token="test"
+        )
+        _assert_current_user_url(config, f"{site}/wiki")
 
     def test_oauth_auth_type_minimal_config_success(self):
         """Test OAuth auth type with minimal base config (user-provided tokens mode)."""
@@ -375,6 +417,71 @@ class TestCreateUserConfigForFetcher:
         assert result_config.oauth_config.scope == ""
         assert result_config.oauth_config.cloud_id == expected_cloud_id
         assert result_config.oauth_config.base_url == expected_base_url
+
+    @pytest.mark.parametrize("service", [JiraConfig, ConfluenceConfig])
+    def test_cloud_request_does_not_change_dc_defaults(
+        self, service: type[JiraConfig] | type[ConfluenceConfig]
+    ) -> None:
+        """A Cloud request and the next DC request have distinct destinations."""
+        site = "https://intranet.example.org"
+        defaults = service(
+            url=site,
+            auth_type="oauth",
+            oauth_config=OAuthConfig("", "", "", "", base_url=site),
+            custom_headers={"X-Local": "dc-only"},
+            passthrough_headers=["X-Gateway"],
+            ssl_verify=False,
+            client_cert="local.pem",
+            client_key="local.key",
+            client_key_password="test-only",
+            timeout=42,
+        )
+        credentials = {"oauth_access_token": "request-token"}
+        cloud = _create_user_config_for_fetcher(
+            defaults, "oauth", credentials, cloud_id="tenant-one"
+        )
+        local = _create_user_config_for_fetcher(defaults, "oauth", credentials)
+
+        assert cloud.is_cloud
+        assert local.url == defaults.url == site
+        if isinstance(cloud, JiraConfig):
+            assert cloud.url == "https://api.atlassian.com/ex/jira/tenant-one"
+        else:
+            assert cloud.url == ""
+        assert _validation_cache_scope(cloud) == "cloud-oauth\x00tenant-one"
+        assert cloud.oauth_config is not None and cloud.oauth_config.base_url is None
+        assert cloud.custom_headers is None and not cloud.passthrough_headers
+        assert cloud.ssl_verify and cloud.client_cert is None
+        assert cloud.client_key is None and cloud.client_key_password is None
+        assert local.client_key == "local.key"
+        assert local.client_key_password == "test-only"
+        assert cloud.timeout == local.timeout == 42
+        assert not local.is_cloud
+        assert _validation_cache_scope(local) == f"dc-oauth\x00{site}"
+        assert local.custom_headers == {"X-Local": "dc-only"}
+        assert not local.ssl_verify and local.client_cert == "local.pem"
+
+    @pytest.mark.parametrize("service", [JiraConfig, ConfluenceConfig])
+    def test_operator_cloud_id_applies_to_user_basic_auth_only(self, service):
+        """Per-request Basic auth uses the gateway. A PAT needs the site URL."""
+        site = "https://company.atlassian.net"
+        base = service(url=site, auth_type="basic", cloud_id="cloud-1")
+        basic_credentials = {"user_email": "a@example.com", "api_token": "t"}
+        pat_credentials = {"personal_access_token": "pat"}
+
+        basic = _create_user_config_for_fetcher(base, "basic", basic_credentials)
+        pat = _create_user_config_for_fetcher(base, "pat", pat_credentials)
+
+        assert basic.api_url.startswith("https://api.atlassian.com/ex/")
+        assert basic.url == pat.url == pat.api_url == site
+        assert _validation_cache_scope(basic) == f"gateway\x00{basic.api_url}"
+        assert _validation_cache_scope(pat) == f"url\x00{site}"
+        with pytest.raises(ValueError, match="_URL is required"):
+            _create_user_config_for_fetcher(
+                service(url="", auth_type="basic", cloud_id="cloud-1"),
+                "pat",
+                pat_credentials,
+            )
 
     def test_multi_tenant_config_isolation(self):
         """Test that user configs are completely isolated from each other."""
@@ -3401,6 +3508,7 @@ _HEADER_PAT_NOT_COPIED: dict[str, str] = {
     "api_token": "caller credential",
     "personal_token": "caller credential, from the request header",
     "oauth_config": "caller credential",
+    "cloud_id": "names the operator's site; header PATs go to the request's URL",
     "custom_headers": "instance secrets; never sent to a request-chosen URL",
     "client_cert": "operator mTLS identity; never sent to a request-chosen URL",
     "client_key": "operator mTLS identity; never sent to a request-chosen URL",

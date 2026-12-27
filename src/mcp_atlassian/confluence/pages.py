@@ -200,6 +200,14 @@ class PagesMixin(ConfluenceClient):
         if "body" in expand:
             return self._enrich_v2_child_pages_with_content(v2_adapter, child_items)
 
+        try:
+            v2_adapter.enrich_child_summaries(child_items)
+        except (HTTPError, requests.Timeout, requests.ConnectionError) as exc:
+            if isinstance(exc, HTTPError) and (
+                exc.response is None or exc.response.status_code < 500
+            ):
+                raise
+            logger.warning("Returning child listing without extra metadata: %s", exc)
         return child_items
 
     def _enrich_v2_child_pages_with_content(
@@ -1343,6 +1351,7 @@ class PagesMixin(ConfluenceClient):
             return page_models
 
         except Exception as e:
+            self._raise_for_auth_error(e)
             logger.error(f"Error fetching child pages for page {page_id}: {str(e)}")
             logger.debug("Full exception details:", exc_info=True)
             raise
@@ -1556,6 +1565,8 @@ class PagesMixin(ConfluenceClient):
 
                 # Check if we got a response object
                 if isinstance(response, requests.Response):
+                    if response.status_code in (401, 403):
+                        response.raise_for_status()
                     # Check if status code indicates success (2xx)
                     success = 200 <= response.status_code < 300
                     logger.debug(
@@ -1570,6 +1581,7 @@ class PagesMixin(ConfluenceClient):
                 return True
 
         except Exception as e:
+            self._raise_for_auth_error(e)
             logger.error(f"Error deleting page {page_id}: {str(e)}")
             raise Exception(f"Failed to delete page {page_id}: {str(e)}") from e
 

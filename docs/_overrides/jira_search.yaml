@@ -1,12 +1,9 @@
 example: |
-  {"jql": "project = PROJ AND status = 'In Progress' ORDER BY updated DESC", "limit": 20}
+  {"jql": "project = PROJ AND status = 'In Progress' ORDER BY updated DESC, key ASC", "limit": 20}
 tips: |
-  Always use `ORDER BY` for deterministic results. Use `fields` parameter to limit returned data for faster queries. Every issue in the response includes `browse_url`, a direct link to that issue in the Jira web UI.
-
-  Set `use_display_names: true` to get human-readable keys for custom fields instead of opaque IDs like `customfield_XXXXX`. If a display name conflicts with another output key, that custom field keeps its raw ID so no value is lost.
-
-  Cloud supports cursor-based pagination via `page_token` for deterministic results across large datasets. Continue by passing the response's `next_page_token` back as `page_token`; Server/DC uses `start_at` instead.
-
-  The `environment` system field is returned (as plain text; Cloud ADF is converted) when you request it via `fields`, for example `fields: "summary,environment"` or `fields: "*all"`. It is not part of the default field set and is omitted when empty.
-platform_notes: |
-  Some JQL functions (e.g., `issueHistory()`) are Cloud-only.
+  Keep the same sort order across pages. Pass `next_page_token` as `page_token` on Cloud. On Server/Data Center advance `start_at` by the number returned, up to 50 per call. See [JQL examples](/docs/guides/jql-guide).
+parameters:
+  projects_filter: "Comma-separated project keys. This can only narrow `JIRA_PROJECTS_FILTER`. An empty value keeps the server filter."
+  limit: "Number of issues to return (minimum 1, default 10). The server can cap this with `ATLASSIAN_MAX_PAGINATION_LIMIT`."
+  start_at: "Zero-based offset on Server/Data Center. Use `page_token` on Cloud."
+  jql: "Jira Query Language expression, such as `project = PROJ AND assignee = currentUser()`."

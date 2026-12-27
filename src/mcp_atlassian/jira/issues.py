@@ -7,7 +7,7 @@ from collections import defaultdict
 from typing import Any
 
 from requests.exceptions import ConnectionError as RequestsConnectionError
-from requests.exceptions import HTTPError
+from requests.exceptions import HTTPError, RequestException
 
 from ..exceptions import MCPAtlassianAuthenticationError, ScopeViolationError
 from ..models.jira import JiraIssue
@@ -162,14 +162,6 @@ class IssuesMixin(
                     ):
                         additional_fields.append("rendered")
 
-                # Add appropriate fields based on properties parameter
-                if (
-                    properties
-                    and "properties" not in default_fields_list
-                    and "properties" not in additional_fields
-                ):
-                    additional_fields.append("properties")
-
                 comment_limit_int = self._normalize_comment_limit(comment_limit)
                 if (
                     (comment_limit_int is None or comment_limit_int > 0)
@@ -240,13 +232,14 @@ class IssuesMixin(
             if "comment" in fields_data and isinstance(fields_data["comment"], dict):
                 comments_list = fields_data["comment"].get("comments", [])
                 if isinstance(comments_list, list):
+                    clean_comment = self._comment_cleaner()
                     for comment in comments_list:
                         if isinstance(comment, dict) and "body" in comment:
                             raw_body = comment["body"]
                             # Only clean string bodies (wiki markup/HTML)
                             # Dict bodies (ADF) are handled by the model
                             if isinstance(raw_body, str) and raw_body:
-                                comment["body"] = self._clean_text(raw_body)
+                                comment["body"] = clean_comment(raw_body)
 
             # An epic outside the allowlist is neither fetched nor returned.
             self._drop_out_of_scope_epic_link(fields_data)
@@ -321,7 +314,7 @@ class IssuesMixin(
                 raise
         except RequestsConnectionError as e:
             error_msg = (
-                f"Could not connect to Jira at {self.config.url}. "
+                f"Could not connect to Jira at {self.config.api_url}. "
                 "Check that JIRA_URL is correct and the instance is reachable."
             )
             logger.error(error_msg)
@@ -718,21 +711,7 @@ class IssuesMixin(
                     msg = f"Could not resolve assignee: {e}"
                     raise ValueError(msg) from e
 
-            # Add components if provided
-            if components:
-                if isinstance(components, list):
-                    # Names become {"name": ...}; {"id"} / {"name"} objects are
-                    # kept. None, blank names and other items are skipped.
-                    valid_components: list[dict[str, Any]] = []
-                    for comp in components:
-                        if isinstance(comp, str) and comp.strip():
-                            valid_components.append({"name": comp.strip()})
-                        elif isinstance(comp, dict) and (
-                            "id" in comp or "name" in comp
-                        ):
-                            valid_components.append(comp)
-                    if valid_components:
-                        fields["components"] = valid_components
+            self._add_create_components(fields, components)
 
             # Resolve epic link aliases (epicKey, epic_link, etc.) before
             # kwargs_copy so the alias is not double-processed.
@@ -746,12 +725,7 @@ class IssuesMixin(
             if self._is_epic_issue_type(issue_type):
                 self._prepare_epic_fields(fields, summary, kwargs)
 
-            # Prepare parent field if this is a subtask
-            if issue_type.lower() == "subtask" or issue_type.lower() == "sub-task":
-                self._prepare_parent_fields(fields, kwargs)
-            # Allow parent field for all issue types when explicitly provided
-            elif "parent" in kwargs:
-                self._prepare_parent_fields(fields, kwargs)
+            self._prepare_parent_fields(fields, kwargs)
 
             # Process **kwargs using the dynamic field map
             self._process_additional_fields(fields, kwargs_copy)
@@ -963,6 +937,20 @@ class IssuesMixin(
             raise ValueError("Project key is required for epic preparation")
         self.prepare_epic_fields(fields, summary, kwargs, project_key)
 
+    @staticmethod
+    def _add_create_components(fields: dict[str, Any], components: object) -> None:
+        """Accept the same component names and IDs for single and bulk creates."""
+        if not isinstance(components, list):
+            return
+        valid = []
+        for comp in components:
+            if isinstance(comp, str) and comp.strip():
+                valid.append({"name": comp.strip()})
+            elif isinstance(comp, dict) and ("id" in comp or "name" in comp):
+                valid.append(comp)
+        if valid:
+            fields["components"] = valid
+
     def _prepare_parent_fields(
         self, fields: dict[str, Any], kwargs: dict[str, Any]
     ) -> None:
@@ -977,18 +965,14 @@ class IssuesMixin(
             ValueError: If parent issue key is not specified for a subtask
         """
         if "parent" in kwargs:
-            parent_key = kwargs.get("parent")
+            parent_key = kwargs.pop("parent")
             if parent_key:
                 fields["parent"] = {"key": parent_key}
-            # Remove parent from kwargs to avoid double processing
-            kwargs.pop("parent", None)
-        elif "issuetype" in fields and fields["issuetype"]["name"].lower() in (
-            "subtask",
-            "sub-task",
-        ):
-            # Only raise error if issue type is subtask and parent is missing
+            return
+        issue_type = fields.get("issuetype", {}).get("name", "")
+        if self._normalize_issue_type_name(issue_type) == "subtask":
             raise ValueError(
-                "Issue type is a sub-task but parent issue key or id not specified. Please provide a 'parent' parameter with the parent issue key."
+                "Issue type is a sub-task. Please provide a 'parent' issue key."
             )
 
     def _prepare_epic_link_fields(
@@ -1004,15 +988,17 @@ class IssuesMixin(
 
         Args:
             fields: The issue fields dict (mutated in place).
-            kwargs: Caller-provided keyword arguments (matched alias is popped).
+            kwargs: Caller-provided keyword arguments (every alias is popped;
+                the first one with a value is used).
         """
         epic_key_value = None
         matched_alias = None
         for key in list(kwargs.keys()):
             if key.lower() in _EPIC_LINK_ALIASES:
-                epic_key_value = kwargs.pop(key)
-                matched_alias = key
-                break
+                value = kwargs.pop(key)
+                if not epic_key_value:
+                    epic_key_value = value
+                    matched_alias = key
 
         if not epic_key_value:
             return
@@ -1083,7 +1069,11 @@ class IssuesMixin(
             fields["assignee"] = {"name": assignee}
 
     def _process_additional_fields(
-        self, fields: dict[str, Any], kwargs: dict[str, Any]
+        self,
+        fields: dict[str, Any],
+        kwargs: dict[str, Any],
+        *,
+        raise_errors: bool = False,
     ) -> None:
         """
         Processes keyword arguments to add standard or custom fields to the issue fields dictionary.
@@ -1092,12 +1082,28 @@ class IssuesMixin(
         Args:
             fields: The fields dictionary to update
             kwargs: Additional fields provided via **kwargs
+            raise_errors: When True, a field that is unknown or has an unusable
+                value raises instead of being skipped with a warning, and so
+                does a field list that cannot be loaded.
+
+        Raises:
+            ValueError: If raise_errors is True and a field is unknown or has an
+                unusable value
+            Exception: If raise_errors is True and Jira's field list cannot be
+                loaded
         """
-        # Ensure field map is loaded/cached
-        field_map = (
-            self._generate_field_map()
-        )  # Ensure map is ready (method from FieldsMixin)
+        try:
+            field_map = self._generate_field_map(raise_errors=raise_errors)
+        except RequestsConnectionError as exc:
+            names = ", ".join(kwargs)
+            msg = f"Cannot set {names} without Jira field definitions: {exc}"
+            raise ValueError(msg) from exc
         if not field_map:
+            if raise_errors:
+                names = ", ".join(f"'{key}'" for key in kwargs)
+                raise ValueError(
+                    f"Could not set field {names}: Jira returned no fields."
+                )
             logger.error(
                 "Could not generate field map. Cannot process additional fields."
             )
@@ -1159,6 +1165,19 @@ class IssuesMixin(
                 formatted_value = self._format_field_value_for_write(
                     api_field_id, value, field_definition
                 )
+                # Formatters drop list items they cannot use. Sending only the
+                # rest would lose those items, or clear the field if none is left.
+                items_dropped = (
+                    isinstance(value, list)
+                    and isinstance(formatted_value, list)
+                    and len(formatted_value) < len(value)
+                )
+                if raise_errors and (formatted_value is None or items_dropped):
+                    raise ValueError(
+                        f"Could not set field '{key}': its value has the wrong "
+                        "format or names an unknown user. Use a name, a list of "
+                        "names for components and versions, or YYYY-MM-DD for dates."
+                    )
                 if formatted_value is not None:  # Only add if formatting didn't fail
                     fields[api_field_id] = formatted_value
                     logger.debug(
@@ -1169,7 +1188,12 @@ class IssuesMixin(
                         f"Skipping field '{key}' due to formatting error or invalid value."
                     )
             else:
-                # 4. Unrecognized key - log a warning and skip
+                # 4. Unrecognized key - raise, or log a warning and skip
+                if raise_errors:
+                    raise ValueError(
+                        f"Could not set field '{key}': no Jira field has this name "
+                        "or ID. Use jira_search_fields to find the right one."
+                    )
                 logger.warning(
                     f"Ignoring unrecognized field '{key}' passed via kwargs."
                 )
@@ -1299,7 +1323,8 @@ class IssuesMixin(
             JiraIssue model representing the updated issue
 
         Raises:
-            Exception: If there is an error updating the issue
+            Exception: If there is an error updating the issue, or a field is
+                unknown or has an unusable value (then no field is updated)
         """
         try:
             # Validate required fields
@@ -1307,7 +1332,7 @@ class IssuesMixin(
                 raise ValueError("Issue key is required")
 
             return_fields_param = self._normalize_return_fields(return_fields)
-            update_fields = fields or {}
+            update_fields = dict(fields or {})
             attachments_result = None
             preserve_description_media = False
 
@@ -1337,17 +1362,9 @@ class IssuesMixin(
             # Process kwargs
             for key, value in kwargs_mutable.items():
                 if key == "status":
-                    # Status changes are handled separately via transitions
-                    # Add status to fields so _update_issue_with_status can find it
                     update_fields["status"] = value
-                    return self._update_issue_with_status(
-                        issue_key, update_fields, return_fields=return_fields
-                    )
-
                 elif key in ("attachments", "attachments_base64"):
                     # Handled separately - they're not part of fields update.
-                    # Note both are skipped entirely when a "status" kwarg
-                    # returns above via _update_issue_with_status.
                     if not value or not isinstance(value, list | tuple):
                         logger.warning(f"Invalid {key} value: {value}")
 
@@ -1386,8 +1403,9 @@ class IssuesMixin(
                     elif isinstance(value, str) and value:
                         update_fields["parent"] = {"key": value}
                     else:
-                        logger.warning(
-                            f"Invalid parent value for issue {issue_key}: {value}"
+                        raise ValueError(
+                            "Could not update parent: use an issue key such as "
+                            '"PROJ-123" or {"key": "PROJ-123"}.'
                         )
                 elif key == "description":
                     # Handle description with markdown conversion
@@ -1396,14 +1414,20 @@ class IssuesMixin(
                     )
                     update_fields["description"] = self._markdown_to_jira(value)
                 else:
-                    # Process regular fields using _process_additional_fields
-                    # Create a temporary dict with just this field
-                    field_kwargs = {key: value}
-                    self._process_additional_fields(update_fields, field_kwargs)
+                    self._process_additional_fields(
+                        update_fields, {key: value}, raise_errors=True
+                    )
+
+            # Resolve the transition before writing any of the other fields.
+            status = update_fields.pop("status", None)
+            if update_fields:
+                self.ensure_issue_relations_allowed(update_fields)
+            transition_id = (
+                self._resolve_status_transition(issue_key, status) if status else None
+            )
 
             # Update the issue fields (use v3 API on Cloud for any ADF field)
             if update_fields:
-                self.ensure_issue_relations_allowed(update_fields)
                 has_adf = self._contains_adf_document(update_fields)
                 if has_adf and self.config.is_cloud:
                     if preserve_description_media:
@@ -1422,6 +1446,19 @@ class IssuesMixin(
                         issue_key=path_segment(issue_key),
                         update={"fields": update_fields},
                     )
+
+            if transition_id is not None:
+                try:
+                    self.jira.set_issue_status_by_transition_id(
+                        issue_key=path_segment(issue_key), transition_id=transition_id
+                    )
+                except RequestException as exc:
+                    if not update_fields:
+                        raise
+                    message = (
+                        f"Jira accepted the field update but transition failed: {exc}"
+                    )
+                    raise ValueError(message) from exc
 
             # Handle attachments if provided
             if "attachments" in kwargs and kwargs["attachments"]:
@@ -1569,56 +1606,8 @@ class IssuesMixin(
             logger.error(f"Error assigning issue {issue_key}: {error_msg}")
             raise ValueError(f"Failed to assign issue {issue_key}: {error_msg}") from e
 
-    def _update_issue_with_status(
-        self,
-        issue_key: str,
-        fields: dict[str, Any],
-        return_fields: str | list[str] | tuple[str, ...] | set[str] | None = None,
-    ) -> JiraIssue:
-        """
-        Update an issue with a status change.
-
-        Args:
-            issue_key: The key of the issue to update
-            fields: Dictionary of fields to update
-            return_fields: Fields to include on the issue returned after the
-                update (comma-separated string, collection, or ``"*all"``).
-                None lets the API return its default field set.
-
-        Returns:
-            JiraIssue model representing the updated issue
-
-        Raises:
-            Exception: If there is an error updating the issue
-        """
-        return_fields_param = self._normalize_return_fields(return_fields)
-
-        # Extract status from fields and remove it for the standard update
-        status = fields.pop("status", None)
-
-        # First update any fields if needed
-        if fields:
-            self.ensure_issue_relations_allowed(fields)
-            self.jira.update_issue(
-                issue_key=path_segment(issue_key), update={"fields": fields}
-            )
-
-        # If no status change is requested, return the issue
-        if not status:
-            issue_data = self.jira.get_issue(
-                path_segment(issue_key), fields=return_fields_param
-            )
-            if not isinstance(issue_data, dict):
-                msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
-                logger.error(msg)
-                raise TypeError(msg)
-            return JiraIssue.from_api_response(
-                issue_data,
-                requested_fields=return_fields_param,
-                **output_scope_kwargs(self),
-            )
-
-        # Get available transitions (uses TransitionsMixin's normalized implementation)
+    def _resolve_status_transition(self, issue_key: str, status: object) -> int | str:
+        """Find the transition ID for a requested status or workflow action."""
         transitions = self.get_available_transitions(issue_key)  # type: ignore[attr-defined]
 
         # Extract status name or ID depending on what we received
@@ -1676,6 +1665,17 @@ class IssuesMixin(
                 logger.info(f"Using direct transition ID {transition_id}")
                 break
 
+        # A caller may use the workflow action shown in the list of options.
+        # Only fall back to an unambiguous action after checking all targets.
+        if not transition_id and isinstance(status_name, str) and status_name:
+            action_ids = [
+                action.get("id")
+                for action in transitions
+                if str(action.get("name") or "").casefold() == status_name.casefold()
+            ]
+            if len(action_ids) == 1:
+                transition_id = action_ids[0]
+
         if not transition_id:
             # Build list of available statuses from normalized transitions
             available_statuses = []
@@ -1698,30 +1698,8 @@ class IssuesMixin(
             logger.error(error_msg)
             raise ValueError(error_msg)
 
-        # Perform the transition
-        logger.info(f"Performing transition with ID {transition_id}")
-        self.jira.set_issue_status_by_transition_id(
-            issue_key=path_segment(issue_key),
-            transition_id=(
-                int(transition_id)
-                if isinstance(transition_id, str) and transition_id.isdigit()
-                else transition_id
-            ),
-        )
-
-        # Get the updated issue data
-        issue_data = self.jira.get_issue(
-            path_segment(issue_key), fields=return_fields_param
-        )
-        if not isinstance(issue_data, dict):
-            msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
-            logger.error(msg)
-            raise TypeError(msg)
-        return JiraIssue.from_api_response(
-            issue_data,
-            requested_fields=return_fields_param,
-            **output_scope_kwargs(self),
-        )
+        selected_id = str(transition_id)
+        return int(selected_id) if selected_id.isdigit() else selected_id
 
     def delete_issue(self, issue_key: str) -> bool:
         """
@@ -2033,6 +2011,41 @@ class IssuesMixin(
             logger.error(f"Error transitioning issue {issue_key}: {str(e)}")
             raise
 
+    @staticmethod
+    def _batch_issue_input(item: object) -> dict[str, Any]:
+        """Flatten one batch item without modifying the caller's data."""
+        if not isinstance(item, dict):
+            raise ValueError("Each batch item must be an object.")
+        values = item.copy()
+        extra = values.pop("additional_fields", None)
+        if isinstance(extra, str):
+            try:
+                extra = json.loads(extra) if extra.strip() else {}
+            except json.JSONDecodeError as exc:
+                raise ValueError("additional_fields is not valid JSON.") from exc
+        elif extra is None:
+            extra = {}
+        if not isinstance(extra, dict):
+            raise ValueError("additional_fields must contain a JSON object.")
+
+        # Compare parent keys after normalizing both input forms.
+        extras = extra.copy()
+        for source in (values, extras):
+            if "parent" in source:
+                parent = source["parent"]
+                key = parent.get("key") if isinstance(parent, dict) else parent
+                if not isinstance(key, str) or not key.strip():
+                    raise ValueError("A parent must specify an issue key.")
+                source["parent"] = key.strip()
+        if "project_key" in extras and "project_key" not in values:
+            raise ValueError("Provide project_key on the batch item.")
+        for name, value in extras.items():
+            if name in values and values[name] != value:
+                message = f"Conflicting values for {name} in the batch item."
+                raise ValueError(message)
+            values[name] = value
+        return values
+
     def batch_create_issues(
         self,
         issues: list[dict[str, Any]],
@@ -2047,7 +2060,10 @@ class IssuesMixin(
                 - issue_type (str): Type of issue
                 - description (str, optional): Issue description
                 - assignee (str, optional): Username of assignee
-                - components (list[str], optional): List of component names
+                - components (optional): List of names or component objects
+                - parent (optional): Parent key or an object containing the key
+                - additional_fields (optional): Object or JSON object string.
+                  Duplicate entries must agree with the top-level values.
                 - **kwargs: Additional fields specific to your Jira instance
             validate_only: If True, only validates the issues without creating them
 
@@ -2055,83 +2071,60 @@ class IssuesMixin(
             List of created JiraIssue objects
 
         Raises:
-            ValueError: If any required fields are missing or invalid
+            ValueError: If any required fields are missing or invalid, or if an
+                assignee cannot be resolved (no issue is created in that case)
             MCPAtlassianAuthenticationError: If authentication fails
         """
         if not issues:
             return []
 
-        # Prepare issues for bulk creation
+        # Reject the whole batch on a local error, including in the last row.
         issue_updates = []
-        for issue_data in issues:
-            try:
-                # Extract and validate required fields
-                project_key = issue_data.pop("project_key", None)
-                summary = issue_data.pop("summary", None)
-                issue_type = issue_data.pop("issue_type", None)
-                description = issue_data.pop("description", "")
-                assignee = issue_data.pop("assignee", None)
-                components = issue_data.pop("components", None)
+        unresolved_assignees: list[str] = []
+        for item in issues:
+            issue_data = self._batch_issue_input(item)
+            project_key = issue_data.pop("project_key", None)
+            summary = issue_data.pop("summary", None)
+            issue_type = issue_data.pop("issue_type", None)
+            if not all(
+                isinstance(value, str) and value.strip()
+                for value in (project_key, summary, issue_type)
+            ):
+                raise ValueError(
+                    "Missing required fields for issue. Provide project_key, "
+                    "summary and issue_type as non-empty strings."
+                )
 
-                # Validate required fields
-                if not all([project_key, summary, issue_type]):
-                    raise ValueError(
-                        f"Missing required fields for issue: {project_key=}, {summary=}, {issue_type=}"
-                    )
-
-                # Prepare fields dictionary
-                fields = {
-                    "project": {"key": project_key},
-                    "summary": summary,
-                    "issuetype": {"name": issue_type},
-                }
-
-                # Add optional fields
-                if description:
-                    fields["description"] = self._markdown_to_jira(description)
-
-                # Add assignee if provided
-                if assignee:
-                    try:
-                        # _get_account_id now returns the correct identifier (accountId for cloud, name for server)
-                        assignee_identifier = self._get_account_id(assignee)
-                        self._add_assignee_to_fields(fields, assignee_identifier)
-                    except ValueError as e:
-                        logger.warning(f"Could not assign issue: {str(e)}")
-
-                # Add components if provided
-                if components:
-                    if isinstance(components, list):
-                        valid_components = [
-                            comp_name.strip()
-                            for comp_name in components
-                            if isinstance(comp_name, str) and comp_name.strip()
-                        ]
-                        if valid_components:
-                            fields["components"] = [
-                                {"name": comp_name} for comp_name in valid_components
-                            ]
-
-                # Add any remaining custom fields
-                self._process_additional_fields(fields, issue_data)
-                self.ensure_issue_relations_allowed(fields)
-
-                if validate_only:
-                    # For validation, just log the issue that would be created
-                    logger.info(
-                        f"Validated issue creation: {project_key} - {summary} ({issue_type})"
-                    )
-                    continue
-
-                # Add to bulk creation list
+            fields: dict[str, Any] = {
+                "project": {"key": project_key},
+                "summary": summary,
+                "issuetype": {"name": issue_type},
+            }
+            self._prepare_parent_fields(fields, issue_data)
+            if description := issue_data.pop("description", None):
+                fields["description"] = self._markdown_to_jira(description)
+            if assignee := issue_data.pop("assignee", None):
+                try:
+                    identifier = self._get_account_id(assignee)
+                    self._add_assignee_to_fields(fields, identifier)
+                except ValueError as exc:
+                    unresolved_assignees.append(f"'{summary}': {exc}")
+            self._add_create_components(fields, issue_data.pop("components", None))
+            if issue_data:
+                self._process_additional_fields(fields, issue_data, raise_errors=True)
+            self.ensure_issue_relations_allowed(fields)
+            if not validate_only:
                 issue_updates.append({"fields": fields})
 
-            except ScopeViolationError:
-                raise
-            except Exception as e:
-                logger.error(f"Failed to prepare issue for creation: {str(e)}")
-                if not issue_updates:
-                    raise
+        # Same rule as create_issue and update_issue: an explicit assignee that
+        # cannot be resolved must fail loudly. Nothing has been sent to Jira yet,
+        # so the caller can fix the batch and retry without creating duplicates.
+        if unresolved_assignees:
+            msg = "Could not resolve assignee, no issues were created. " + "; ".join(
+                unresolved_assignees
+            )
+            logger.error(msg)
+            raise ValueError(msg)
 
         if validate_only:
             return []

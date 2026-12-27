@@ -169,3 +169,43 @@ async def test_enabled_read_tool_uses_public_call_path(
     assert not _is_error(allowed_call)
     get_jira_fetcher.assert_awaited_once()
     jira_fetcher.get_issue.assert_called_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("groups", [None, "", " , ", "all", "default"])
+@pytest.mark.parametrize("profile", [None, "compact"])
+async def test_optional_allowlist_survives_a_shorter_list(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    groups: str | None,
+    profile: str | None,
+) -> None:
+    """Only an explicit group restriction can exclude this allowed read."""
+    name = "jira_get_issue_watchers"
+    _configure_jira(
+        monkeypatch,
+        tmp_path,
+        {
+            "READ_ONLY_MODE": "true",
+            "ENABLED_TOOLS": name,
+            "TOOLSETS": groups,
+            "TOOL_LIST_PROFILE": profile,
+            "JIRA_PROJECTS_FILTER": None,
+        },
+    )
+    main_module = importlib.import_module("mcp_atlassian.servers.main")
+    jira = MagicMock()
+    jira.get_issue_watchers.return_value = {"watchers": []}
+    with patch("mcp_atlassian.servers.jira.get_jira_fetcher", return_value=jira):
+        async with Client(main_module.main_mcp) as client:
+            shown = {tool.name for tool in await client.list_tools()}
+            reply = await client.call_tool_mcp(name, {"issue_key": "TEST-1"})
+
+    if groups == "default":
+        assert not shown
+        assert _is_error(reply) and "Unknown tool" in _error_text(reply)
+        jira.get_issue_watchers.assert_not_called()
+    else:
+        assert shown == {name}
+        assert not _is_error(reply)
+        jira.get_issue_watchers.assert_called_once_with("TEST-1")

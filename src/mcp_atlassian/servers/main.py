@@ -21,6 +21,7 @@ from fastmcp.server.http import StarletteWithLifespan
 from fastmcp.tools import Tool as FastMCPTool
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken as SDKAccessToken
+from mcp.types import CallToolRequest, ListToolsRequest, ListToolsResult, ServerResult
 from mcp.types import Tool as MCPTool
 from starlette.middleware import Middleware
 from starlette.requests import Request
@@ -28,7 +29,9 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mcp_atlassian.confluence.config import ConfluenceConfig
+from mcp_atlassian.exceptions import MissingServiceConfigurationError
 from mcp_atlassian.jira.config import JiraConfig
+from mcp_atlassian.servers import compact
 from mcp_atlassian.servers.async_utils import (
     URL_CHECK_BUSY_MESSAGE,
     UrlCheckBusy,
@@ -162,6 +165,9 @@ async def main_lifespan(app: FastMCP[MainAppContext]) -> AsyncIterator[dict[str,
     read_only = is_read_only_mode()
     enabled_tools = get_enabled_tools()
     enabled_toolsets = get_enabled_toolsets()
+    profile = os.getenv("TOOL_LIST_PROFILE", "").strip().lower()
+    if profile and profile != "compact":
+        logger.warning("Unknown TOOL_LIST_PROFILE, listing all permitted tools.")
 
     loaded_jira_config: JiraConfig | None = None
     loaded_confluence_config: ConfluenceConfig | None = None
@@ -238,6 +244,7 @@ async def main_lifespan(app: FastMCP[MainAppContext]) -> AsyncIterator[dict[str,
         read_only=read_only,
         enabled_tools=enabled_tools,
         enabled_toolsets=enabled_toolsets,
+        compact_tool_list=profile == "compact",
     )
     logger.info(f"Read-only mode: {'ENABLED' if read_only else 'DISABLED'}")
     logger.info(f"Enabled tools filter: {enabled_tools or 'All tools enabled'}")
@@ -267,6 +274,20 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
 
     _active_streamable_http_path: str | None = None
 
+    async def run_stdio_async(
+        self,
+        show_banner: bool = True,
+        log_level: str | None = None,
+        stateless: bool = False,
+    ) -> None:
+        """Require a service on stdio, where clients cannot send HTTP auth headers."""
+        if not any(get_available_services().values()):
+            raise MissingServiceConfigurationError(
+                "Set JIRA_URL or CONFLUENCE_URL (or ATLASSIAN_CLOUD_ID for a scoped "
+                "API token) and the corresponding credentials."
+            )
+        await super().run_stdio_async(show_banner, log_level, stateless)
+
     @staticmethod
     def _normalize_http_path(path: str) -> str:
         normalized_path = path.strip()
@@ -282,6 +303,12 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
             return self._active_streamable_http_path
         return self._normalize_http_path(fastmcp_settings.streamable_http_path)
 
+    def _app_context(self) -> MainAppContext | None:
+        lifespan = self._mcp_server.request_context.lifespan_context
+        return (
+            lifespan.get("app_lifespan_context") if isinstance(lifespan, dict) else None
+        )
+
     def _tool_filter_context(self) -> dict[str, Any] | None:
         """Gather the per-request tool-enablement context (read-only mode, enabled
         tools/toolsets, service availability) from the lifespan/request context.
@@ -292,12 +319,7 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
         if req_context is None or req_context.lifespan_context is None:
             return None
 
-        lifespan_ctx_dict = req_context.lifespan_context
-        app_lifespan_state: MainAppContext | None = (
-            lifespan_ctx_dict.get("app_lifespan_context")
-            if isinstance(lifespan_ctx_dict, dict)
-            else None
-        )
+        app_lifespan_state = self._app_context()
         read_only = (
             getattr(app_lifespan_state, "read_only", False)
             if app_lifespan_state
@@ -413,8 +435,54 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
                 return False
         return True
 
-    async def _list_tools_mcp(self) -> list[MCPTool]:
-        # Filter tools based on enabled_tools, read_only mode, and service configuration from the lifespan context.
+    def _setup_handlers(self) -> None:
+        """Shorten the wire response after the SDK has cached all target schemas."""
+        super()._setup_handlers()
+        handlers = self._mcp_server.request_handlers
+        list_all = handlers[ListToolsRequest]
+
+        async def list_tools(request: ListToolsRequest | None) -> ServerResult:
+            result = await list_all(request)
+            # The SDK also calls this handler with None on a schema cache miss.
+            if request is not None and isinstance(result.root, ListToolsResult):
+                state = self._app_context()
+                if state and state.compact_tool_list:
+                    tools = result.root.tools
+                    permitted = [t for t in tools if t.name not in compact.HELPERS]
+                    visible = compact.PINNED | compact.HELPERS
+                    short = [t for t in tools if t.name in visible]
+                    # When filters leave few tools, the helpers would make the
+                    # list no shorter. List the tools themselves instead.
+                    # Clients that cached the helpers can still call them.
+                    result.root.tools = (
+                        short if len(short) < len(permitted) else permitted
+                    )
+            return result
+
+        handlers[ListToolsRequest] = list_tools
+
+    async def _permitted_tools(self, ctx: dict[str, Any]) -> list[FastMCPTool]:
+        all_tools = await self.list_tools()
+        logger.debug(
+            f"Aggregated {len(all_tools)} tools before filtering: "
+            f"{[tool.name for tool in all_tools]}"
+        )
+        allowed = []
+        for tool in all_tools:
+            if self._is_tool_enabled(tool.name, tool, ctx):
+                allowed.append(tool)
+            else:
+                logger.debug(f"Excluding tool '{tool.name}' (filtered)")
+        return allowed
+
+    @staticmethod
+    def _describe(tool: FastMCPTool) -> MCPTool:
+        # The sanitizer edits nested properties. Keep the mounted schema intact.
+        descriptor = tool.to_mcp_tool(name=tool.name).model_copy(deep=True)
+        return _sanitize_schema_for_compatibility(descriptor)
+
+    async def _list_tools_mcp(self) -> list[MCPTool]:  # type: ignore[override]
+        # Use the SDK's list return type so a refresh replaces the schema cache.
         ctx = self._tool_filter_context()
         if ctx is None:
             logger.warning(
@@ -422,21 +490,11 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
             )
             return []
 
-        all_tools: list[FastMCPTool] = await self.list_tools()
-        logger.debug(
-            f"Aggregated {len(all_tools)} tools before filtering: "
-            f"{[tool.name for tool in all_tools]}"
-        )
-
-        filtered_tools: list[MCPTool] = []
-        for tool_obj in all_tools:
-            registered_name = tool_obj.name
-            if not self._is_tool_enabled(registered_name, tool_obj, ctx):
-                logger.debug(f"Excluding tool '{registered_name}' (filtered)")
-                continue
-            mcp_tool = tool_obj.to_mcp_tool(name=registered_name)
-            _sanitize_schema_for_compatibility(mcp_tool)
-            filtered_tools.append(mcp_tool)
+        allowed = await self._permitted_tools(ctx)
+        filtered_tools = [self._describe(t) for t in allowed]
+        state = ctx["app_lifespan_state"]
+        if state and state.compact_tool_list:
+            filtered_tools.extend(compact.helpers(allowed))
 
         logger.debug(
             f"_list_tools_mcp: Total tools after filtering: {len(filtered_tools)}"
@@ -452,6 +510,17 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
         # upstream's error format (FastMCP uses a repr-quoted name).
         ctx = self._tool_filter_context()
         if ctx is not None:
+            state = ctx["app_lifespan_state"]
+            if key in compact.HELPERS and state and state.compact_tool_list:
+                allowed = await self._permitted_tools(ctx)
+                if key == compact.SEARCH.name:
+                    return await compact.search(allowed, arguments, self._describe)
+                # Reuse the SDK's validation and result handling for the target
+                # without creating a new session or changing the request context.
+                request = compact.resolve(allowed, key, arguments)
+                handler = self._mcp_server.request_handlers[CallToolRequest]
+                return (await handler(request)).root
+
             tool_obj = await self.get_tool(key)
             if (
                 tool_obj is None
@@ -947,14 +1016,6 @@ class UserTokenMiddleware:
             if service_headers:
                 logger.debug(
                     f"UserTokenMiddleware: Extracted service headers: {list(service_headers.keys())}"
-                )
-
-            # Log mcp-session-id for debugging
-            mcp_session_id = headers.get(b"mcp-session-id")
-            if mcp_session_id:
-                session_id_str = mcp_session_id.decode("latin-1")
-                logger.debug(
-                    f"UserTokenMiddleware: MCP-Session-ID header found: {session_id_str}"
                 )
 
             logger.debug(

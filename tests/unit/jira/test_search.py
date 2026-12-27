@@ -442,6 +442,51 @@ class TestSearchMixin:
         assert "assignee" in simplified
         assert simplified["assignee"]["display_name"] == "Test User"
 
+    def test_cloud_board_preserves_offset_and_total(
+        self, search_mixin: SearchMixin
+    ) -> None:
+        search_mixin.config.is_cloud = True
+        search_mixin.config.projects_filter = "ABC"
+        issues = [{"key": f"ABC-{i}", "fields": {"summary": str(i)}} for i in range(5)]
+        search_mixin.jira.get.side_effect = [
+            {"issues": issues[:2], "nextPageToken": "a"},
+            {"issues": issues[2:4], "nextPageToken": "b"},
+            {"issues": issues[4:], "isLast": True},
+        ]
+
+        result = search_mixin.get_board_issues(
+            "42", "status = Open", ["summary", "status"], 1, 2, "names"
+        ).to_simplified_dict()
+
+        assert [item["key"] for item in result.pop("issues")] == ["ABC-1", "ABC-2"]
+        assert result == {"start_at": 1, "max_results": 2, "total": 5}
+        search_mixin.jira.get_issues_for_board.assert_not_called()
+        calls = search_mixin.jira.get.call_args_list
+        assert [c.kwargs["params"].get("nextPageToken") for c in calls] == [
+            None,
+            "a",
+            "b",
+        ]
+        for request in calls:
+            assert request.args[0] == "rest/software/1.0/board/42/issue"
+            params = request.kwargs["params"]
+            assert "startAt" not in params
+            assert "project = ABC" in params["jql"]
+            assert "status = Open" in params["jql"]
+            assert params["expand"] == "names"
+            assert params["fields"] == "summary,status"
+
+    def test_cloud_board_rejects_repeated_cursor(
+        self, search_mixin: SearchMixin
+    ) -> None:
+        search_mixin.config.is_cloud = True
+        search_mixin.jira.get.side_effect = [
+            {"issues": [], "nextPageToken": "same"},
+            {"issues": [], "nextPageToken": "same"},
+        ]
+        with pytest.raises(Exception, match="repeated nextPageToken"):
+            search_mixin.get_board_issues("42", "")
+
     def test_get_board_issues(self, search_mixin: SearchMixin):
         """Test get_board_issues method."""
         mock_issues = {
@@ -1069,6 +1114,37 @@ class TestSearchMixin:
         assert "project" in jql.lower()
         # The original query should still be present
         assert "status = Open" in jql
+
+    @pytest.mark.parametrize(
+        ("initial", "tokens"),
+        [(None, ["stuck", "stuck"]), ("a", ["a"]), ("a", ["b", "a"])],
+    )
+    def test_cloud_search_stops_before_reusing_a_token(
+        self, search_mixin: SearchMixin, initial: str | None, tokens: list[str]
+    ) -> None:
+        search_mixin.config.is_cloud = True
+        # The final response bounds the reproduction on affected versions.
+        search_mixin.jira.post.side_effect = [
+            *({"issues": [], "nextPageToken": token} for token in tokens),
+            {"issues": []},
+        ]
+        result = search_mixin.search_issues(
+            "project = TEST", limit=1, page_token=initial
+        )
+        assert search_mixin.jira.post.call_count == len(tokens)
+        assert result.next_page_token is None
+
+    def test_cloud_search_keeps_issues_but_drops_a_repeated_final_token(
+        self, search_mixin: SearchMixin, mock_issues_response: dict[str, Any]
+    ) -> None:
+        search_mixin.config.is_cloud = True
+        search_mixin.jira.post.side_effect = [
+            {"issues": [], "nextPageToken": "more"},
+            {**mock_issues_response, "nextPageToken": "more"},
+        ]
+        result = search_mixin.search_issues("project = TEST", limit=1)
+        assert [issue.key for issue in result.issues] == ["TEST-123"]
+        assert result.next_page_token is None
 
     def test_search_issues_cloud_with_page_token(
         self,

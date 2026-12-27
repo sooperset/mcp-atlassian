@@ -1,0 +1,2 @@
+platform_notes: |
+  All three Forms tools require Jira Cloud. With an API token, set `ATLASSIAN_OAUTH_CLOUD_ID` for the Forms API even if you already set `JIRA_CLOUD_ID` or `ATLASSIAN_CLOUD_ID`. With OAuth, use the Cloud ID from the OAuth configuration.

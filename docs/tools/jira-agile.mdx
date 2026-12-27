@@ -5,9 +5,9 @@ description: "Boards, sprints, and agile project management"
 
 ### Get Agile Boards
 
-Get jira agile boards by name, project key, or type.
+`jira_get_agile_boards`
 
-**Parameters:**
+Get jira agile boards by name, project key, or type.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -16,7 +16,6 @@ Get jira agile boards by name, project key, or type.
 | `board_type` | `string` | No | (Optional) The type of jira board (e.g., 'scrum', 'kanban') |
 | `start_at` | `integer` | No | Starting index for pagination (0-based) |
 | `limit` | `integer` | No | Maximum number of results (1-50) |
-**Example:**
 
 ```json
 {"board_name": "Sprint Board", "project_key": "PROJ", "board_type": "scrum"}
@@ -30,16 +29,16 @@ Supports fuzzy search by board name. Combine with `project_key` to narrow result
 
 ### Get Board Issues
 
-Get all issues linked to a specific board filtered by JQL.
+`jira_get_board_issues`
 
-**Parameters:**
+Get all issues linked to a specific board filtered by JQL.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `board_id` | `string` | Yes | The id of the board (e.g., '1001') |
-| `jql` | `string` | Yes | JQL query string (Jira Query Language). Examples: - Find Epics: "issuetype = Epic AND project = PROJ" - Find issues in Epic: "parent = PROJ-123" - Find by status: "status = 'In Progress' AND project = PROJ" - Find by assignee: "assignee = currentUser()" - Find recently updated: "updated >= -7d AND project = PROJ" - Find by label: "labels = frontend AND project = PROJ" - Find by priority: "priority = High AND project = PROJ" |
+| `jql` | `string` | Yes | Filter the board with a JQL expression such as `assignee = currentUser()`. |
 | `fields` | `string` | No | Comma-separated fields to return in the results. Use '*all' for all fields, or specify individual fields like 'summary,status,assignee,priority' |
-| `start_at` | `integer` | No | Starting index for pagination (0-based) |
+| `start_at` | `integer` | No | Zero-based offset on both deployments. On Cloud the server follows page tokens to reach the offset. |
 | `limit` | `integer` | No | Maximum number of results (1-50) |
 | `expand` | `string` | No | Optional fields to expand in the response (e.g., 'changelog'). |
 
@@ -47,9 +46,9 @@ Get all issues linked to a specific board filtered by JQL.
 
 ### Get Sprints from Board
 
-Get jira sprints from board by state.
+`jira_get_sprints_from_board`
 
-**Parameters:**
+Get jira sprints from board by state.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -62,35 +61,32 @@ Get jira sprints from board by state.
 
 ### Get Sprint Issues
 
-Get jira issues from sprint.
+`jira_get_sprint_issues`
 
-**Parameters:**
+Get jira issues from sprint.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `sprint_id` | `string` | Yes | The id of sprint (e.g., '10001') |
 | `fields` | `string` | No | Comma-separated fields to return in the results. Use '*all' for all fields, or specify individual fields like 'summary,status,assignee,priority' |
-| `start_at` | `integer` | No | Starting index for pagination (0-based) |
+| `start_at` | `integer` | No | Zero-based offset on Server/Data Center. For more results on Cloud, use `jira_search` with `sprint = 42` and `page_token`. |
 | `limit` | `integer` | No | Maximum number of results (1-50) |
-**Example:**
 
 ```json
-{"sprint_id": "42", "fields": "summary,status,assignee,story_points"}
+{"sprint_id": "42", "fields": "summary,status,assignee"}
 ```
 
 <Tip>
-Get the sprint ID from `jira_get_sprints_from_board` first.
+Get the sprint ID from `jira_get_sprints_from_board` first. Use `jira_search_fields` for the story points field ID.
 </Tip>
 
 ---
 
 ### Create Sprint
 
+`jira_create_sprint` (write, disabled by `READ_ONLY_MODE=true`)
+
 Create Jira sprint for a board.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -104,11 +100,9 @@ Create Jira sprint for a board.
 
 ### Update Sprint
 
+`jira_update_sprint` (write, disabled by `READ_ONLY_MODE=true`)
+
 Update jira sprint.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -123,35 +117,30 @@ Update jira sprint.
 
 ### Add Issues to Sprint
 
+`jira_add_issues_to_sprint` (write, disabled by `READ_ONLY_MODE=true`)
+
 Add issues to a Jira sprint.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `sprint_id` | `string` | Yes | Sprint ID to add issues to |
 | `issue_keys` | `string` | Yes | Comma-separated issue keys (e.g., 'PROJ-1,PROJ-2') |
-**Example:**
 
 ```json
 {"sprint_id": "42", "issue_keys": "PROJ-1,PROJ-2,PROJ-3"}
 ```
 
 <Tip>
-Get sprint IDs from `jira_get_sprints_from_board`. Issue keys are validated server-side — invalid keys will cause an error.
+Get sprint IDs from `jira_get_sprints_from_board`.
 </Tip>
 
 ---
 
 ### Move Issues to Backlog
 
+`jira_move_issues_to_backlog` (write, disabled by `READ_ONLY_MODE=true`)
+
 Move issues to the backlog, removing them from any sprint.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

@@ -103,8 +103,8 @@ def _scan_sub(
     return "".join(parts)
 
 
-def _sub_mentions(text: str) -> str:
-    r"""``re.sub(r"\[~accountid:(.*?)\]", r"User:\1", text)`` in linear time."""
+def _sub_mentions(text: str, render: Callable[[str], str] | None = None) -> str:
+    """Render wiki mentions in a single pass over the original text."""
     opener = "[~accountid:"
     close = _NextIndex(text, r"[\]\n]")
 
@@ -113,7 +113,8 @@ def _sub_mentions(text: str) -> str:
         end = close(body)
         if end == len(text) or text[end] != "]":
             return None
-        return start, end + 1, f"User:{text[body:end]}"
+        account = text[body:end]
+        return start, end + 1, render(account) if render else f"User:{account}"
 
     return _scan_sub(text, opener, convert)
 
@@ -397,8 +398,7 @@ def _sub_html_tag(text: str, tag: str, delimiter: str) -> str:
 def _sub_markdown_images(text: str) -> str:
     r"""Convert Markdown images to Jira images in linear time.
 
-    Same as ``!\[\]\(([^)\n\s]+)\)`` -> ``!\1!`` followed by
-    ``!\[([^\]\n]+)\]\(([^)\n\s]+)\)`` -> ``!\2|alt=\1!``.
+    Plain images and images with alt text share the link destination parser.
     """
     source_end = _NextIndex(text, r"[)\s]")
 
@@ -407,6 +407,7 @@ def _sub_markdown_images(text: str) -> str:
         end = source_end(source)
         if end == source or end == len(text) or text[end] != ")":
             return None
+        end = link_target_end(text, source, end)
         return start, end + 1, f"!{text[source:end]}!"
 
     text = _scan_sub(text, "![](", convert_plain)
@@ -423,6 +424,7 @@ def _sub_markdown_images(text: str) -> str:
         end = source_end(close + 2)
         if end == close + 2 or end == len(text) or text[end] != ")":
             return None
+        end = link_target_end(text, close + 2, end)
         return start, end + 1, f"!{text[close + 2 : end]}|alt={text[alt:close]}!"
 
     return _scan_sub(text, "![", convert_alt)
@@ -498,6 +500,8 @@ def _sub_list_items(text: str, marker: re.Pattern[str], bullet: str) -> str:
 _EMPHASIS = re.compile(r"([*_]+)(.*?)\1")
 _LONG_DELIMITER_RUN = re.compile(r"[*_]{4}")
 _DELIMITER = re.compile(r"[*_]")
+# A curly brace is unescaped only after an even number of backslashes.
+_BARE_BRACE = re.compile(r"(?<!\\)((?:\\\\)*)([{}])")
 
 
 def _emphasis_to_jira(match: re.Match[str]) -> str:
@@ -750,18 +754,45 @@ class JiraPreprocessor(BasePreprocessor):
         super().__init__(base_url=base_url, **kwargs)
         self.disable_translation = disable_translation
 
-    def clean_jira_text(self, text: str) -> str:
+    def clean_jira_text(
+        self,
+        text: str,
+        *,
+        mention_resolver: Callable[[str], str | None] | None = None,
+    ) -> str:
         """
         Clean Jira text content by:
         1. Processing user mentions and links
         2. Converting Jira markup to markdown (if translation enabled)
         3. Converting HTML/wiki markup to markdown (if translation enabled)
+
+        Args:
+            text: The original Jira content.
+            mention_resolver: Optional display name lookup for Cloud comments.
         """
         if not text:
             return ""
 
-        # Process user mentions
-        text = self._process_mentions(text)
+        # Keep names and account IDs out of wiki and HTML transformations.
+        mentions: list[str] = []
+        render_mention = None
+        if mention_resolver is None:
+            text = self._process_mentions(text)
+        else:
+
+            def render(account: str) -> str:
+                if not re.fullmatch(r"[a-zA-Z0-9:._-]+", account):
+                    return f"User:{account}"
+                name = mention_resolver(account)
+                if not name or any(ch in name for ch in "]\r\n\x00"):
+                    return f"User:{account}"
+                mentions.append(f"@[{name}](accountid:{account})")
+                return f"\x00JIRAMENTION{len(mentions) - 1}\x00"
+
+            if self.disable_translation:
+                text = _sub_mentions(text, render)
+            else:
+                render_mention = render
 
         # Process Jira smart links
         text = self._process_smart_links(text)
@@ -769,12 +800,12 @@ class JiraPreprocessor(BasePreprocessor):
         # Convert markup only if translation is enabled
         if not self.disable_translation:
             # First convert any Jira markup to Markdown
-            text = self.jira_to_markdown(text)
+            text = self.jira_to_markdown(text, render_mention=render_mention)
 
             # Then convert any remaining HTML to markdown
             text = self._convert_html_to_markdown(text)
 
-        return text.strip()
+        return _restore_blocks(text, mentions, "JIRAMENTION").strip()
 
     def _process_mentions(self, text: str, pattern: str | None = None) -> str:
         """
@@ -788,7 +819,6 @@ class JiraPreprocessor(BasePreprocessor):
         Returns:
             Text with mentions replaced with display names
         """
-        # Note: This is a placeholder - actual user fetching should be injected.
         # One substitution pass; replacing each mention separately rescanned
         # the whole text once per mention.
         if pattern is None:
@@ -822,12 +852,18 @@ class JiraPreprocessor(BasePreprocessor):
 
         return _sub_smart_links(text, _convert)
 
-    def jira_to_markdown(self, input_text: str) -> str:
+    def jira_to_markdown(
+        self,
+        input_text: str,
+        *,
+        render_mention: Callable[[str], str] | None = None,
+    ) -> str:
         """
         Convert Jira markup to Markdown format.
 
         Args:
             input_text: Text in Jira markup format
+            render_mention: Render Cloud mentions outside code examples.
 
         Returns:
             Text in Markdown format (or original text if translation disabled)
@@ -838,7 +874,7 @@ class JiraPreprocessor(BasePreprocessor):
         if self.disable_translation:
             return input_text
 
-        output = input_text
+        output = input_text.replace("\r\n", "\n")
 
         # Protect code/noformat/inline-code blocks from downstream
         # transformations by replacing them with placeholders.
@@ -885,10 +921,16 @@ class JiraPreprocessor(BasePreprocessor):
             "CODEBLOCK",
         )
         output = _extract_inline_code(output, inline_codes)
+        if render_mention is not None:
+            output = _sub_mentions(output, render_mention)
         # Wiki emphasis and insertion markers can occur in a URL verbatim.
         urls: list[str] = []
         output = _extract_blocks(
-            output, r"(?<=\|)https?://[^\s|\]]+(?=\])", lambda m: m[0], urls, "WIKIURL"
+            output,
+            r"(?<=\|)https?://(?:[^\s|\[\]]|\[[^\s|\[\]]*\])+(?=\])",
+            lambda m: m[0],
+            urls,
+            "WIKIURL",
         )
 
         # Block quotes
@@ -1060,12 +1102,15 @@ class JiraPreprocessor(BasePreprocessor):
         def _md_inline_to_jira(
             match: re.Match[str],
         ) -> str:
-            return "{{" + match.group(1) + "}}"
+            # Encode braces as HTML entities so Jira's wiki renderer does not
+            # split the {{...}} monospace span on inner braces.
+            content = match.group(1).replace("{", "&#123;").replace("}", "&#125;")
+            return "{{" + content + "}}"
 
         # Extract code blocks and inline code before
         # any other transformations.
         output = _extract_blocks(
-            input_text,
+            input_text.replace("\r\n", "\n"),
             r"```([\w#+.-]*)\n([\s\S]+?)```",
             _md_code_to_jira,
             code_blocks,
@@ -1140,10 +1185,19 @@ class JiraPreprocessor(BasePreprocessor):
             )
             if re.match(r"^[*_]+\s", line):
                 return line
-            return _convert_emphasis(line)
+            if "\\" not in line:
+                return _convert_emphasis(line)
+            # Consume backslashes in pairs so only an odd one quotes a marker.
+            escapes: list[str] = []
+            line = _extract_blocks(line, r"\\[\\*_]", lambda m: m[0], escapes, "ESCAPE")
+            return _restore_blocks(_convert_emphasis(line), escapes, "ESCAPE")
 
         lines = output.split("\n")
         output = "\n".join(convert_bold_italic_line(line) for line in lines)
+        # Escape bare curly braces while code blocks, inline code, and URL
+        # targets are protected, and before <span> emits synthetic {color} tags.
+        if "{" in output or "}" in output:
+            output = _BARE_BRACE.sub(r"\1\\\2", output)
         output = _restore_blocks(output, markdown_url_targets, "MARKDOWNURL")
 
         # Multi-level bulleted and numbered lists

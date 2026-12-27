@@ -7,19 +7,28 @@ on:
   workflow_dispatch:   # Allows manual triggering
 
 jobs:
+  release-gate:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release-gate.yml
+
   pypi-publish:
+    needs: release-gate
     name: Upload release to PyPI
     runs-on: ubuntu-latest
     environment:
       name: pypi
       url: https://pypi.org/p/mcp-atlassian # Link to your PyPI package
     permissions:
+      contents: read
       id-token: write # Necessary for PyPI's trusted publishing
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0 # Required for uv-dynamic-versioning to get tags
 
       - name: Set up Python

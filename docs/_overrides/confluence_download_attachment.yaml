@@ -1,2 +1,4 @@
+parameters:
+  attachment_id: "Use the ID returned by `confluence_get_attachments`."
 notes: |
-  On Confluence Cloud, attachment downloads automatically use the v1 REST endpoint (the legacy `/download/` link was removed and returns 401 for API/scoped tokens). Set `CONFLUENCE_ATTACHMENT_DOWNLOAD_USE_V1` explicitly only to override the automatic Cloud/Server/DC choice.
+  With the content and attachment IDs available, Cloud defaults to the v1 REST download endpoint. Server/Data Center uses the original link. Override the choice with `CONFLUENCE_ATTACHMENT_DOWNLOAD_USE_V1`.

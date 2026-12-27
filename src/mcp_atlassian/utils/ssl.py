@@ -17,6 +17,7 @@ from .ssrf_adapter import (
     SsrfPinningAdapter,
     _PinnedHTTPConnectionPool,
     _PinnedHTTPSConnectionPool,
+    loggable_url,
 )
 
 logger = logging.getLogger("mcp-atlassian")
@@ -88,7 +89,9 @@ class NoProxyAdapter(SsrfPinningAdapter):
             and should_bypass_proxies(request.url, no_proxy)
         ):
             logger.debug(
-                f"Bypassing proxy for {request.url} due to NO_PROXY setting: {no_proxy}"
+                "Bypassing proxy for %s due to NO_PROXY setting: %s",
+                loggable_url(request.url),
+                no_proxy,
             )
             proxies = None
 

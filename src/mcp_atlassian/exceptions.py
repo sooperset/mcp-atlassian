@@ -13,3 +13,7 @@ class ScopeViolationError(ValueError):
     time a denial takes can still differ between a missing target and one
     outside the allowlist.
     """
+
+
+class MissingServiceConfigurationError(ValueError):
+    """Raised when stdio cannot serve either Jira or Confluence."""
