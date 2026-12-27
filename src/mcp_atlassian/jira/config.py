@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar, Literal
 
 from ..utils.env import (
+    get_cloud_id_from_env,
     get_custom_headers,
     get_header_names,
     is_env_ssl_verify,
@@ -193,6 +194,10 @@ class JiraConfig:
     # internal-only (non-customer-visible) comments. See
     # JIRA_INTERNAL_ONLY_PROJECTS. Empty by default (guard disabled).
 
+    # Cloud ID that sends a scoped API token through the api.atlassian.com
+    # gateway. Keyword-only so positional calls keep their meaning.
+    cloud_id: str | None = field(default=None, kw_only=True)
+
     # Operator policy: settings that bound what any request may do, whoever's
     # credentials it carries. Per-request configs copy them from the server
     # config (or from the environment when there is none).
@@ -235,6 +240,9 @@ class JiraConfig:
             True if this is a cloud instance (atlassian.net), False otherwise.
             Localhost URLs are always considered non-cloud (Server/Data Center).
         """
+        if self.uses_cloud_gateway:
+            return True
+
         # OAuth with cloud_id uses api.atlassian.com which is always Cloud
         if (
             self.auth_type == "oauth"
@@ -257,6 +265,38 @@ class JiraConfig:
         return is_atlassian_cloud_url(self.url) if self.url else False
 
     @property
+    def uses_cloud_gateway(self) -> bool:
+        """Check if Basic auth requests go through the Atlassian API gateway.
+
+        Scoped API tokens only work there. Other auth types ignore ``cloud_id``
+        (OAuth has its own), and so does a Server/Data Center URL, which can
+        share ``ATLASSIAN_CLOUD_ID`` with a Cloud service.
+
+        Returns:
+            True for Basic auth with a Cloud ID, unless ``url`` is a
+            Server/Data Center instance.
+        """
+        return (
+            self.auth_type == "basic"
+            and bool(self.cloud_id)
+            and (not self.url or is_atlassian_cloud_url(self.url))
+        )
+
+    @property
+    def api_url(self) -> str:
+        """Get the base URL for API requests that do not use OAuth.
+
+        ``url`` stays the site URL for browser links. It is empty when only a
+        Cloud ID is configured.
+
+        Returns:
+            The gateway URL when ``uses_cloud_gateway``, otherwise ``url``.
+        """
+        if self.uses_cloud_gateway:
+            return f"https://api.atlassian.com/ex/jira/{self.cloud_id}"
+        return self.url
+
+    @property
     def verify_ssl(self) -> bool:
         """Compatibility property for old code.
 
@@ -276,8 +316,11 @@ class JiraConfig:
             ValueError: If required environment variables are missing or invalid
         """
         url = os.getenv("JIRA_URL")
+        # A Cloud ID can replace the URL: requests then use the API gateway.
+        cloud_id = get_cloud_id_from_env("jira")
         if (
             not url
+            and not cloud_id
             and not os.getenv("ATLASSIAN_OAUTH_ENABLE")
             and not is_env_truthy("ATLASSIAN_EXTERNAL_AUTH_ENABLE")
         ):
@@ -299,7 +342,7 @@ class JiraConfig:
         auth_type = None
 
         # Use the shared utility function directly
-        is_cloud = is_atlassian_cloud_url(url) if url else False
+        is_cloud = is_atlassian_cloud_url(url) if url else bool(cloud_id)
 
         # External auth passthrough mode — no credentials needed
         if (
@@ -392,6 +435,7 @@ class JiraConfig:
             client_cert=client_cert,
             client_key=client_key,
             client_key_password=client_key_password,
+            cloud_id=cloud_id,
             **cls.operator_policy_from_env(),
         )
 

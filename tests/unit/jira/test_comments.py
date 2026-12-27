@@ -1246,6 +1246,29 @@ class TestInternalOnlyProjectsGuard:
         with pytest.raises(ValueError, match="PUBLIC"):
             guarded_mixin.edit_comment("CC-1", "5", "Updated text")
 
+    # --- delete_comment ---
+
+    def test_delete_comment_internal_only_rejects_public_comment(self, guarded_mixin):
+        """Removing a customer-visible comment changes the portal view too."""
+        guarded_mixin.jira.get.return_value = {"id": "5", "public": True}
+        guarded_mixin._delete_api3 = Mock()
+        with pytest.raises(ValueError, match="PUBLIC"):
+            guarded_mixin.delete_comment("CC-1", "5")
+        guarded_mixin._delete_api3.assert_not_called()
+
+    def test_delete_comment_internal_only_accepts_internal_comment(self, guarded_mixin):
+        """An internal note in a guarded project may still be deleted."""
+        guarded_mixin.jira.get.return_value = {"id": "5", "public": False}
+        guarded_mixin._delete_api3 = Mock(return_value=None)
+        assert guarded_mixin.delete_comment("CC-1", "5") is True
+        guarded_mixin._delete_api3.assert_called_once_with("issue/CC-1/comment/5")
+
+    def test_delete_comment_unlisted_project_unaffected(self, guarded_mixin):
+        """An unlisted project pays no ServiceDesk round-trip and deletes."""
+        guarded_mixin._delete_api3 = Mock(return_value=None)
+        assert guarded_mixin.delete_comment("TEST-1", "5") is True
+        guarded_mixin.jira.get.assert_not_called()
+
 
 class TestInternalOnlyNonRequestIssues:
     """A guarded project may also hold issues that are not JSM requests.
@@ -2034,6 +2057,25 @@ def test_edit_comment_refuses_a_comment_of_another_issue(config, issue_key) -> N
     fetcher.jira.issue_edit_comment.assert_not_called()
 
 
+@pytest.mark.security_regression
+@pytest.mark.parametrize(
+    ("config", "issue_key"),
+    [
+        ({"projects_filter": "A"}, "A-1"),
+        ({"internal_only_projects": frozenset({"CC"})}, "OTH-1"),
+    ],
+    ids=["projects-filter", "internal-only"],
+)
+def test_delete_comment_refuses_a_comment_of_another_issue(config, issue_key) -> None:
+    fetcher = _comment_binding_fetcher(**config)
+    fetcher.jira.mock_add_spec(["issue", "issue_get_comment", "resource_url", "delete"])
+
+    with pytest.raises(ValueError, match="not found on issue"):
+        fetcher.delete_comment(issue_key, "900")
+
+    fetcher.jira.delete.assert_not_called()
+
+
 def test_edit_comment_on_its_own_issue_still_works() -> None:
     fetcher = _comment_binding_fetcher(projects_filter="A")
     fetcher.jira.issue_get_comment.return_value = {
@@ -2083,3 +2125,63 @@ def test_stored_audience_in_issue_and_comment_results(
             assert comment["visibility"] == expected
         else:
             assert "visibility" not in comment
+
+
+def _deployment_comments_mixin(jira_client, config):
+    """Build a CommentsMixin for the deletion tests.
+
+    ``JiraConfig.is_cloud`` is derived from the URL, so Cloud and Server/DC
+    variants are selected by passing a differently-hosted config rather than
+    by assigning to the read-only property.
+    """
+    mixin = CommentsMixin(config=config)
+    mixin.jira = jira_client.jira
+    mixin._clean_text = Mock(side_effect=lambda x: x)
+    return mixin
+
+
+@pytest.fixture
+def cloud_comments_mixin(jira_client, jira_config_factory):
+    """A CommentsMixin pointed at a Jira Cloud instance."""
+    return _deployment_comments_mixin(
+        jira_client, jira_config_factory(url="https://test.atlassian.net")
+    )
+
+
+@pytest.fixture
+def server_comments_mixin(jira_client, jira_config_factory):
+    """A CommentsMixin pointed at a Jira Server/DC instance."""
+    return _deployment_comments_mixin(
+        jira_client, jira_config_factory(url="https://jira.example.com")
+    )
+
+
+class TestDeleteComment:
+    """Tests for deleting a comment."""
+
+    def test_delete_comment_on_cloud_uses_v3(self, cloud_comments_mixin):
+        """Cloud deletions go through the v3 endpoint, like the other writes."""
+        cloud_comments_mixin._delete_api3 = Mock(return_value=None)
+
+        assert cloud_comments_mixin.delete_comment("PROJ-123", "10001") is True
+        cloud_comments_mixin._delete_api3.assert_called_once_with(
+            "issue/PROJ-123/comment/10001"
+        )
+
+    def test_delete_comment_on_server_uses_v2(self, server_comments_mixin):
+        """Server/DC has no v3 API, so the default resource URL is used."""
+        server_comments_mixin.jira.resource_url = Mock(
+            return_value="https://jira.local/rest/api/2/issue/PROJ-123/comment/10001"
+        )
+
+        assert server_comments_mixin.delete_comment("PROJ-123", "10001") is True
+        server_comments_mixin.jira.delete.assert_called_once_with(
+            "https://jira.local/rest/api/2/issue/PROJ-123/comment/10001"
+        )
+
+    def test_delete_comment_error_is_raised(self, cloud_comments_mixin):
+        """A failed deletion raises rather than reporting a silent success."""
+        cloud_comments_mixin._delete_api3 = Mock(side_effect=Exception("404 Not Found"))
+
+        with pytest.raises(Exception, match="Error deleting comment"):
+            cloud_comments_mixin.delete_comment("PROJ-123", "10001")

@@ -222,6 +222,27 @@ _ISSUE_CASES = [
         id="add_comment",
     ),
     pytest.param(
+        _server_pat,
+        lambda f, i: f.delete_comment(i, "10"),
+        "DELETE",
+        f"{_API}/issue/{{id}}/comment/10",
+        id="delete_comment",
+    ),
+    pytest.param(
+        _server_pat,
+        lambda f, i: f.delete_comment("PROJ-1", i),
+        "DELETE",
+        f"{_API}/issue/PROJ-1/comment/{{id}}",
+        id="delete_comment_id",
+    ),
+    pytest.param(
+        _server_pat,
+        lambda f, i: f.delete_attachment(i),
+        "DELETE",
+        f"{_API}/attachment/{{id}}",
+        id="delete_attachment",
+    ),
+    pytest.param(
         _cloud_scoped,
         lambda f, i: f._ensure_comment_on_issue(i, "10"),
         "GET",

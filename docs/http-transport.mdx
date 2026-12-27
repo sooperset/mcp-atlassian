@@ -293,7 +293,7 @@ Worker threads for upstream calls come from three kinds of pools:
 
 | Sites | Threads | Time limit |
 | --- | --- | --- |
-| `JIRA_URL`, `CONFLUENCE_URL`, and with Cloud OAuth the `api.atlassian.com` paths of `ATLASSIAN_OAUTH_CLOUD_ID` | `JIRA_FETCHER_MAX_WORKERS` (default 8) per site, not shared | None |
+| `JIRA_URL`, `CONFLUENCE_URL`, and the `api.atlassian.com` paths of `ATLASSIAN_OAUTH_CLOUD_ID` (Cloud OAuth) and of `ATLASSIAN_CLOUD_ID`, `JIRA_CLOUD_ID` or `CONFLUENCE_CLOUD_ID` (scoped API tokens) | `JIRA_FETCHER_MAX_WORKERS` (default 8) per site, not shared | None |
 | `MCP_ALLOWED_URL_DOMAINS` hosts and Atlassian Cloud | 32 shared, at most 16 per site | None |
 | Other request-supplied hosts | 8 shared | 120 seconds per call |
 

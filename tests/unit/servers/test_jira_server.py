@@ -6,6 +6,7 @@ import logging
 import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -26,6 +27,7 @@ from src.mcp_atlassian.models.jira import (
     JiraRequestTypesResult,
 )
 from src.mcp_atlassian.servers.context import MainAppContext
+from src.mcp_atlassian.servers.jira import _parse_id_list
 from src.mcp_atlassian.servers.main import AtlassianMCP
 from src.mcp_atlassian.utils.media import ATTACHMENT_MAX_BYTES
 from src.mcp_atlassian.utils.oauth import OAuthConfig
@@ -5906,3 +5908,192 @@ async def test_version_project_key(
     )
     assert isinstance(result.content[0], TextContent)
     assert json.loads(result.content[0].text)["id"] == "51"
+
+
+# ============================================================================
+# Comment and attachment deletion
+# ============================================================================
+
+
+class TestParseIdList:
+    """Tests for the id-list parameters of jira_update_issue."""
+
+    def test_empty_input_yields_nothing(self):
+        assert _parse_id_list(None, "delete_attachments") == []
+        assert _parse_id_list("  ", "delete_attachments") == []
+
+    def test_comma_separated_ids(self):
+        assert _parse_id_list("10001, 10002 ,", "delete_attachments") == [
+            "10001",
+            "10002",
+        ]
+
+    def test_json_array_of_strings(self):
+        assert _parse_id_list('["10001", "10002"]', "delete_attachments") == [
+            "10001",
+            "10002",
+        ]
+
+    def test_json_array_of_numbers_is_stringified(self):
+        assert _parse_id_list("[10001, 10002]", "delete_attachments") == [
+            "10001",
+            "10002",
+        ]
+
+    def test_repeated_ids_are_dropped(self):
+        """A second deletion of the same id would fail and look like an error."""
+        assert _parse_id_list("2,1,2", "delete_attachments") == ["2", "1"]
+        assert _parse_id_list('["2", 1, 2]', "delete_attachments") == ["2", "1"]
+
+    def test_malformed_json_array_is_rejected(self):
+        with pytest.raises(ValueError, match="not valid JSON"):
+            _parse_id_list("[10001,", "delete_attachments")
+
+    def test_nested_structures_are_rejected(self):
+        with pytest.raises(ValueError, match="must be a JSON array of ids"):
+            _parse_id_list('[{"id": "10001"}]', "delete_attachments")
+
+
+@pytest.mark.anyio
+async def test_update_issue_deletes_attachments(jira_client, mock_jira_fetcher):
+    """Attachment removal is folded into the issue-update outcome tool."""
+    mock_jira_fetcher.delete_attachment = MagicMock(return_value={"success": True})
+    mock_jira_fetcher.get_issue_attachments = MagicMock(
+        return_value=[SimpleNamespace(id="10001"), SimpleNamespace(id="10002")]
+    )
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {
+            "issue_key": "TEST-123",
+            "fields": "{}",
+            "delete_attachments": "10001,10002",
+        },
+    )
+
+    content = json.loads(response.content[0].text)
+    assert mock_jira_fetcher.delete_attachment.call_args_list == [
+        call("10001"),
+        call("10002"),
+    ]
+    assert "attachment_deleted:10001" in content["operations_performed"]
+    assert "attachment_deleted:10002" in content["operations_performed"]
+
+
+@pytest.mark.anyio
+async def test_update_issue_reports_a_failed_attachment_deletion(
+    jira_client, mock_jira_fetcher
+):
+    """A refused deletion is reported without aborting the rest of the update."""
+    mock_jira_fetcher.delete_attachment = MagicMock(
+        return_value={"success": False, "error": "403 Forbidden"}
+    )
+    mock_jira_fetcher.get_issue_attachments = MagicMock(
+        return_value=[SimpleNamespace(id="10001")]
+    )
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {
+            "issue_key": "TEST-123",
+            "fields": "{}",
+            "delete_attachments": "10001",
+            "comment": "still posted",
+        },
+    )
+
+    content = json.loads(response.content[0].text)
+    assert any("403 Forbidden" in item for item in content["operations_failed"])
+    assert "comment_added" in content["operations_performed"]
+
+
+@pytest.mark.anyio
+async def test_update_issue_refuses_a_foreign_attachment_id(
+    jira_client, mock_jira_fetcher
+):
+    """Deletion is instance-wide, so an id from another issue must be refused."""
+    mock_jira_fetcher.delete_attachment = MagicMock(return_value={"success": True})
+    mock_jira_fetcher.get_issue_attachments = MagicMock(
+        return_value=[SimpleNamespace(id="10001")]
+    )
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {
+            "issue_key": "TEST-123",
+            "fields": "{}",
+            "delete_attachments": "10001,99999",
+        },
+    )
+
+    content = json.loads(response.content[0].text)
+    assert mock_jira_fetcher.delete_attachment.call_args_list == [call("10001")]
+    assert "attachment_deleted:10001" in content["operations_performed"]
+    assert any(
+        "99999" in item and "not an attachment" in item
+        for item in content["operations_failed"]
+    )
+
+
+@pytest.mark.anyio
+async def test_update_issue_deletes_nothing_when_attachments_cannot_be_listed(
+    jira_client, mock_jira_fetcher
+):
+    """Without the issue's attachment list, ownership is unknown: fail closed."""
+    mock_jira_fetcher.delete_attachment = MagicMock(return_value={"success": True})
+    mock_jira_fetcher.get_issue_attachments = MagicMock(side_effect=OSError("boom"))
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {"issue_key": "TEST-123", "fields": "{}", "delete_attachments": "10001"},
+    )
+
+    content = json.loads(response.content[0].text)
+    mock_jira_fetcher.delete_attachment.assert_not_called()
+    assert any("could not verify" in item for item in content["operations_failed"])
+
+
+@pytest.mark.anyio
+async def test_edit_comment_delete_action(jira_client, mock_jira_fetcher):
+    """Comment removal is an action on jira_edit_comment, not a new tool."""
+    mock_jira_fetcher.delete_comment = MagicMock(return_value=True)
+
+    response = await jira_client.call_tool(
+        "jira_edit_comment",
+        {"issue_key": "TEST-123", "comment_id": "10001", "action": "delete"},
+    )
+
+    mock_jira_fetcher.delete_comment.assert_called_once_with("TEST-123", "10001")
+    mock_jira_fetcher.edit_comment.assert_not_called()
+    content = json.loads(response.content[0].text)
+    assert content["deleted_comment_id"] == "10001"
+
+
+@pytest.mark.anyio
+async def test_edit_comment_delete_rejects_a_body(jira_client, mock_jira_fetcher):
+    """A body with action='delete' is refused rather than silently dropped."""
+    mock_jira_fetcher.delete_comment = MagicMock()
+
+    with pytest.raises(ToolError, match="takes no 'body'"):
+        await jira_client.call_tool(
+            "jira_edit_comment",
+            {
+                "issue_key": "TEST-123",
+                "comment_id": "10001",
+                "body": "New text",
+                "action": "delete",
+            },
+        )
+
+    mock_jira_fetcher.delete_comment.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_edit_comment_requires_a_body(jira_client, mock_jira_fetcher):
+    """The default 'edit' action still needs a body."""
+    with pytest.raises(ToolError, match="'body' is required"):
+        await jira_client.call_tool(
+            "jira_edit_comment", {"issue_key": "TEST-123", "comment_id": "10001"}
+        )
+
+    mock_jira_fetcher.edit_comment.assert_not_called()

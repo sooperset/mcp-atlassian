@@ -32,14 +32,15 @@ For an ordinary comment, omit `public`. On a Jira Service Management customer re
 
 `jira_edit_comment` (write, disabled by `READ_ONLY_MODE=true`)
 
-Edit an existing comment on a Jira issue.
+Edit or delete an existing comment on a Jira issue.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123', 'ACV2-642') |
-| `comment_id` | `string` | Yes | The ID of the comment to edit |
-| `body` | `string` | Yes | Updated comment text in Markdown format |
+| `comment_id` | `string` | Yes | The ID of the comment to edit or delete |
+| `body` | `string` | No | Updated comment text in Markdown format. Required when action is 'edit'. |
 | `visibility` | `string` | No | (Optional) Comment visibility as JSON string (e.g. '`{"type":"group","value":"jira-users"}`') |
+| `action` | `string` | No | (Optional) 'edit' (default) replaces the comment body; 'delete' removes the comment and takes no body or visibility. |
 
 ---
 
