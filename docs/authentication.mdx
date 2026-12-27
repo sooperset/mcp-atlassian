@@ -29,13 +29,15 @@ when switching to an API token.
 
 ## Service account (Cloud)
 
-Use a scoped API token for a service account or a personal account on a
-build with Cloud ID support (added after v0.25.1). For a dedicated account,
+From v0.25.2 you can use a scoped API token for a service account or a
+personal account. For a dedicated account,
 create one under **Directory > Service accounts** in
 [Atlassian Administration](https://admin.atlassian.com) and grant it access
 to the products it needs.
 
-Create a token with the scopes for your operations. Copy `cloudId` from
+Create a token with the scopes for your operations. A scoped token for a
+personal account covers one product, so create one for Jira and one for
+Confluence. Copy `cloudId` from
 `https://your-company.atlassian.net/_edge/tenant_info`. Add it to the
 username and token settings for the account. For example, to connect only Jira
 without a site URL, use
@@ -115,8 +117,8 @@ each user separately. Certificate-only HTTP access would require
 ## Check the connection
 
 Run this with the path to your file. Look for `OK` and the expected user
-for each configured product. The check also works with a Cloud ID and
-credentials alone on builds that support scoped API tokens.
+for each configured product. From v0.25.2 the check also works with
+a Cloud ID and credentials alone.
 
 ```bash
 uvx mcp-atlassian --env-file /path/to/atlassian.env --check

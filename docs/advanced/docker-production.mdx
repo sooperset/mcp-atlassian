@@ -19,7 +19,7 @@ the port only on the host's loopback address.
 ```yaml
 services:
   mcp-atlassian:
-    image: ghcr.io/sooperset/mcp-atlassian:0.25.1
+    image: ghcr.io/sooperset/mcp-atlassian:0.25.2
     ports:
       - "127.0.0.1:8000:8000"
     environment:
@@ -98,7 +98,7 @@ spec:
     spec:
       containers:
         - name: mcp-atlassian
-          image: ghcr.io/sooperset/mcp-atlassian:0.25.1
+          image: ghcr.io/sooperset/mcp-atlassian:0.25.2
           args: ["--transport", "streamable-http", "--port", "8000", "--read-only"]
           ports:
             - containerPort: 8000
