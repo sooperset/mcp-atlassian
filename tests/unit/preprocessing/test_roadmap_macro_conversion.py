@@ -3,6 +3,8 @@
 import json
 import urllib.parse
 
+import pytest
+
 from mcp_atlassian.preprocessing.base import BasePreprocessor
 
 
@@ -123,7 +125,7 @@ def test_roadmap_macro_keeps_markdown_syntax_and_escapes_text():
 def test_roadmap_macro_without_title_or_bars():
     data = {"timeline": {"displayOption": ""}}
     assert _convert(_make_roadmap_macro(data)) == (
-        "**Roadmap** ( to )\n"
+        "**Roadmap**\n"
         "\n"
         "| Lane | Item | Start | Duration (units) | Description |\n"
         "| --- | --- | --- | --- | --- |"
@@ -154,6 +156,46 @@ def test_roadmap_macro_html_output_unmodified():
     preprocessor = BasePreprocessor(base_url="https://confluence.example.com")
     html, _ = preprocessor.process_html_content(ROADMAP_MACRO)
     assert 'ac:name="roadmap"' in html
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        {"timeline": "invalid"},
+        {"lanes": "invalid"},
+        {"lanes": [None]},
+        {"lanes": [{"bars": "invalid"}]},
+        {"lanes": [{"bars": [None]}]},
+        {"markers": "invalid"},
+        {"markers": [None]},
+    ],
+)
+def test_malformed_roadmap_is_left_to_the_generic_handler(plan):
+    markdown = _convert(f"<p>Before</p>{_make_roadmap_macro(plan)}<p>After</p>")
+    assert markdown == "Before\n\n[roadmap macro]\n\nAfter"
+
+
+def test_roadmap_macro_keeps_zero_duration_and_omits_missing_dates():
+    plan = {
+        "timeline": {"displayOption": "Month"},
+        "lanes": [
+            {"title": "Lane", "bars": [{"title": "Milestone", "duration": 0}]},
+            {"title": "Empty", "bars": None},
+        ],
+        "markers": None,
+    }
+    markdown = _convert(f"<p>Before</p>{_make_roadmap_macro(plan)}<p>After</p>")
+    assert markdown == (
+        "Before\n"
+        "\n"
+        "**Roadmap**\n"
+        "\n"
+        "| Lane | Item | Start | Duration (months) | Description |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| Lane | Milestone |  | 0 |  |\n"
+        "\n"
+        "After"
+    )
 
 
 def test_roadmap_macro_surrounding_content_preserved():

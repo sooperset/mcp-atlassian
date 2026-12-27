@@ -1029,7 +1029,7 @@ class BasePreprocessor:
             return tag
 
         def _text(value: object) -> str:
-            return str(value or "").replace("\n", " ").strip()
+            return ("" if value is None else str(value)).replace("\n", " ").strip()
 
         for macro in soup.find_all("ac:structured-macro", attrs={"ac:name": "roadmap"}):
             source = macro.find(
@@ -1045,13 +1045,30 @@ class BasePreprocessor:
                 continue
 
             tl = data.get("timeline") or {}
+            lanes = data.get("lanes") or []
+            markers = data.get("markers") or []
+            if (
+                not isinstance(tl, dict)
+                or not isinstance(lanes, list)
+                or not isinstance(markers, list)
+                or any(
+                    not isinstance(lane, dict)
+                    or not isinstance(lane.get("bars") or [], list)
+                    or any(not isinstance(bar, dict) for bar in lane.get("bars") or [])
+                    for lane in lanes
+                )
+                or any(not isinstance(marker, dict) for marker in markers)
+            ):
+                continue
+
             unit = (_text(tl.get("displayOption")) or "unit").lower()
             start_date = _text(tl.get("startDate"))[:10]
             end_date = _text(tl.get("endDate"))[:10]
 
             heading = _tag("p")
             _tag("strong", _text(data.get("title")) or "Roadmap", heading)
-            heading.append(f" ({start_date} to {end_date})")
+            if start_date or end_date:
+                heading.append(f" ({start_date} to {end_date})")
 
             table = _tag("table")
             header = _tag("tr", parent=_tag("thead", parent=table))
@@ -1064,7 +1081,7 @@ class BasePreprocessor:
             ):
                 _tag("th", label, header)
             body = _tag("tbody", parent=table)
-            for lane in data.get("lanes") or []:
+            for lane in lanes:
                 for bar in lane.get("bars") or []:
                     row = _tag("tr", parent=body)
                     for cell in (
@@ -1077,7 +1094,7 @@ class BasePreprocessor:
                         _tag("td", _text(cell), row)
 
             nodes: list[Tag] = [heading, table]
-            if markers := data.get("markers"):
+            if markers:
                 nodes.append(_tag("p", "Markers:"))
                 marker_list = _tag("ul")
                 for marker in markers:
