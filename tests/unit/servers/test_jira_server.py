@@ -15,10 +15,12 @@ from fastmcp import Client, FastMCP
 from fastmcp.client import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from mcp.types import BlobResourceContents, EmbeddedResource, TextContent
+from requests import HTTPError, Response
 from starlette.requests import Request
 
 from src.mcp_atlassian.jira import JiraFetcher
 from src.mcp_atlassian.jira.config import JiraConfig
+from src.mcp_atlassian.jira.issues import BatchCreateResult
 from src.mcp_atlassian.models.jira import (
     JiraCustomerRequest,
     JiraRequestType,
@@ -212,7 +214,7 @@ def mock_jira_fetcher():
                 issues = parsed_issues
             except (json.JSONDecodeError, TypeError):
                 raise ValueError("Issues must be a list or a valid JSON array string.")
-        mock_issues = []
+        mock_issues = BatchCreateResult()
         for idx, issue_data in enumerate(issues, 1):
             mock_issue = MagicMock()
             mock_issue.to_simplified_dict.return_value = {
@@ -1349,8 +1351,8 @@ async def test_batch_create_issues(jira_client, mock_jira_fetcher):
     text_content = response.content[0]
     assert text_content.type == "text"
     content = json.loads(text_content.text)
-    assert "message" in content
-    assert "issues" in content
+    assert set(content) == {"message", "issues"}
+    assert content["message"] == "Issues created successfully"
     assert len(content["issues"]) == 2
     assert content["issues"][0]["key"] == "TEST-1"
     assert content["issues"][1]["key"] == "TEST-2"
@@ -1358,6 +1360,113 @@ async def test_batch_create_issues(jira_client, mock_jira_fetcher):
     assert call_args[0] == test_issues
     assert "validate_only" in call_kwargs
     assert call_kwargs["validate_only"] is False
+
+
+@pytest.fixture
+def bulk_api(mock_jira_fetcher):
+    """Use the real batch implementation with a mock Jira API."""
+    fetcher = JiraFetcher(
+        config=JiraConfig(
+            url="https://test.atlassian.net",
+            auth_type="basic",
+            username="test",
+            api_token="dummy",
+        )
+    )
+    fetcher.jira = MagicMock()
+    mock_jira_fetcher.batch_create_issues.side_effect = fetcher.batch_create_issues
+    return fetcher.jira
+
+
+@pytest.mark.anyio
+async def test_batch_create_issues_reports_rejections_and_refetches(
+    jira_client, bulk_api
+):
+    rows = [
+        {"project_key": "TEST", "summary": title, "issue_type": "Task"}
+        for title in ("First", "Second", "Third")
+    ]
+    bulk_api.create_issues.return_value = {
+        "issues": [{"key": "TEST-1", "id": "1"}, {"key": "TEST-2", "id": "2"}],
+        "errors": [
+            {
+                "failedElementNumber": 1,
+                "elementErrors": {
+                    "errorMessages": ["Invalid input"],
+                    "errors": {"priority": "Unknown priority"},
+                },
+            }
+        ],
+    }
+    bulk_api.get_issue.side_effect = [
+        {"key": "TEST-1", "id": "1", "fields": {"summary": "First"}},
+        HTTPError("Forbidden"),
+    ]
+    response = await jira_client.call_tool(
+        "jira_batch_create_issues", {"issues": json.dumps(rows)}
+    )
+    result = json.loads(response.content[0].text)
+    assert [item["key"] for item in result["issues"]] == ["TEST-1", "TEST-2"]
+    assert result["issues"][0]["summary"] == "First"
+    assert result["issues"][1] == {"id": "2", "key": "TEST-2"}
+    assert "Created 2 of 3" in result["message"]
+    assert result["total_count"] == 3
+    # TEST-2 exists in Jira although reading it back failed.
+    assert result["success_count"] == 2
+    assert result["error_count"] == 2
+    assert result["errors"] == [
+        {
+            "stage": "create",
+            "index": 1,
+            "error": "Invalid input; priority: Unknown priority",
+        },
+        {"stage": "refetch", "issue_key": "TEST-2", "error": "Forbidden"},
+    ]
+    bulk_api.create_issues.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_batch_create_issues_all_rejected(jira_client, bulk_api):
+    row = {"project_key": "TEST", "summary": "First", "issue_type": "Task"}
+    response = Response()
+    response.status_code = 400
+    response._content = json.dumps(
+        {
+            "issues": [],
+            "errors": [
+                {
+                    "failedElementNumber": 0,
+                    "elementErrors": {"errors": {"summary": "Too long"}},
+                }
+            ],
+        }
+    ).encode()
+    bulk_api.create_issues.side_effect = HTTPError(response=response)
+    reply = await jira_client.call_tool(
+        "jira_batch_create_issues", {"issues": json.dumps([row])}
+    )
+    result = json.loads(reply.content[0].text)
+    assert "Created 0 of 1" in result["message"]
+    assert result["issues"] == []
+    assert result["success_count"] == 0
+    assert result["error_count"] == 1
+    assert result["errors"] == [
+        {"stage": "create", "index": 0, "error": "summary: Too long"}
+    ]
+    bulk_api.get_issue.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_batch_create_issues_validation_response(jira_client, bulk_api):
+    row = {"project_key": "TEST", "summary": "First", "issue_type": "Task"}
+    reply = await jira_client.call_tool(
+        "jira_batch_create_issues", {"issues": json.dumps([row]), "validate_only": True}
+    )
+    assert json.loads(reply.content[0].text) == {
+        "message": "Issues validated successfully",
+        "issues": [],
+    }
+    bulk_api.create_issues.assert_not_called()
 
 
 @pytest.mark.anyio

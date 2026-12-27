@@ -2304,10 +2304,26 @@ async def batch_create_issues(
         if validate_only
         else "Issues created successfully"
     )
-    result = {
+    result: dict[str, Any] = {
         "message": message,
         "issues": [issue.to_simplified_dict() for issue in created_issues],
     }
+    if created_issues.errors:
+        refetch_failed = sum(
+            error["stage"] == "refetch" for error in created_issues.errors
+        )
+        message = f"Created {len(created_issues)} of {len(issues_list)} issues."
+        if len(created_issues) < len(issues_list):
+            message += " Creation errors use zero-based input indexes."
+        if refetch_failed:
+            message += " Issues with refetch errors were created."
+        result.update(
+            message=message,
+            total_count=len(issues_list),
+            success_count=len(created_issues),
+            error_count=len(created_issues.errors),
+            errors=created_issues.errors,
+        )
     return json.dumps(result, indent=2, ensure_ascii=False)
 
 

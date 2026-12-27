@@ -2301,9 +2301,25 @@ class TestIssuesMixin:
         assert len(result) == 1
         assert result[0].key == "TEST-1"
 
-        # Verify error was logged
+        assert result.errors == [
+            {"stage": "create", "index": None, "error": "Invalid issue type"}
+        ]
         issues_mixin.jira.create_issues.assert_called_once()
         assert len(issues_mixin.jira.get_issue.mock_calls) == 1
+
+    @pytest.mark.parametrize("status", [400, 403, 500])
+    def test_batch_create_issues_propagates_request_errors(
+        self, issues_mixin: IssuesMixin, status: int
+    ) -> None:
+        response = MagicMock(status_code=status)
+        response.json.return_value = {"errors": {"project": "Invalid project"}}
+        issues_mixin.jira.create_issues.side_effect = HTTPError(
+            "Request failed", response=response
+        )
+        with pytest.raises(HTTPError, match="Request failed"):
+            issues_mixin.batch_create_issues(
+                [{"project_key": "TEST", "summary": "Task", "issue_type": "Task"}]
+            )
 
     def test_batch_parent_and_extra_fields(self, issues_mixin: IssuesMixin) -> None:
         """Localized types retain the parent and sibling fields in the request."""
