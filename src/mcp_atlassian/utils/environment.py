@@ -91,6 +91,105 @@ def _check_service_auth(
     return False
 
 
+def get_missing_service_settings(
+    service: str, *, site_alone_is_incomplete: bool = True
+) -> list[str]:
+    """Name the settings a skipped service still needs.
+
+    Args:
+        service: Service name (``"jira"`` or ``"confluence"``).
+        site_alone_is_incomplete: Whether a URL or Cloud ID without any
+            credential counts as incomplete. Pass ``False`` when clients can
+            send their own credentials with each request.
+
+    Returns:
+        Environment variable names, never their values, for the login method
+        that is closest to complete. Empty when the service is left unset,
+        receives its credentials later, or has no setting missing.
+    """
+    if is_env_truthy("ATLASSIAN_OAUTH_ENABLE") or is_env_truthy(
+        "ATLASSIAN_EXTERNAL_AUTH_ENABLE"
+    ):
+        return []
+
+    prefix = service.upper()
+
+    # Each setting lists the names that can provide it. The first is reported.
+    def oauth(name: str) -> tuple[str, ...]:
+        return (f"ATLASSIAN_OAUTH_{name}", f"{prefix}_OAUTH_{name}")
+
+    username = (f"{prefix}_USERNAME",)
+    api_token = (f"{prefix}_API_TOKEN", f"{prefix}_API_TOKEN_COMMAND")
+    personal_token = (f"{prefix}_PERSONAL_TOKEN", f"{prefix}_PERSONAL_TOKEN_COMMAND")
+    client_cert = (f"{prefix}_CLIENT_CERT",)
+    oauth_client = [oauth("CLIENT_ID"), oauth("CLIENT_SECRET")]
+    oauth_app = [oauth("REDIRECT_URI"), oauth("SCOPE")]
+    access_token = oauth("ACCESS_TOKEN")
+    oauth_cloud_id = ("ATLASSIAN_OAUTH_CLOUD_ID",)
+
+    def is_set(names: tuple[str, ...]) -> bool:
+        return any(os.getenv(name) for name in names)
+
+    url = os.getenv(f"{prefix}_URL")
+    url_setting = (f"{prefix}_URL",)
+    cloud_id = get_cloud_id_from_env(service)
+    # Login methods as (credentials, other required settings), default first.
+    methods: list[tuple[list[tuple[str, ...]], list[tuple[str, ...]]]]
+    if is_atlassian_cloud_url(url) if url else cloud_id:
+        methods = [
+            ([username, api_token], []),
+            (oauth_client, [*oauth_app, oauth_cloud_id]),
+            ([access_token], [oauth_cloud_id]),
+        ]
+        if not url:
+            # A Cloud ID can't stand in for the URL of a Server/DC login.
+            methods += [
+                ([personal_token], [url_setting]),
+                ([client_cert], [url_setting]),
+            ]
+        if all(map(is_set, (*oauth_client, *oauth_app))):
+            # Config loading picks OAuth here, even without the cloud ID.
+            methods = [(oauth_client, [oauth_cloud_id])]
+    else:
+        methods = [
+            ([personal_token], []),
+            ([username, api_token], []),
+            (oauth_client, []),
+            ([access_token], []),
+            ([client_cert], []),
+        ]
+
+    # Shared settings alone may belong to the other service.
+    has_own_credential = any(
+        os.getenv(name)
+        for names in (
+            username,
+            api_token,
+            personal_token,
+            client_cert,
+            *oauth_client,
+            access_token,
+        )
+        for name in names
+        if name.startswith(prefix)
+    )
+    started = [method for method in methods if any(map(is_set, method[0]))]
+    if url or os.getenv(f"{prefix}_CLOUD_ID", "").strip():
+        if not (started or has_own_credential or site_alone_is_incomplete):
+            return []
+    elif not has_own_credential:
+        return []
+
+    missing = min(
+        (
+            [names[0] for names in (*credentials, *others) if not is_set(names)]
+            for credentials, others in started or methods[:1]
+        ),
+        key=len,
+    )
+    return missing if url or cloud_id else [*url_setting, *missing]
+
+
 def get_available_services(
     headers: dict[str, str] | None = None,
 ) -> dict[str, bool | None]:
