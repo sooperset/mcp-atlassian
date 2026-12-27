@@ -31,9 +31,9 @@ configuration or the `X-Atlassian-Jira-Url` header, it rejects direct calls
 to the two hidden tools with `Unknown tool`. Other Cloud-only tools can still
 appear in the list and fail when called.
 
-For Jira Forms with Basic authentication, also set `ATLASSIAN_OAUTH_CLOUD_ID`.
-The Forms client reads this variable separately from the Cloud ID used to route
-scoped tokens. With OAuth it uses the ID from the OAuth configuration.
+With Basic authentication, Jira Forms checks `ATLASSIAN_OAUTH_CLOUD_ID`,
+`JIRA_CLOUD_ID` and `ATLASSIAN_CLOUD_ID` in that order. With OAuth it uses
+the ID from the OAuth configuration first.
 
 ### Content format differences
 

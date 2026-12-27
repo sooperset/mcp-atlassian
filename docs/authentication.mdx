@@ -60,8 +60,9 @@ URLs from the previous example, never the gateway URLs as site addresses.
 
 A Server/Data Center URL keeps that product on its own server, even with a
 shared Cloud ID. PATs, certificate-only connections and OAuth ignore this
-routing setting. Cloud OAuth uses `ATLASSIAN_OAUTH_CLOUD_ID`. The separate
-Jira Forms API also needs that variable when using an API token.
+routing setting. Cloud OAuth uses `ATLASSIAN_OAUTH_CLOUD_ID`. With an API
+token, Jira Forms uses that variable if set, then falls back to the Jira
+Cloud ID used for scoped tokens.
 
 ## Server and Data Center
 

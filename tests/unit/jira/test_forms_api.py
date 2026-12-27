@@ -53,7 +53,7 @@ class TestFormsApiMixinInitialization:
                 assert mixin._cloud_id == MOCK_CLOUD_ID
 
     def test_init_with_env_cloud_id(self, monkeypatch):
-        """Test initialization with cloud_id from environment variable."""
+        """Keep the original Forms setting ahead of the scoped token ID."""
         monkeypatch.setenv("ATLASSIAN_OAUTH_CLOUD_ID", MOCK_CLOUD_ID)
 
         config = JiraConfig(
@@ -61,11 +61,34 @@ class TestFormsApiMixinInitialization:
             username="test@example.com",
             api_token="test-token",
             auth_type="basic",
+            cloud_id="scoped-id",
         )
 
         with patch("atlassian.Jira"):
             mixin = FormsApiMixin(config)
             assert mixin._cloud_id == MOCK_CLOUD_ID
+
+    @pytest.mark.parametrize("variable", ["JIRA_CLOUD_ID", "ATLASSIAN_CLOUD_ID"])
+    def test_forms_use_scoped_token_cloud_id(self, variable: str) -> None:
+        env = {
+            "JIRA_USERNAME": "test@example.com",
+            "JIRA_API_TOKEN": "dummy",
+            variable: MOCK_CLOUD_ID,
+        }
+        with patch.dict("os.environ", env, clear=True):
+            config = JiraConfig.from_env()
+        with (
+            patch.dict("os.environ", clear=True),
+            patch("atlassian.Jira"),
+            patch.object(FormsApiMixin, "_forms_session") as session,
+        ):
+            mixin = FormsApiMixin(config)
+            request = session.return_value.request
+            request.return_value.json.return_value = []
+            assert mixin.get_issue_forms("TEST-1") == []
+            assert request.call_args.kwargs["url"] == (
+                f"https://api.atlassian.com/jira/forms/cloud/{MOCK_CLOUD_ID}/issue/TEST-1/form"
+            )
 
     def test_init_oauth_cloud_id_takes_precedence(self, monkeypatch):
         """Test that OAuth cloud_id takes precedence over environment variable."""
@@ -154,6 +177,8 @@ class TestFormsApiMixinConfigurationErrors:
 
         assert "Forms API requires a cloud_id" in str(exc_info.value)
         assert "ATLASSIAN_OAUTH_CLOUD_ID" in str(exc_info.value)
+        assert "JIRA_CLOUD_ID" in str(exc_info.value)
+        assert "ATLASSIAN_CLOUD_ID" in str(exc_info.value)
 
     def test_get_issue_forms_fails_fast_without_cloud_id(self, mixin_no_cloud_id):
         """Test that get_issue_forms fails fast when cloud_id is missing."""
