@@ -12,11 +12,12 @@ from fastmcp.tools import Tool
 from mcp.types import (
     CallToolRequest,
     CallToolRequestParams,
+    CallToolResult,
     TextContent,
     ToolAnnotations,
 )
 from mcp.types import Tool as MCPTool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from mcp_atlassian.utils.toolsets import get_toolset_tag
 
@@ -40,6 +41,7 @@ PINNED = frozenset(
         "jira_get_create_fields",
         "jira_get_field_options",
         "jira_get_issue",
+        "jira_get_link_types",
         "jira_get_project_issue_types",
         "jira_get_transitions",
         "jira_search",
@@ -65,36 +67,69 @@ class _Run(BaseModel):
     arguments: dict[str, Any]
 
 
-SEARCH = MCPTool(
-    name="search_tools",
-    description=(
-        "Find Jira and Confluence operations beyond the partial initial list. "
-        "Search before giving up on a missing action or field. Use short English "
-        "keywords for up to five matches, an exact tool name, or a group name "
-        "for all its tools. Query 'groups' to list groups. Pass the chosen name "
-        "and arguments matching inputSchema to its runner."
-    ),
-    inputSchema=_Search.model_json_schema(),
-    annotations=ToolAnnotations(readOnlyHint=True),
-)
+# Still callable by clients that cached the former discovery helper.
+SEARCH = "search_tools"
 READ = MCPTool(
     name="run_read_tool",
-    description=(
-        "Read data with a tool found by search_tools. Put its inputs in arguments."
-    ),
+    description="Read data.",
     inputSchema=_Run.model_json_schema(),
     annotations=ToolAnnotations(readOnlyHint=True),
 )
 WRITE = MCPTool(
     name="run_write_tool",
-    description=(
-        "Run a write tool found by search_tools. Put its inputs in arguments. "
-        "May change or delete data."
-    ),
+    description="May change or delete data.",
     inputSchema=_Run.model_json_schema(),
-    annotations=ToolAnnotations(readOnlyHint=False),
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),
 )
-HELPERS = frozenset({SEARCH.name, READ.name, WRITE.name})
+HELPERS = frozenset({SEARCH, READ.name, WRITE.name})
+
+_HINTS = {
+    "jira_get_issue_development_info": "PRs, commits, branches",
+    "jira_get_issues_development_info": "PRs, commits, branches",
+    "jira_get_sprints_from_board": "state active/future/closed",
+    "jira_remove_watcher": "account_id on Cloud, username on Server/DC",
+    "jira_edit_comment": "edit body or delete",
+    "confluence_check_content_permissions": "check user or group access",
+    "confluence_move_page": "append under target parent",
+    "confluence_get_attachments": "list files without downloading",
+}
+
+
+def restrict_references(tool: MCPTool, permitted: set[str]) -> MCPTool:
+    """Remove references to unavailable operations from a request-local copy."""
+
+    def clean(text: str) -> str:
+        return re.sub(
+            r"\b(?:jira|confluence)_[a-z0-9_]+\b",
+            lambda m: m[0] if m[0] in permitted else "an unavailable tool",
+            text,
+        )
+
+    if tool.description:
+        tool.description = clean(tool.description)
+    for prop in tool.inputSchema.get("properties", {}).values():
+        if "description" in prop:
+            prop["description"] = clean(prop["description"])
+    return tool
+
+
+def _signature(tool: MCPTool) -> str:
+    schema = tool.inputSchema
+    required = schema.get("required", [])
+    properties = schema.get("properties", {})
+    args = []
+    for name in sorted(properties, key=lambda p: p not in required):
+        param = name if name in required else name + "?"
+        kind = properties[name].get("type", "any")
+        if kind != "string":
+            param += f":{kind}"
+        args.append(param)
+    line = f"{tool.name}({','.join(args)})"
+    if hint := _HINTS.get(tool.name):
+        line += f" {hint}"
+    if tool.annotations and tool.annotations.destructiveHint:
+        line += " [destructive]"
+    return line
 
 
 def _runner(tool: Tool) -> str | None:
@@ -109,18 +144,29 @@ def _runner(tool: Tool) -> str | None:
     return None
 
 
-def helpers(tools: Sequence[Tool]) -> list[MCPTool]:
-    """Offer only runners with permitted targets in this request."""
-    available = {_runner(t) for t in tools}
-    runners = [r for r in (READ, WRITE) if r.name in available]
-    if not runners:
-        return []
-    # Clients may search the initial list locally before exposing this helper.
-    # Only advertise groups that are actually accessible in this request.
-    groups = {tag for t in tools if _runner(t) and (tag := get_toolset_tag(t.tags))}
-    discovery = SEARCH.model_copy(deep=True)
-    discovery.description = f"{SEARCH.description} Groups: {', '.join(sorted(groups))}."
-    return [discovery, *(tool.model_copy(deep=True) for tool in runners)]
+def helpers(tools: Sequence[Tool], descriptors: Sequence[MCPTool]) -> list[MCPTool]:
+    """Describe only the hidden operations permitted for this request."""
+    routes = {t.name: _runner(t) for t in tools}
+    read_only = WRITE.name not in routes.values()
+    result = []
+    for runner in (READ, WRITE):
+        lines = [
+            _signature(t)
+            for t in descriptors
+            if t.name not in PINNED and routes[t.name] == runner.name
+        ]
+        if not lines:
+            continue
+        helper = runner.model_copy(deep=True)
+        helper.description = (
+            ("Read-only access. No writes available. " if read_only else "")
+            + f"{runner.description} "
+            + 'Call directly with {"name":"...","arguments":{...}}. '
+            "No search needed. ? means optional. Values are strings unless marked. "
+            "Invalid arguments return the full schema.\n" + "\n".join(lines)
+        )
+        result.append(helper)
+    return result
 
 
 async def _keywords(catalog: list[Tool], query: str) -> list[Tool]:
@@ -168,7 +214,7 @@ async def search(
     """Search this request's permitted tools by group, name or English keywords."""
     catalog = [t for t in tools if _runner(t)]
     if not catalog:
-        message = f"Unknown tool: {SEARCH.name}"
+        message = f"Unknown tool: {SEARCH}"
         raise NotFoundError(message)
     query = _Search.model_validate(arguments).query.strip().lower()
     groups = {tag for t in catalog if (tag := get_toolset_tag(t.tags))}
@@ -184,9 +230,16 @@ async def search(
         matches = await _keywords(catalog, query)
 
     results = []
+    permitted = {t.name for t in tools}
     for tool in matches:
-        entry = describe(tool).model_dump(
-            include={"name", "description", "inputSchema", "outputSchema"},
+        entry = restrict_references(describe(tool), permitted).model_dump(
+            include={
+                "name",
+                "description",
+                "inputSchema",
+                "outputSchema",
+                "annotations",
+            },
             exclude_none=True,
         )
         results.append({**entry, "runner": _runner(tool)})
@@ -201,14 +254,36 @@ async def search(
     return [TextContent(type="text", text=json.dumps(payload, separators=(",", ":")))]
 
 
+def argument_error(tool: MCPTool, reason: str) -> CallToolResult:
+    """Return the permitted target's schema alongside an input error."""
+    return CallToolResult(
+        isError=True,
+        content=[
+            TextContent(type="text", text=reason),
+            TextContent(type="text", text=tool.model_dump_json(exclude_none=True)),
+        ],
+    )
+
+
 def resolve(
-    tools: Sequence[Tool], runner: str, arguments: dict[str, Any]
-) -> CallToolRequest:
+    tools: Sequence[Tool],
+    runner: str,
+    arguments: dict[str, Any],
+    describe: Callable[[Tool], MCPTool],
+) -> CallToolRequest | CallToolResult:
     """Build a normal call only for a currently permitted target of this kind."""
-    call = _Run.model_validate(arguments)
-    if not any(t.name == call.name and _runner(t) == runner for t in tools):
-        message = f"Unknown tool: {call.name}"
+    name = arguments.get("name")
+    if not isinstance(name, str):
+        raise ValueError('Expected {"name":"...","arguments":{...}}')
+    target = next((t for t in tools if t.name == name and _runner(t) == runner), None)
+    if target is None:
+        message = f"Unknown tool: {name}"
         raise NotFoundError(message)
+    try:
+        call = _Run.model_validate(arguments)
+    except ValidationError as exc:
+        descriptor = restrict_references(describe(target), {t.name for t in tools})
+        return argument_error(descriptor, str(exc))
     return CallToolRequest(
         params=CallToolRequestParams(name=call.name, arguments=call.arguments)
     )

@@ -1,6 +1,7 @@
 """Compact discovery through a client that only knows the initial list."""
 
 import json
+import re
 from functools import partial
 from unittest.mock import AsyncMock, MagicMock
 
@@ -86,16 +87,41 @@ async def test_first_list_and_reachable_catalog(monkeypatch, caplog, count):
         } <= shown.keys()
         assert not {"jira_edit_comment", "confluence_get_page_diff"} & shown.keys()
         assert not {WATCHERS, ADD} & shown.keys()
-        assert shown.keys() - original.keys() == {SEARCH, READ, WRITE}
+        assert shown.keys() - original.keys() == {READ, WRITE}
         assert all(shown[n] == original[n] for n in shown.keys() & original.keys())
-        assert "partial" in shown[SEARCH].description
-        assert "before" in shown[SEARCH].description
-        for name in (SEARCH, READ, WRITE):
+        assert "jira_get_link_types" in shown
+        assert shown[WRITE].annotations.destructiveHint is True
+        assert sum(len(t.model_dump_json()) for t in shown.values()) * 2 < sum(
+            len(t.model_dump_json()) for t in original.values()
+        )
+        for name in (READ, WRITE):
             assert shown[name].annotations.readOnlyHint is (name != WRITE)
 
+        signatures = {}
+        for runner in (READ, WRITE):
+            for line in shown[runner].description.splitlines()[1:]:
+                name, _, tail = line.partition("(")
+                assert name not in signatures
+                signatures[name] = runner
+                tool = original[name]
+                schema = tool.inputSchema
+                params = tail.partition(")")[0].split(",")
+                assert {p.partition(":")[0].rstrip("?") for p in params} == set(
+                    schema["properties"]
+                )
+                for param in params:
+                    key, _, kind = param.partition(":")
+                    field = key.rstrip("?")
+                    assert key.endswith("?") == (
+                        field not in schema.get("required", [])
+                    )
+                    assert (kind or "string") == schema["properties"][field]["type"]
+                assert ("[destructive]" in line) == bool(
+                    tool.annotations.destructiveHint
+                )
+        assert signatures.keys() == original.keys() - shown.keys()
         found = set()
         for group in (await search(client, "groups"))["groups"]:
-            assert group in shown[SEARCH].description
             for entry in (await search(client, group))["tools"]:
                 name = entry["name"]
                 tool = original[name]
@@ -104,8 +130,13 @@ async def test_first_list_and_reachable_catalog(monkeypatch, caplog, count):
                 assert entry["inputSchema"] == tool.inputSchema
                 assert entry.get("outputSchema") == tool.outputSchema
                 assert entry["description"] == tool.description
+                assert entry["annotations"] == tool.annotations.model_dump(
+                    exclude_none=True
+                )
                 write = "write" in tool.meta["fastmcp"]["tags"]
                 assert entry["runner"] == (WRITE if write else READ)
+                if name in signatures:
+                    assert entry["runner"] == signatures[name]
                 dispatch.reset_mock()
                 assert not (await compare(client, entry["runner"], name, {})).isError
                 assert dispatch.await_count == 2
@@ -192,7 +223,12 @@ async def test_excluded_targets(monkeypatch, settings, target):
     dispatch = AsyncMock()
     monkeypatch.setattr(ErrorPreservingFastMCP, "_call_tool_mcp", dispatch)
     async with Client(main_mcp) as client:
-        names = {t.name for t in await client.list_tools()}
+        listed = await client.list_tools()
+        for tool in listed:
+            assert not re.search(rf"\b{target}\b", tool.description or "")
+            assert not re.search(rf"\b{target}\b", json.dumps(tool.inputSchema))
+            assert tool.name != target
+        names = {t.name for t in listed}
         if "READ_ONLY_MODE" in settings or "ENABLED_TOOLS" in settings:
             assert WRITE not in names
         assert (await search(client, target))["tools"] == []
@@ -221,10 +257,51 @@ async def test_helper_description_respects_the_current_catalog(monkeypatch):
     monkeypatch.setenv("ENABLED_TOOLS", f"{WATCHERS},{hidden}")
     async with Client(main_mcp) as client:
         tools = {t.name: t for t in await client.list_tools()}
-        assert set(tools) == {SEARCH, READ}
-        assert "jira_watchers" in tools[SEARCH].description
-        assert "confluence_labels" not in tools[SEARCH].description
-        assert "jira_links" not in tools[SEARCH].description
+        assert set(tools) == {READ}
+        assert "Read-only" in tools[READ].description
+        assert WATCHERS in tools[READ].description
+        assert ADD not in tools[READ].description
+        groups = (await search(client, "groups"))["groups"]
+        assert "jira_watchers" in groups
+        assert "confluence_labels" not in groups
+        assert "jira_links" not in groups
+
+
+async def test_filtered_references_in_pins_results_and_errors(monkeypatch):
+    # Both a pinned operation and a hidden operation reference another tool.
+    pinned = "jira_create_issue_link"
+    hidden = "confluence_list_page_templates"
+    enabled = [pinned, hidden, WATCHERS, "jira_get_worklog", "jira_get_agile_boards"]
+    monkeypatch.setenv("ENABLED_TOOLS", ",".join(enabled))
+    async with Client(main_mcp) as client:
+        listed = {t.name: t for t in await client.list_tools()}
+        assert hidden in listed[READ].description
+        assert "jira_get_link_types" not in listed[pinned].model_dump_json()
+        assert "jira_add_comment" not in listed[pinned].model_dump_json()
+        entry = (await search(client, hidden))["tools"][0]
+        error = await run(client, READ, hidden, {"limit": -1})
+        assert error.isError
+        for text in (json.dumps(entry), error.model_dump_json()):
+            assert "confluence_get_page_template" not in text
+        assert json.loads(error.content[1].text)["inputSchema"] == entry["inputSchema"]
+
+
+async def test_bad_runner_arguments_return_only_the_matching_schema(jira):
+    async with Client(main_mcp) as client:
+        await client.list_tools()
+        for runner, name in ((READ, WATCHERS), (WRITE, ADD)):
+            for args in ({}, [], {"issue_key": "!"}):
+                result = await run(client, runner, name, args)
+                assert result.isError
+                schema = json.loads(result.content[1].text)
+                assert schema["name"] == name
+                assert "issue_key" in schema["inputSchema"]["required"]
+            other = WRITE if runner == READ else READ
+            denied = await run(client, other, name, {})
+            assert denied.isError and len(denied.content) == 1
+            assert "inputSchema" not in denied.content[0].text
+    jira.get_issue_watchers.assert_not_called()
+    jira.add_watcher.assert_not_called()
 
 
 @pytest.fixture
@@ -367,7 +444,10 @@ async def test_compact_never_lists_more_than_the_permitted_tools(monkeypatch, se
     dispatch = AsyncMock(return_value=([], {"result": "ok"}))
     monkeypatch.setattr(ErrorPreservingFastMCP, "_call_tool_mcp", dispatch)
     async with Client(main_mcp) as client:
-        assert await client.list_tools() == original
+        shown = await client.list_tools()
+        assert len(shown) <= len(original)
+        if len(shown) == len(original):
+            assert [t.name for t in shown] == [t.name for t in original]
         for tool in original:
             (entry,) = (await search(client, tool.name))["tools"]
             assert not (await compare(client, entry["runner"], tool.name, {})).isError
@@ -381,7 +461,7 @@ async def test_helpers_appear_once_they_shorten_the_list(monkeypatch):
     async with Client(main_mcp) as client:
         assert {t.name for t in await client.list_tools()} == {
             "jira_search",
-            SEARCH,
+            "jira_get_link_types",
             READ,
         }
         (entry,) = (await search(client, WATCHERS))["tools"]

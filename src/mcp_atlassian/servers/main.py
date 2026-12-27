@@ -15,13 +15,19 @@ from urllib.parse import urlparse
 
 from fastmcp import FastMCP
 from fastmcp import settings as fastmcp_settings
-from fastmcp.exceptions import NotFoundError
+from fastmcp.exceptions import NotFoundError, ValidationError
 from fastmcp.server.event_store import EventStore
 from fastmcp.server.http import StarletteWithLifespan
 from fastmcp.tools import Tool as FastMCPTool
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken as SDKAccessToken
-from mcp.types import CallToolRequest, ListToolsRequest, ListToolsResult, ServerResult
+from mcp.types import (
+    CallToolRequest,
+    CallToolResult,
+    ListToolsRequest,
+    ListToolsResult,
+    ServerResult,
+)
 from mcp.types import Tool as MCPTool
 from starlette.middleware import Middleware
 from starlette.requests import Request
@@ -494,7 +500,10 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
         filtered_tools = [self._describe(t) for t in allowed]
         state = ctx["app_lifespan_state"]
         if state and state.compact_tool_list:
-            filtered_tools.extend(compact.helpers(allowed))
+            permitted = {t.name for t in allowed}
+            for descriptor in filtered_tools:
+                compact.restrict_references(descriptor, permitted)
+            filtered_tools.extend(compact.helpers(allowed, filtered_tools))
 
         logger.debug(
             f"_list_tools_mcp: Total tools after filtering: {len(filtered_tools)}"
@@ -509,26 +518,43 @@ class AtlassianMCP(ErrorPreservingFastMCP[MainAppContext]):
         # byte-identical messages here (no exists-but-disabled leak), decoupled from
         # upstream's error format (FastMCP uses a repr-quoted name).
         ctx = self._tool_filter_context()
-        if ctx is not None:
-            state = ctx["app_lifespan_state"]
-            if key in compact.HELPERS and state and state.compact_tool_list:
-                allowed = await self._permitted_tools(ctx)
-                if key == compact.SEARCH.name:
-                    return await compact.search(allowed, arguments, self._describe)
-                # Reuse the SDK's validation and result handling for the target
-                # without creating a new session or changing the request context.
-                request = compact.resolve(allowed, key, arguments)
-                handler = self._mcp_server.request_handlers[CallToolRequest]
-                return (await handler(request)).root
+        if ctx is None:
+            return await super()._call_tool_mcp(key, arguments)
+        state = ctx["app_lifespan_state"]
+        if key in compact.HELPERS and state and state.compact_tool_list:
+            allowed = await self._permitted_tools(ctx)
+            if key == compact.SEARCH:
+                return await compact.search(allowed, arguments, self._describe)
+            # Reuse the SDK's validation and result handling for the target
+            # without creating a new session or changing the request context.
+            request = compact.resolve(allowed, key, arguments, self._describe)
+            if isinstance(request, CallToolResult):
+                return request
+            handler = self._mcp_server.request_handlers[CallToolRequest]
+            return (await handler(request)).root
 
-            tool_obj = await self.get_tool(key)
-            if (
-                tool_obj is None
-                or not self._is_tool_authorized(key, tool_obj, ctx)
-                or not self._is_tool_supported_on_deployment(tool_obj, ctx)
-            ):
-                raise NotFoundError(f"Unknown tool: {key}")
-        return await super()._call_tool_mcp(key, arguments)
+        tool_obj = await self.get_tool(key)
+        if (
+            tool_obj is None
+            or not self._is_tool_authorized(key, tool_obj, ctx)
+            or not self._is_tool_supported_on_deployment(tool_obj, ctx)
+        ):
+            message = f"Unknown tool: {key}"
+            raise NotFoundError(message)
+        try:
+            return await super()._call_tool_mcp(key, arguments)
+        except ValidationError as exc:
+            # The SDK turns exceptions into text at the call boundary. Handle
+            # argument validation here, while it is distinct from service errors.
+            if not state or not state.compact_tool_list:
+                raise
+            permitted = {t.name for t in await self._permitted_tools(ctx)}
+            if key not in permitted:
+                raise
+            descriptor = compact.restrict_references(
+                self._describe(tool_obj), permitted
+            )
+            return compact.argument_error(descriptor, str(exc))
 
     def http_app(
         self,

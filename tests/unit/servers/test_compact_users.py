@@ -42,7 +42,8 @@ async def test_compact_clients_keep_their_own_services_and_identity(monkeypatch)
     monkeypatch.setenv("JIRA_FETCHER_MAX_WORKERS", "2")
     monkeypatch.setenv(
         "ENABLED_TOOLS",
-        "jira_get_issue_watchers,confluence_get_labels,confluence_add_label",
+        "jira_get_issue_watchers,jira_get_worklog,jira_get_project_versions,"
+        "confluence_get_attachments,confluence_get_labels,confluence_add_label",
     )
     monkeypatch.setattr(urls, "_check_dns_resolution", lambda *a, **kw: None)
     monkeypatch.setattr(dependencies, "_validation_cache", TTLCache(maxsize=4, ttl=60))
@@ -85,11 +86,15 @@ async def test_compact_clients_keep_their_own_services_and_identity(monkeypatch)
             "http://127.0.0.1:8000/mcp", headers=headers, httpx_client_factory=http
         )
         async with Client(transport) as client:
-            shown = {tool.name for tool in await client.list_tools()}
-            wiki_tools = {"confluence_get_labels", "confluence_add_label"}
-            assert shown == {"jira_get_issue_watchers"} | (
-                wiki_tools if has_wiki else set()
-            )
+            shown = {tool.name: tool for tool in await client.list_tools()}
+            reads = shown["run_read_tool"].description
+            assert "jira_get_issue_watchers" in reads
+            assert ("confluence_get_attachments" in reads) == has_wiki
+            assert ("run_write_tool" in shown) == has_wiki
+            if has_wiki:
+                assert "confluence_add_label" in shown["run_write_tool"].description
+            else:
+                assert "confluence_" not in reads
             result = await client.call_tool_mcp(
                 "run_read_tool",
                 {"name": "jira_get_issue_watchers", "arguments": {"issue_key": "SO-1"}},
