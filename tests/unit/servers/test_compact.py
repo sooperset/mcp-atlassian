@@ -123,7 +123,8 @@ async def test_keyword_and_exact_search(monkeypatch):
         assert hits[0]["name"] == "jira_get_sprints_from_board"
         assert (await search(client, hits[0]["name"]))["tools"] == hits[:1]
         assert len((await search(client, "jira_agile"))["tools"]) > 5
-        assert (await search(client, "zzznomatches"))["tools"] == []
+        empty = await search(client, "zzznomatches")
+        assert empty["tools"] == [] and "groups" in empty["hint"]
         for runner, name in (
             (READ, ADD),
             (WRITE, WATCHERS),
@@ -139,6 +140,25 @@ async def test_keyword_and_exact_search(monkeypatch):
         assert (await run(client, READ, WATCHERS, [])).isError
         assert await client.list_tools() == initial
     dispatch.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("confluence attachment", "confluence_get_attachments"),
+        ("confluence attachments", "confluence_get_attachments"),
+        ("confluence upload attachment", "confluence_upload_attachment"),
+        ("jira work log", "jira_get_worklog"),
+        ("jira add worklogs", "jira_add_worklog"),
+        ("jira create issue link", "jira_create_issue_link"),
+    ],
+)
+async def test_operation_names_rank_before_incidental_mentions(query, expected):
+    async with Client(main_mcp) as client:
+        hits = (await search(client, query))["tools"]
+        assert 1 <= len(hits) <= 5
+        assert hits[0]["name"] == expected
+        assert all(t["name"].startswith(query.split()[0] + "_") for t in hits)
 
 
 @pytest.mark.parametrize(
