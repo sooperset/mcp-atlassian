@@ -1,300 +1,194 @@
 ---
 title: "Authentication"
-description: "Configure authentication for MCP Atlassian — API tokens, PATs, mTLS, and OAuth 2.0"
+description: "Choose credentials for Jira and Confluence on Cloud, Server or Data Center."
 ---
 
-MCP Atlassian supports four authentication methods depending on your Atlassian deployment type.
+Choose one method per product. Put the settings in a private environment file
+outside the directory used for uploads. Omit the other product's settings if
+you only use one. For a shared server, start with
+[per-request authentication](/docs/http-transport#authentication-methods).
 
-## API Token (Cloud) - Recommended
+## Cloud API token
 
-The simplest method for Atlassian Cloud users.
+Create an [Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens)
+for the account that will run the tools. Use its email address and the site
+URL. Include `/wiki` for Confluence Cloud.
 
-<Steps>
-  <Step title="Create API Token">
-    Go to https://id.atlassian.com/manage-profile/security/api-tokens
-  </Step>
-  <Step title="Generate Token">
-    Click **Create API token**, give it a name
-  </Step>
-  <Step title="Copy Token">
-    Copy the token immediately - you won't see it again
-  </Step>
-</Steps>
-
-**Environment variables:**
-```bash
+```dotenv
 JIRA_URL=https://your-company.atlassian.net
-JIRA_USERNAME=your.email@company.com
-JIRA_API_TOKEN=your_api_token
+JIRA_USERNAME=you@example.com
+JIRA_API_TOKEN=replace-with-api-token
 
 CONFLUENCE_URL=https://your-company.atlassian.net/wiki
-CONFLUENCE_USERNAME=your.email@company.com
-CONFLUENCE_API_TOKEN=your_api_token
+CONFLUENCE_USERNAME=you@example.com
+CONFLUENCE_API_TOKEN=replace-with-api-token
 ```
 
-## Personal Access Token (Server/Data Center)
+Cloud prefers OAuth over these Basic credentials. Remove unused OAuth settings
+when switching to an API token.
 
-For Server or Data Center deployments.
+## Server and Data Center
 
-<Steps>
-  <Step title="Access Profile">
-    Go to your profile (avatar) → **Profile** → **Personal Access Tokens**
-  </Step>
-  <Step title="Create Token">
-    Click **Create token**, name it, set expiry
-  </Step>
-  <Step title="Copy Token">
-    Copy the token immediately
-  </Step>
-</Steps>
+Create a personal access token (PAT) in each product's profile. Include any
+installation path in the base URL.
 
-**Environment variables:**
-```bash
-JIRA_URL=https://jira.your-company.com
-JIRA_PERSONAL_TOKEN=your_personal_access_token
+```dotenv
+JIRA_URL=https://jira.example.com
+JIRA_PERSONAL_TOKEN=replace-with-jira-pat
 
-CONFLUENCE_URL=https://confluence.your-company.com
-CONFLUENCE_PERSONAL_TOKEN=your_personal_access_token
+CONFLUENCE_URL=https://apps.example.com/confluence
+CONFLUENCE_PERSONAL_TOKEN=replace-with-confluence-pat
 ```
 
-<Note>
-For multi-user HTTP deployments where clients send their own PATs, follow the
-[Server/DC per-request authentication setup](/docs/http-transport#authentication-methods).
-That setup uses non-empty server-side PAT values only to initialize the service
-configuration; each request's `Authorization: Token ...` value replaces them.
-</Note>
+If your site allows Basic authentication, replace the PAT with the username
+and password. The password goes in the API token field.
 
-<Note>
-Enterprise CA certificates in the OS trust store (Windows Certificate Store, macOS Keychain, Linux system CAs) are trusted automatically.
-For self-signed certificates not in the OS trust store, set `JIRA_SSL_VERIFY=false` and/or `CONFLUENCE_SSL_VERIFY=false`.
-For header-based PAT requests (`X-Atlassian-*-Url`), this setting applies only to the `JIRA_URL`/`CONFLUENCE_URL` origin and to hosts under `MCP_ALLOWED_URL_DOMAINS`; other request URLs keep certificate verification on.
-</Note>
-
-## Client Certificate (mTLS) (Server/Data Center)
-
-Use mutual TLS when your Jira or Confluence Server/Data Center instance requires a client certificate. This authentication method does not require a username, API token, or personal access token.
-
-Set `*_CLIENT_CERT` to either a combined certificate-and-private-key PEM, or set it with the matching `*_CLIENT_KEY` when the certificate and key are separate files:
-
-```bash
-JIRA_URL=https://jira.your-company.com
-JIRA_CLIENT_CERT=/etc/mcp-atlassian/jira-client-cert.pem
-JIRA_CLIENT_KEY=/etc/mcp-atlassian/jira-client-key.pem
-
-CONFLUENCE_URL=https://confluence.your-company.com
-CONFLUENCE_CLIENT_CERT=/etc/mcp-atlassian/confluence-client-combined.pem
+```dotenv
+JIRA_URL=https://jira.example.com
+JIRA_USERNAME=your-username
+JIRA_API_TOKEN=replace-with-password
 ```
 
-In the example, Jira uses separate certificate and key files, while Confluence uses a combined PEM. For a combined PEM, omit `*_CLIENT_KEY`. The matching `JIRA_*` and `CONFLUENCE_*` variables configure each service independently.
+Use the `CONFLUENCE_` prefix for Confluence. Server and Data Center prefer a
+PAT, then OAuth, then Basic, then a client certificate alone.
 
-In a multi-user deployment, the configured client certificate is attached to every user's request and is sent only to the configured `JIRA_URL` or `CONFLUENCE_URL`. Use it to protect the connection (mTLS), and do not let the upstream server or proxy map the certificate to a specific Atlassian account.
+### Client certificates
 
-<Warning>
-**Encrypted private keys are not supported.** If your key is passphrase-protected, decrypt it first:
+For mutual TLS (mTLS), give the server a client certificate and its
+unencrypted private key. Jira below uses separate PEM files. Confluence
+uses one combined PEM, so omit `CONFLUENCE_CLIENT_KEY`.
 
-```bash
-openssl rsa -in encrypted.key -out decrypted.key
+```dotenv
+JIRA_URL=https://jira.example.com
+JIRA_CLIENT_CERT=/certs/jira.pem
+JIRA_CLIENT_KEY=/certs/jira-key.pem
+
+CONFLUENCE_URL=https://apps.example.com/confluence
+CONFLUENCE_CLIENT_CERT=/certs/confluence-combined.pem
 ```
 
-`JIRA_CLIENT_KEY_PASSWORD` and `CONFLUENCE_CLIENT_KEY_PASSWORD` are recognised environment variables but will raise a configuration error at startup if set to a non-empty value.
-</Warning>
+Leave `JIRA_CLIENT_KEY_PASSWORD` and `CONFLUENCE_CLIENT_KEY_PASSWORD` unset.
+A nonempty password with a client certificate causes an error when creating
+the service client. Keep server certificate verification on. For a private
+certificate authority, install its root in the system trust store or set
+`REQUESTS_CA_BUNDLE` to a trusted CA bundle.
 
-<Note>
-If your Server/DC instance uses a self-signed or internal CA certificate alongside mTLS, set `JIRA_SSL_VERIFY=false` and/or `CONFLUENCE_SSL_VERIFY=false` as well.
-</Note>
+A fixed site can use mTLS alongside user credentials. On a shared server,
+use the certificate to secure the connection and let Atlassian identify
+each user separately. Certificate-only HTTP access would require
+[sharing the operator's credentials](/docs/http-transport#authentication-methods).
 
-<Note>
-When using mTLS as the sole authentication method, MCP clients that connect without an `Authorization` header (such as a locally running OpenCode instance) will be rejected by default. Set `ALLOW_GLOBAL_CRED_FALLBACK=true` to allow the server to use the configured certificate credentials for requests that carry no per-request auth header:
+## Check the connection
+
+Run this with the path to your file. Look for `OK` and the expected user
+for each configured URL.
 
 ```bash
-ALLOW_GLOBAL_CRED_FALLBACK=true
+uvx mcp-atlassian --env-file /path/to/atlassian.env --check
 ```
 
-Only set this when the server is not exposed to untrusted callers, as it allows any unauthenticated client to transact under the operator's certificate identity.
-</Note>
+To fetch a secret from a password manager, replace an API token or PAT
+variable with its `_COMMAND` variant, such as `JIRA_API_TOKEN_COMMAND`. Keep
+the username for Basic authentication. The command must print just the
+credential, without needing a shell or standard input. A directly set value
+wins. The server runs the command on first use and reuses the result.
 
-## OAuth 2.0 (Cloud) - Advanced
+`--check` reads credentials directly. It does not run credential commands
+or receive HTTP headers. For those setups, call a read tool through your
+configured client.
 
-OAuth 2.0 provides enhanced security features but requires more setup. For most users, API Token authentication is simpler and sufficient.
+## OAuth 2.0
 
-### Setup Steps
+### Cloud setup wizard
 
-<Steps>
-  <Step title="Create OAuth App">
-    Go to [Atlassian Developer Console](https://developer.atlassian.com/console/myapps/) and create an "OAuth 2.0 (3LO) integration" app
-  </Step>
-  <Step title="Configure Permissions">
-    [Atlassian requires](https://developer.atlassian.com/cloud/confluence/oauth-2-3lo-apps/)
-    that you enable each API scope in the developer console before requesting it.
-    Choose only the scopes for the tools you use.
-  </Step>
-  <Step title="Set Callback URL">
-    Set to `http://localhost:8080/callback`
-  </Step>
-  <Step title="Run Setup Wizard">
-    ```bash
-    # Using uvx
-    uvx mcp-atlassian --oauth-setup -v
+1. Create an OAuth 2.0 (3LO) app in the [Atlassian developer console](https://developer.atlassian.com/console/myapps/).
+   Set its callback to `http://localhost:8080/callback`.
+2. Enable the scopes your tools need. The example below covers Jira reads
+   and Confluence search, page and space reads. Include `offline_access` for
+   automatic refresh. The wizard's built-in list omits several of these reads.
+3. Save these settings in a private file. Replace the client ID, secret and
+   URLs, then run the wizard on the computer with your browser. Run it on the host
+   because the callback listens only on `127.0.0.1`.
 
-    # Or using Docker
-    docker run --rm -i \
-      -p 8080:8080 \
-      -v "${HOME}/.mcp-atlassian:/home/app/.mcp-atlassian" \
-      ghcr.io/sooperset/mcp-atlassian:latest --oauth-setup -v
-    ```
-  </Step>
-  <Step title="Complete Authorization">
-    Enter your client ID, secret and redirect URI. At the scope prompt, enter
-    the full list separated by spaces, including `offline_access` for refresh.
-    Pressing Enter accepts the displayed list. The built-in default omits
-    Confluence Cloud search, current user and v2 reads. Finish authorization
-    in the browser.
-  </Step>
-</Steps>
-
-**Environment variables (after setup):**
-```bash
+```dotenv
 JIRA_URL=https://your-company.atlassian.net
 CONFLUENCE_URL=https://your-company.atlassian.net/wiki
-ATLASSIAN_OAUTH_CLOUD_ID=your_cloud_id_from_wizard
-ATLASSIAN_OAUTH_CLIENT_ID=your_oauth_client_id
-ATLASSIAN_OAUTH_CLIENT_SECRET=your_oauth_client_secret
+ATLASSIAN_OAUTH_CLIENT_ID=replace-with-client-id
+ATLASSIAN_OAUTH_CLIENT_SECRET=replace-with-client-secret
 ATLASSIAN_OAUTH_REDIRECT_URI=http://localhost:8080/callback
-# Example for Jira reads and Confluence Cloud search, page and space reads
 ATLASSIAN_OAUTH_SCOPE="read:jira-work read:jira-user read:confluence-user search:confluence read:page:confluence read:space:confluence offline_access"
 ```
 
-<Warning>
-Include `offline_access` in your scope to allow automatic token refresh.
-</Warning>
-
-#### OAuth token storage
-
-Cloud and Data Center OAuth use the system keyring and a fallback file in
-`~/.mcp-atlassian`. On POSIX the directory mode is `0700` and the file mode
-is `0600`. On native Windows, including uvx, the server creates the file with
-a protected access list for the current Windows account. It checks that list
-before writing. If the filesystem cannot enforce it, the server logs an error
-and leaves any previous file intact. Without a working keyring or private file,
-a restart can require authorization again. Use a private profile on NTFS.
-
-Docker Desktop runs the Linux code in the container. A bind mount can expose
-the file through Windows host permissions even when the container reports
-`0600`. Use a private Docker volume or restrict access to the host directory.
-
-#### Confluence Cloud granular scopes
-
-On Cloud, OAuth requests go through the `api.atlassian.com` gateway. Atlassian
-has removed most Confluence v1 REST endpoints there (410 Gone), so the server
-uses the v2 REST API for those operations. v2 endpoints accept only granular
-scopes: with classic scopes such as `read:confluence-content.all` alone they
-answer `401 scope does not match`.
-
-Add the granular scopes to your app in the developer console (Permissions,
-Confluence API, Granular scopes), list them in `ATLASSIAN_OAUTH_SCOPE`, and
-authorize again so the token carries them.
-
-| Scope | Needed for |
-|---|---|
-| `read:page:confluence` | Reading pages, page history and diffs, page labels, the space page tree |
-| `read:space:confluence` | Listing spaces and resolving a space key |
-| `read:comment:confluence` | Reading footer and inline comments |
-| `read:attachment:confluence` | Listing and reading attachments |
-| `read:hierarchical-content:confluence` | Listing a page's children. Page summaries also use `read:page:confluence` and `read:space:confluence` |
-| `write:page:confluence` | Creating, updating and moving pages, setting the page emoji |
-| `delete:page:confluence` | Deleting pages |
-| `write:comment:confluence` | Adding comments and replies |
-| `delete:attachment:confluence` | Deleting attachments |
-
-For v1 endpoints, include the corresponding classic scopes too.
-Use `read:confluence-user` for current user validation and
-`search:confluence` for content search, even in read-only mode.
-Adding labels and uploading attachments still use v1 endpoints.
-For Helm, set `oauth.scope` to the same list you authorized.
-
-### MCP OAuth Proxy (DCR + Discovery)
-
-Enable this when running a remote MCP endpoint that should onboard MCP clients
-through the standard OAuth discovery/DCR flow (`401` challenge, `/.well-known/*`,
-`/register`, `/authorize`, `/token`, callback).
-
 ```bash
-ATLASSIAN_OAUTH_PROXY_ENABLE=true
-PUBLIC_BASE_URL=https://mcp.example.com/mcp-atlassian
-ATLASSIAN_OAUTH_ALLOWED_CLIENT_REDIRECT_URIS=http://localhost:*,http://127.0.0.1:*,https://chatgpt.com/connector_platform_oauth_redirect
-ATLASSIAN_OAUTH_ALLOWED_GRANT_TYPES=authorization_code,refresh_token
-ATLASSIAN_OAUTH_REQUIRE_CONSENT=true
+uvx mcp-atlassian --env-file /path/to/atlassian.env --oauth-setup -v
 ```
 
-<Note>
-This mode is opt-in. Existing API token, PAT, and header-based OAuth flows continue
-to work without enabling the proxy.
-</Note>
+Accept the displayed values and authorize in the browser within five minutes.
+Add `ATLASSIAN_OAUTH_CLOUD_ID` to the file using the ID printed by the wizard.
+It selects the first accessible site, so confirm the ID if you have more than
+one. Run [the connection check](#check-the-connection) as the same OS user.
+Use the [installation guide](/docs/installation) for your client's config format.
 
-<Warning>
-The callback configured in `ATLASSIAN_OAUTH_REDIRECT_URI` is for the upstream
-Atlassian identity provider, not a dynamically registered MCP client. A DCR
-client's `redirect_uri` must be different from this OAuth proxy IdP callback.
-Registration is rejected with `invalid_redirect_uri` if the two callbacks collide,
-preventing a callback loop.
-</Warning>
+### Confluence Cloud granular scopes
 
-#### Disabling CIMD for air-gapped / restricted-egress deployments
+Enable the matching scopes in your app, add them to `ATLASSIAN_OAUTH_SCOPE`
+and authorize again. Changing the file alone leaves the token unchanged.
 
-By default the proxy also advertises and resolves CIMD (Client ID Metadata
-Document) client IDs — `https://` URLs that it fetches to learn a client's
-metadata. On a Data Center/Server instance running inside a private network
-with no outbound internet access, that fetch can never succeed, and FastMCP
-separately refuses to fetch a CIMD URL hosted on a private address, so an
-internally-hosted one won't work either. MCP clients that support CIMD try
-it before DCR, so leaving it advertised there just makes those particular
-clients fail to authorize, even though the local DCR flow would have worked.
+| Operation | Scope |
+| --- | --- |
+| Validate the current user, including in read-only mode | `read:confluence-user` |
+| Search content | `search:confluence` |
+| Read pages and versions | `read:page:confluence` |
+| List spaces and resolve space keys | `read:space:confluence` |
+| List direct children | `read:hierarchical-content:confluence` plus page and space reads for summaries |
+| Read comments or attachments | `read:comment:confluence` or `read:attachment:confluence` |
+| Create or update pages | `write:page:confluence` |
+| Add comments or replies | `write:comment:confluence` |
+| Delete pages or attachments | `delete:page:confluence` or `delete:attachment:confluence` |
 
-```bash
-ATLASSIAN_OAUTH_ENABLE_CIMD=false
+Some operations still use v1 endpoints, including page moves, adding labels
+and uploading attachments. Check the [Confluence API permissions](https://developer.atlassian.com/cloud/confluence/oauth-2-3lo-apps/)
+for each operation. A tool may also read content before writing it.
+
+### Existing access tokens
+
+Supply an access token issued elsewhere with the matching service URL.
+For Cloud, also set the site ID.
+
+```dotenv
+JIRA_URL=https://your-company.atlassian.net
+ATLASSIAN_OAUTH_CLOUD_ID=replace-with-cloud-id
+JIRA_OAUTH_ACCESS_TOKEN=replace-with-access-token
 ```
 
-With it set to `false`, clients use DCR instead, which works the same way
-either way. Leave it unset (default `true`) for a normal deployment with
-outbound internet access.
+For Server or Data Center, use the instance URL directly. The local setup
+wizard targets Cloud. Use the instance's OAuth provider for a token, or
+configure the [HTTP OAuth proxy](/docs/http-transport).
 
-<Note>
-A client that already attempted CIMD against this server may have saved its
-URL-based client ID and keep sending it instead of registering via DCR. If
-authorization still fails after the change, clear that client's saved OAuth
-registration (or remove and re-add the MCP server connection) and retry.
-</Note>
-
-### Bring Your Own Token (BYOT)
-
-If you manage OAuth tokens externally (e.g., through a central identity provider):
-
-```bash
-ATLASSIAN_OAUTH_CLOUD_ID=your_cloud_id
-ATLASSIAN_OAUTH_ACCESS_TOKEN=your_pre_existing_access_token
+```dotenv
+JIRA_URL=https://jira.example.com
+JIRA_OAUTH_ACCESS_TOKEN=replace-with-jira-access-token
+CONFLUENCE_URL=https://apps.example.com/confluence
+CONFLUENCE_OAUTH_ACCESS_TOKEN=replace-with-confluence-access-token
 ```
 
-<Warning>
-Token refresh is your responsibility - the server does not handle it for BYOT.
-</Warning>
+Product-specific OAuth settings override their `ATLASSIAN_OAUTH_` equivalents
+for service clients. Use `ATLASSIAN_OAUTH_ACCESS_TOKEN` only when the token
+works for both configured products. A supplied access token takes precedence
+over stored OAuth tokens. Replace it when it expires.
 
-### Multi-Cloud OAuth
+### OAuth token storage
 
-For multi-tenant applications where users provide their own OAuth tokens:
+Run the server under the account that authorized the app. It looks up stored
+tokens by client ID in the system keyring, then in
+`~/.mcp-atlassian/oauth-{client_id}.json`. Use different client IDs for
+different sites. The server attempts to save a file even if the keyring works.
 
-1. Enable minimal OAuth mode:
-   ```bash
-   # Using uvx
-   ATLASSIAN_OAUTH_ENABLE=true uvx mcp-atlassian --transport streamable-http --port 9000
+On POSIX the directory and file modes are `0700` and `0600`. On native
+Windows use a private profile on a filesystem with access controls, such as
+NTFS. If the server cannot protect a new file, it leaves the previous file
+intact. Without working storage you may need to authorize again after restart.
 
-   # Or using Docker
-   docker run -e ATLASSIAN_OAUTH_ENABLE=true -p 9000:9000 \
-     ghcr.io/sooperset/mcp-atlassian:latest \
-     --transport streamable-http --port 9000
-   ```
-
-2. Users provide authentication via HTTP headers:
-   - `Authorization: Bearer <user_oauth_token>`
-   - `X-Atlassian-Cloud-Id: <user_cloud_id>`
-
-See [HTTP Transport](/docs/http-transport) for more details on multi-user authentication.
+In Docker, the server needs a private, writable token directory at
+`/home/app/.mcp-atlassian` to load and refresh saved tokens. Restrict access
+on the host as well, especially with Docker Desktop bind mounts.
