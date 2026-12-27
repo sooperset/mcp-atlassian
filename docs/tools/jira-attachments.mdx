@@ -5,15 +5,14 @@ description: "Download attachments and render issue images"
 
 ### Download Attachments
 
-Download attachments from a Jira issue.
+`jira_download_attachments`
 
-**Parameters:**
+Download attachments from a Jira issue.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123', 'ACV2-642') |
 | `decode_text` | `boolean` | No | Set to true to return UTF-8 or ASCII text attachments as readable text with a filename header. Defaults to false (Base64). |
-**Example:**
 
 ```json
 {"issue_key": "PROJ-123", "decode_text": true}
@@ -27,9 +26,9 @@ Set `decode_text` to `true` to read UTF-8 or ASCII attachments such as Markdown,
 
 ### Get Issue Images
 
-Get all images attached to a Jira issue as inline image content.
+`jira_get_issue_images`
 
-**Parameters:**
+Get all images attached to a Jira issue as inline image content.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

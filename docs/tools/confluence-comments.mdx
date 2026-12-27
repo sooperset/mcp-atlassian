@@ -5,18 +5,15 @@ description: "Comments, labels, and page analytics"
 
 ### Add Comment
 
+`confluence_add_comment` (write, disabled by `READ_ONLY_MODE=true`)
+
 Add a comment to a Confluence page.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `page_id` | `string` | Yes | The ID of the page to add a comment to |
 | `body` | `string` | Yes | The comment content. Markdown unless content_format says otherwise |
 | `content_format` | `string` | No | (Optional) Format of body. Options: 'markdown' (default) or 'storage' (raw Confluence storage XML). Use 'storage' to insert macros or elements that markdown cannot express. |
-**Example:**
 
 ```json
 {"page_id": "12345678", "body": "Great documentation! Consider adding examples for the API section."}
@@ -30,9 +27,9 @@ Supports Markdown formatting. Comments are added to the page's comment section.
 
 ### Get Comments
 
-Get comments for a specific Confluence page.
+`confluence_get_comments`
 
-**Parameters:**
+Get comments for a specific Confluence page.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -46,18 +43,15 @@ Replies include `parent_comment_id` when Confluence provides the parent thread. 
 
 ### Reply to Comment
 
+`confluence_reply_to_comment` (write, disabled by `READ_ONLY_MODE=true`)
+
 Reply to an existing comment thread on a Confluence page.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `comment_id` | `string` | Yes | The ID of the parent comment to reply to |
 | `body` | `string` | Yes | The reply content. Markdown unless content_format says otherwise |
 | `content_format` | `string` | No | (Optional) Format of body. Options: 'markdown' (default) or 'storage' (raw Confluence storage XML). Use 'storage' to insert macros or elements that markdown cannot express. |
-**Example:**
 
 ```json
 {"comment_id": "67890", "body": "Thanks for the feedback! I've updated the section."}
@@ -71,9 +65,9 @@ Get comment IDs from `confluence_get_comments`. Replies are threaded under the p
 
 ### Get Inline Comments
 
-Get all inline comments for a Confluence page.
+`confluence_get_inline_comments`
 
-**Parameters:**
+Get all inline comments for a Confluence page.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -87,11 +81,9 @@ Each inline comment includes `parent_comment_id`, `marker_ref`, `original_select
 
 ### Add Inline Comment
 
+`confluence_add_inline_comment` (write, disabled by `READ_ONLY_MODE=true`)
+
 Add an inline comment anchored to a text selection on a page.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -106,9 +98,9 @@ Add an inline comment anchored to a text selection on a page.
 
 ### Get Labels
 
-Get labels for Confluence content (pages, blog posts, or attachments).
+`confluence_get_labels`
 
-**Parameters:**
+Get labels for Confluence content (pages, blog posts, or attachments).
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -118,11 +110,9 @@ Get labels for Confluence content (pages, blog posts, or attachments).
 
 ### Add Label
 
+`confluence_add_label` (write, disabled by `READ_ONLY_MODE=true`)
+
 Add label to Confluence content (pages, blog posts, or attachments).
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -133,15 +123,14 @@ Add label to Confluence content (pages, blog posts, or attachments).
 
 ### Get Page Views
 
-Get view statistics for a Confluence page.
+`confluence_get_page_views`
 
-**Parameters:**
+Get view statistics for a Confluence page.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `page_id` | `string` | Yes | Confluence page ID (numeric ID, can be found in the page URL). For example, in 'https://example.atlassian.net/wiki/spaces/TEAM/pages/123456789/Page+Title', the page ID is '123456789'. |
 | `include_title` | `boolean` | No | Whether to fetch and include the page title |
-**Example:**
 
 ```json
 {"page_id": "12345678", "period": "lastMonth"}

@@ -5,9 +5,9 @@ description: "Customer requests, service desks, and queues"
 
 ### Get Service Desk For Project
 
-Get the Jira Service Desk associated with a project key.
+`jira_get_service_desk_for_project`
 
-**Parameters:**
+Get the Jira Service Desk associated with a project key.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -17,9 +17,9 @@ Get the Jira Service Desk associated with a project key.
 
 ### Get Service Desk Queues
 
-Get queues for a Jira Service Desk.
+`jira_get_service_desk_queues`
 
-**Parameters:**
+Get queues for a Jira Service Desk.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -31,9 +31,9 @@ Get queues for a Jira Service Desk.
 
 ### Get Queue Issues
 
-Get issues from a Jira Service Desk queue.
+`jira_get_queue_issues`
 
-**Parameters:**
+Get issues from a Jira Service Desk queue.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -46,9 +46,9 @@ Get issues from a Jira Service Desk queue.
 
 ### Get Request Types
 
-Get request types for a Jira Service Management service desk.
+`jira_get_request_types`
 
-**Parameters:**
+Get request types for a Jira Service Management service desk.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -60,9 +60,9 @@ Get request types for a Jira Service Management service desk.
 
 ### Get Request Type Fields
 
-Get field definitions for a Jira Service Management request type.
+`jira_get_request_type_fields`
 
-**Parameters:**
+Get field definitions for a Jira Service Management request type.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -73,11 +73,9 @@ Get field definitions for a Jira Service Management request type.
 
 ### Create Customer Request
 
+`jira_create_customer_request` (write, disabled by `READ_ONLY_MODE=true`)
+
 Create a Jira Service Management customer request.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

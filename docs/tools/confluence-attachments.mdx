@@ -5,21 +5,18 @@ description: "Upload, download, list, and manage page attachments"
 
 ### Upload Attachment
 
+`confluence_upload_attachment` (write, disabled by `READ_ONLY_MODE=true`)
+
 Upload an attachment to Confluence content (page or blog post).
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `content_id` | `string` | Yes | The ID of the Confluence content (page or blog post) to attach the file to. Page IDs can be found in the page URL or by using the search/get_page tools. Example: '123456789' |
-| `file_path` | `string` | No | Full path to the file to upload. Can be absolute (e.g., '/home/user/document.pdf' or 'C:\Users\name\file.docx') or relative to the current working directory (e.g., './uploads/document.pdf'). If a file with the same name already exists, a new version will be created. Requires the server to be able to read the path; for remote or containerized servers use 'content_base64' instead. Provide either 'file_path' or 'content_base64', not both. |
+| `file_path` | `string` | No | Path inside the server's file directory, absolute or relative to that directory. Use `content_base64` for a file on the client. |
 | `content_base64` | `string` | No | (Optional) Base64-encoded file content to upload directly, without the server reading from disk. Use this when the server cannot access host file paths (e.g. a remote or containerized MCP server). Requires 'filename'. Provide either 'file_path' or 'content_base64', not both. |
 | `filename` | `string` | No | (Optional) Attachment filename, including extension (e.g. 'report.pdf'). Required when using 'content_base64'; it determines the attachment title and file type. Ignored when 'file_path' is used. |
 | `comment` | `string` | No | (Optional) A comment describing this attachment or version. Visible in the attachment history. Example: 'Updated Q4 2024 figures' |
 | `minor_edit` | `boolean` | No | (Optional) Whether this is a minor edit. If true, watchers are not notified. Default is false. |
-**Examples:**
 
 ```json
 {"content_id": "12345678", "file_path": "/path/to/diagram.png", "comment": "Updated architecture diagram"}
@@ -37,11 +34,9 @@ Supports any file type. If an attachment with the same name exists, it's updated
 
 ### Upload Multiple Attachments
 
+`confluence_upload_attachments` (write, disabled by `READ_ONLY_MODE=true`)
+
 Upload multiple attachments to Confluence content in a single operation.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -54,9 +49,9 @@ Upload multiple attachments to Confluence content in a single operation.
 
 ### Get Content Attachments
 
-List all attachments for a Confluence content item (page or blog post).
+`confluence_get_attachments`
 
-**Parameters:**
+List all attachments for a Confluence content item (page or blog post).
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -64,8 +59,7 @@ List all attachments for a Confluence content item (page or blog post).
 | `start` | `integer` | No | (Optional) Starting index for pagination. Use 0 for the first page. To get the next page, add the 'limit' value to 'start'. Default: 0 |
 | `limit` | `integer` | No | (Optional) Maximum number of attachments to return per request (1-100). Use pagination (start/limit) for large attachment lists. Default: 50 |
 | `filename` | `string` | No | (Optional) Filter results to only attachments matching this filename. Exact match only. Example: 'report.pdf' |
-| `media_type` | `string` | No | (Optional) Filter by MIME type. **Note**: Confluence API returns 'application/octet-stream' for most binary files (PNG, JPG, PDF) instead of specific MIME types like 'image/png'. For more reliable filtering, use the 'filename' parameter. Examples: 'application/octet-stream' (binary files), 'application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' (for .docx) |
-**Example:**
+| `media_type` | `string` | No | Exact MIME type. For a known file, filter by `filename` if the server reports a generic type. |
 
 ```json
 {"content_id": "12345678", "media_type": "application/octet-stream"}
@@ -83,9 +77,9 @@ Confluence API returns generic MIME types — use the `mediaTypeDescription` fie
 
 ### Download Attachment
 
-Download an attachment from Confluence as an embedded resource.
+`confluence_download_attachment`
 
-**Parameters:**
+Download an attachment from Confluence as an embedded resource.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -99,9 +93,9 @@ On Confluence Cloud, attachment downloads automatically use the v1 REST endpoint
 
 ### Download All Content Attachments
 
-Download all attachments for a Confluence content item as embedded resources.
+`confluence_download_content_attachments`
 
-**Parameters:**
+Download all attachments for a Confluence content item as embedded resources.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -111,11 +105,9 @@ Download all attachments for a Confluence content item as embedded resources.
 
 ### Delete Attachment
 
+`confluence_delete_attachment` (write, disabled by `READ_ONLY_MODE=true`)
+
 Permanently delete an attachment from Confluence.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -125,9 +117,9 @@ Permanently delete an attachment from Confluence.
 
 ### Get Page Images
 
-Get all images attached to a Confluence page as inline image content.
+`confluence_get_page_images`
 
-**Parameters:**
+Get all images attached to a Confluence page as inline image content.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

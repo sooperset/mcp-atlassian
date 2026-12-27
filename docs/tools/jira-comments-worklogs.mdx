@@ -5,19 +5,16 @@ description: "Comments, worklogs, changelogs, and user profiles"
 
 ### Add Comment
 
+`jira_add_comment` (write, disabled by `READ_ONLY_MODE=true`)
+
 Add a comment to a Jira issue.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_key` | `string` | Yes | Jira issue key (e.g., 'PROJ-123', 'ACV2-642') |
 | `body` | `string` | Yes | Comment text in Markdown format |
 | `visibility` | `string` | No | (Optional) Comment visibility as JSON string (e.g. '`{"type":"group","value":"jira-users"}`') |
-| `public` | `boolean` | No | (Optional) For JSM customer requests. Set to true for customer-visible comment, false for internal agent-only comment. Posted via the ServiceDesk API as a raw string; Jira Cloud renders it server-side and stores ADF (markdown observed to render on Cloud, without the client-side markdown-to-ADF guarantees of the regular comment path). Cannot be combined with visibility on a request. On an issue that is not a JSM customer request (e.g. a plain Jira Task) an ordinary comment is posted; false also marks it internal (comment property sd.public.comment), so it stays internal if the issue later becomes a request, unless visibility is also set, which then applies instead. If the issue's project is listed in JIRA_INTERNAL_ONLY_PROJECTS, only public=false is accepted on a request — public=true or omitting this field is rejected; on a non-request there, public=true is rejected too and omitting it marks the comment internal. |
-**Example:**
+| `public` | `boolean` | No | (Optional) For JSM customer requests. Set to true for customer-visible comment, false for internal agent-only comment. Posted via the ServiceDesk API as a raw string; Jira Cloud renders it server-side and stores ADF (markdown observed to render on Cloud, without the client-side markdown-to-ADF guarantees of the regular comment path). Cannot be combined with visibility on a request. On an issue that is not a JSM customer request (e.g. a plain Jira Task) an ordinary comment is posted; false also marks it internal (comment property sd.public.comment), so it stays internal if the issue later becomes a request, unless visibility is also set, which then applies instead. If the issue's project is listed in JIRA_INTERNAL_ONLY_PROJECTS, only public=false is accepted on a request - public=true or omitting this field is rejected; on a non-request there, public=true is rejected too and omitting it marks the comment internal. |
 
 ```json
 {"issue_key": "PROJ-123", "body": "## Investigation\n\nFound the root cause in module X."}
@@ -33,11 +30,9 @@ For an ordinary comment, omit `public`. On a Jira Service Management customer re
 
 ### Edit Comment
 
+`jira_edit_comment` (write, disabled by `READ_ONLY_MODE=true`)
+
 Edit an existing comment on a Jira issue.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -50,9 +45,9 @@ Edit an existing comment on a Jira issue.
 
 ### Get Worklog
 
-Get worklog entries for a Jira issue.
+`jira_get_worklog`
 
-**Parameters:**
+Get worklog entries for a Jira issue.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -62,11 +57,9 @@ Get worklog entries for a Jira issue.
 
 ### Add Worklog
 
+`jira_add_worklog` (write, disabled by `READ_ONLY_MODE=true`)
+
 Add a worklog entry to a Jira issue.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -81,16 +74,15 @@ Add a worklog entry to a Jira issue.
 
 ### Batch Get Changelogs
 
-Get changelogs for multiple Jira issues (Cloud only).
+`jira_batch_get_changelogs`
 
-**Parameters:**
+Get changelogs for multiple Jira issues (Cloud only).
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `issue_ids_or_keys` | `string` | Yes | Comma-separated list of Jira issue IDs or keys (e.g. 'PROJ-123,PROJ-124') |
 | `fields` | `string` | No | (Optional) Comma-separated list of fields to filter changelogs by (e.g. 'status,assignee'). Default to None for all fields. |
 | `limit` | `integer` | No | Maximum number of changelogs to return in result for each issue. Default to -1 for all changelogs. Notice that it only limits the results in the response, the function will still fetch all the data. |
-**Example:**
 
 ```json
 {"issue_keys": ["PROJ-1", "PROJ-2", "PROJ-3"]}
@@ -108,9 +100,9 @@ Only available on Jira Cloud.
 
 ### Get User Profile
 
-Retrieve profile information for a Jira user.
+`jira_get_user_profile`
 
-**Parameters:**
+Retrieve profile information for a Jira user.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -121,9 +113,9 @@ Retrieve profile information for a Jira user.
 
 ### Search Assignable Users
 
-Search Jira users assignable in a given project or issue.
+`jira_search_assignable_users`
 
-**Parameters:**
+Search Jira users assignable in a given project or issue.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -136,9 +128,9 @@ Search Jira users assignable in a given project or issue.
 
 ### Get Issue Watchers
 
-Get the list of watchers for a Jira issue.
+`jira_get_issue_watchers`
 
-**Parameters:**
+Get the list of watchers for a Jira issue.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -148,11 +140,9 @@ Get the list of watchers for a Jira issue.
 
 ### Add Issue Watcher
 
+`jira_add_watcher` (write, disabled by `READ_ONLY_MODE=true`)
+
 Add a user as a watcher to a Jira issue.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -163,11 +153,9 @@ Add a user as a watcher to a Jira issue.
 
 ### Remove Issue Watcher
 
+`jira_remove_watcher` (write, disabled by `READ_ONLY_MODE=true`)
+
 Remove a user from watching a Jira issue.
-
-<Note>This is a **write** tool. Disabled when `READ_ONLY_MODE=true`.</Note>
-
-**Parameters:**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
