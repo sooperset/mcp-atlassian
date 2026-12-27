@@ -1,6 +1,6 @@
 example: |
-  {"issue_keys": ["PROJ-1", "PROJ-2", "PROJ-3"]}
+  {"issue_ids_or_keys": "PROJ-1,PROJ-2,PROJ-3", "fields": "status"}
+parameters:
+  limit: "Number of changes to return per issue after fetching the history. The default `-1` returns all changes read."
 tips: |
-  Efficient for tracking field changes across multiple issues at once. Returns change history for each issue.
-platform_notes: |
-  Only available on Jira Cloud.
+  If the final entry has `truncated: true`, request fewer issues at once.

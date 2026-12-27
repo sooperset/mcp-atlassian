@@ -1,6 +1,7 @@
 """Unit tests for generated tool documentation helpers."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from jinja2 import Environment, FileSystemLoader
@@ -76,6 +77,35 @@ def test_tool_override_preserves_legacy_positional_fields() -> None:
     assert override.notes == "legacy notes"
     assert override.platform_notes == "legacy platform notes"
     assert override.all_examples == ["legacy example", "additional example"]
+
+
+def test_parameter_notes_only_replace_known_descriptions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the registered type and required flag, and catch stale overrides."""
+    monkeypatch.setattr(generator, "CATEGORY_TOOLS", {"example": ["jira_example"]})
+    (tmp_path / "jira_example.yaml").write_text(
+        "parameters:\n  limit: Up to 50 issues.\n", encoding="utf-8"
+    )
+    overrides = load_overrides(tmp_path)
+    schema = {
+        "properties": {"limit": {"type": "integer", "description": "Old text"}},
+        "required": ["limit"],
+    }
+    tools = {
+        "jira_example": {
+            "mcp_tool": SimpleNamespace(inputSchema=schema, description="Example"),
+            "annotations": None,
+            "is_write": False,
+        }
+    }
+    result = generator.build_tool_docs(tools, overrides)
+    assert result["example"][0].parameters == [
+        ToolParam("limit", "integer", required=True, description="Up to 50 issues.")
+    ]
+    overrides["jira_example"].parameters["old_limit"] = "Obsolete"
+    with pytest.raises(ValueError, match="old_limit"):
+        generator.build_tool_docs(tools, overrides)
 
 
 def test_attachment_and_jira_guidance_are_preserved_in_overrides() -> None:
@@ -372,9 +402,7 @@ def _write_count_documents(root: Path, counts: ToolCounts) -> None:
     )
     (root / "docs" / "configuration.mdx").write_text(
         f"# Restrict to core tools only (~{counts.core_tools} tools across "
-        f"{counts.core_toolsets} core toolsets)\n"
-        f"In v0.22.0, the default will change from all toolsets to "
-        f"{counts.core_toolsets} core toolsets only.\n",
+        f"{counts.core_toolsets} core toolsets)\n",
         encoding="utf-8",
     )
 
@@ -403,9 +431,9 @@ def _write_count_documents(root: Path, counts: ToolCounts) -> None:
         ),
         (
             "docs/configuration.mdx",
-            "to 6 core toolsets only",
-            "to 30 core toolsets only",
-            "core_toolsets",
+            "20 tools across",
+            "30 tools across",
+            "core_tools",
         ),
     ],
 )
@@ -445,12 +473,12 @@ def test_check_counts_rejects_valid_number_in_wrong_context(
     assert f"for {metric}" in error
 
 
-def test_check_mode_rejects_stale_warning_core_toolset_count(
+def test_check_mode_rejects_stale_core_toolset_count(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The CLI check must validate the second core-toolset count as well."""
+    """The CLI check must validate the core toolset count in the guide."""
     counts = ToolCounts(
         total_tools=100,
         jira_tools=60,
@@ -465,8 +493,8 @@ def test_check_mode_rejects_stale_warning_core_toolset_count(
     path = tmp_path / "docs" / "configuration.mdx"
     path.write_text(
         path.read_text(encoding="utf-8").replace(
-            "to 6 core toolsets only",
-            "to 30 core toolsets only",
+            "6 core toolsets",
+            "30 core toolsets",
         ),
         encoding="utf-8",
     )

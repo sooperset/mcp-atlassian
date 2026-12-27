@@ -1,472 +1,306 @@
 ---
 title: "Configuration"
-description: "Configure MCP Atlassian for Claude Desktop, Cursor, Windsurf, and VS Code with environment variables"
+description: "Set credentials, choose tools and configure the server with environment variables or command-line options."
 ---
 
-This guide covers IDE integration, environment variables, and advanced configuration options.
+Start with [installation](/docs/installation) for your client's configuration
+format. Copy just the settings you need from
+[.env.example](https://github.com/sooperset/mcp-atlassian/blob/main/.env.example)
+into a private file outside the directory used for uploads. Restart the server
+after changing settings.
 
-## IDE Integration
+## Command-line options
 
-### Configuration File Locations
+Run `mcp-atlassian` with one of these options. The tables below pair other
+options with their environment variables.
 
-| IDE | Location |
-|-----|----------|
-| Claude Desktop (Windows) | `%APPDATA%\Claude\claude_desktop_config.json` |
-| Claude Desktop (macOS) | `~/Library/Application Support/Claude/claude_desktop_config.json` |
-| Claude Desktop (Linux) | `~/.config/Claude/claude_desktop_config.json` |
-| Cursor | Settings → MCP → + Add new global MCP server |
-| VS Code with GitHub Copilot | `~/.copilot/mcp-config.json` or `.mcp.json` in a workspace root. See [Installation](/docs/installation#github-copilot). |
+| Option | What it does |
+| --- | --- |
+| `--help` | List the options available in your installation. |
+| `--version` | Print the installed version. |
+| `--env-file` | Load a specific file. Use an absolute path in a client. Without this option the server looks for a default `.env`. |
+| `--check` | Sign in once per configured product, print the account or error and exit. Success returns 0. A failure or no configured product returns 1. |
+| `--oauth-setup` | Start the interactive [Cloud OAuth wizard](/docs/authentication#cloud-setup-wizard) and exit. It reads the environment and file before prompting. |
 
-### Basic Configuration (uvx)
+For normal startup and `--check`, an explicit option overrides the matching
+file setting. The file overrides an existing environment variable with the
+same name. The OAuth wizard runs before service and OAuth options take effect.
+Set logging and FastMCP options in the process environment because they load
+before `--env-file`. See [private CA bundle](#private-ca-bundle) for the
+system trust store exception.
 
-```json
-{
-  "mcpServers": {
-    "mcp-atlassian": {
-      "command": "uvx",
-      "args": ["mcp-atlassian"],
-      "env": {
-        "JIRA_URL": "https://your-company.atlassian.net",
-        "JIRA_USERNAME": "your.email@company.com",
-        "JIRA_API_TOKEN": "your_api_token"
-      }
-    }
-  }
-}
-```
+## Environment variables
 
-### Docker with Environment File
+### Connection settings
 
-```json
-{
-  "mcpServers": {
-    "mcp-atlassian": {
-      "command": "docker",
-      "args": [
-        "run", "--rm", "-i",
-        "--env-file", "/path/to/your/mcp-atlassian.env",
-        "ghcr.io/sooperset/mcp-atlassian:latest"
-      ]
-    }
-  }
-}
-```
+Choose one [authentication method](/docs/authentication) per product. Cloud
+prefers OAuth, then Basic authentication. Server and Data Center prefer a
+personal access token (PAT), then OAuth, Basic or a client certificate alone.
+Omit settings for unused products.
 
-### Server/Data Center Configuration
+| Variable | Value and matching option |
+| --- | --- |
+| `JIRA_URL` | Jira site URL, including any installation path. `--jira-url` |
+| `CONFLUENCE_URL` | Confluence site URL. Include `/wiki` for Cloud. `--confluence-url` |
+| `JIRA_USERNAME`, `CONFLUENCE_USERNAME` | Account email on Cloud or username on Server/Data Center. `--jira-username`, `--confluence-username` |
+| `JIRA_API_TOKEN`, `CONFLUENCE_API_TOKEN` | Cloud API token or Server/Data Center password for Basic authentication. |
+| `JIRA_PERSONAL_TOKEN`, `CONFLUENCE_PERSONAL_TOKEN` | PAT for Server/Data Center. |
+| `ATLASSIAN_CLOUD_ID` | Site ID for a scoped API token. Routes Cloud Basic requests through `api.atlassian.com`. |
+| `JIRA_CLOUD_ID`, `CONFLUENCE_CLOUD_ID` | Per-product site IDs. Nonblank values override the shared ID. |
 
-```json
-{
-  "mcpServers": {
-    "mcp-atlassian": {
-      "command": "uvx",
-      "args": ["mcp-atlassian"],
-      "env": {
-        "JIRA_URL": "https://jira.your-company.com",
-        "JIRA_PERSONAL_TOKEN": "your_pat",
-        "JIRA_SSL_VERIFY": "false",
-        "CONFLUENCE_URL": "https://confluence.your-company.com",
-        "CONFLUENCE_PERSONAL_TOKEN": "your_pat",
-        "CONFLUENCE_SSL_VERIFY": "false"
-      }
-    }
-  }
-}
-```
-
-For mTLS, replace the personal token variables with client certificate variables. Use a combined certificate-and-private-key PEM in `*_CLIENT_CERT`, or use `*_CLIENT_CERT` and the matching `*_CLIENT_KEY` for separate files:
-
-```json
-{
-  "mcpServers": {
-    "mcp-atlassian": {
-      "command": "uvx",
-      "args": ["mcp-atlassian"],
-      "env": {
-        "JIRA_URL": "https://jira.your-company.com",
-        "JIRA_CLIENT_CERT": "/etc/mcp-atlassian/jira-client-cert.pem",
-        "JIRA_CLIENT_KEY": "/etc/mcp-atlassian/jira-client-key.pem",
-        "CONFLUENCE_URL": "https://confluence.your-company.com/wiki",
-        "CONFLUENCE_CLIENT_CERT": "/etc/mcp-atlassian/confluence-client-combined.pem"
-      }
-    }
-  }
-}
-```
-
-`JIRA_CLIENT_CERT` and `CONFLUENCE_CLIENT_CERT` can point to combined PEM files. If the private key is separate, set `JIRA_CLIENT_KEY` or `CONFLUENCE_CLIENT_KEY` as appropriate. Encrypted private keys aren't supported by the requests library, so decrypt them before starting MCP Atlassian instead of setting `JIRA_CLIENT_KEY_PASSWORD` or `CONFLUENCE_CLIENT_KEY_PASSWORD`.
-
-### Single Service Configuration
-
-<Tabs>
-  <Tab title="Confluence Only">
-    ```json
-    {
-      "mcpServers": {
-        "mcp-atlassian": {
-          "command": "uvx",
-          "args": ["mcp-atlassian"],
-          "env": {
-            "CONFLUENCE_URL": "https://your-company.atlassian.net/wiki",
-            "CONFLUENCE_USERNAME": "your.email@company.com",
-            "CONFLUENCE_API_TOKEN": "your_api_token"
-          }
-        }
-      }
-    }
-    ```
-  </Tab>
-  <Tab title="Jira Only">
-    ```json
-    {
-      "mcpServers": {
-        "mcp-atlassian": {
-          "command": "uvx",
-          "args": ["mcp-atlassian"],
-          "env": {
-            "JIRA_URL": "https://your-company.atlassian.net",
-            "JIRA_USERNAME": "your.email@company.com",
-            "JIRA_API_TOKEN": "your_api_token"
-          }
-        }
-      }
-    }
-    ```
-  </Tab>
-</Tabs>
-
-## Environment Variables
-
-### Connection Settings
-
-| Variable | Description |
-|----------|-------------|
-| `JIRA_URL` | Jira instance URL |
-| `JIRA_USERNAME` | Jira username (email for Cloud) |
-| `JIRA_API_TOKEN` | Jira API token (Cloud) |
-| `JIRA_PERSONAL_TOKEN` | Jira Personal Access Token (Server/DC) |
-| `JIRA_CLIENT_CERT` | Jira mTLS client certificate PEM path (Server/DC), combined or certificate-only |
-| `JIRA_CLIENT_KEY` | Jira mTLS private key PEM path when the certificate is separate (Server/DC) |
-| `JIRA_CLIENT_KEY_PASSWORD` | Not supported for encrypted private keys; decrypt the key before use |
-| `JIRA_SSL_VERIFY` | SSL verification (`true`/`false`) |
-| `CONFLUENCE_URL` | Confluence instance URL |
-| `CONFLUENCE_USERNAME` | Confluence username (email for Cloud) |
-| `CONFLUENCE_API_TOKEN` | Confluence API token (Cloud) |
-| `CONFLUENCE_PERSONAL_TOKEN` | Confluence Personal Access Token (Server/DC) |
-| `CONFLUENCE_CLIENT_CERT` | Confluence mTLS client certificate PEM path (Server/DC), combined or certificate-only |
-| `CONFLUENCE_CLIENT_KEY` | Confluence mTLS private key PEM path when the certificate is separate (Server/DC) |
-| `CONFLUENCE_CLIENT_KEY_PASSWORD` | Not supported for encrypted private keys; decrypt the key before use |
-| `CONFLUENCE_SSL_VERIFY` | SSL verification (`true`/`false`) |
-| `MCP_ATLASSIAN_USE_SYSTEM_TRUSTSTORE` | Use OS native trust store (`true`/`false`, default: `true`) |
-| `REQUESTS_CA_BUNDLE` | Path to a PEM CA bundle file (or OpenSSL hashed CA directory) used to verify Jira and Confluence certificates. Applies to every auth mode, including PAT and OAuth sessions. See [Private CA bundle](#private-ca-bundle) |
-| `CURL_CA_BUNDLE` | Fallback for `REQUESTS_CA_BUNDLE`; used only when `REQUESTS_CA_BUNDLE` is unset or empty |
-| `MCP_ATLASSIAN_VALIDATION_CACHE_TTL` | Multi-user credential validation cache lifetime in seconds (`0` disables, default: `300`) |
-| `MCP_ATLASSIAN_VALIDATION_CACHE_MAXSIZE` | Maximum cached multi-user credential validations (default: `100`) |
+With a scoped token and Cloud ID, the site URL is optional. Keep it for
+browser links in results. A Server or Data Center URL disables this routing
+for that product. OAuth uses its own Cloud ID.
 
 <Warning>
-Encrypted private keys are not supported. Setting `JIRA_CLIENT_KEY_PASSWORD` or
-`CONFLUENCE_CLIENT_KEY_PASSWORD` to a non-empty value will raise a configuration error
-at startup. Decrypt the key first:
-```bash
-openssl rsa -in encrypted.key -out decrypted.key
-```
+Keep secrets in a private file or the environment. The deprecated options
+`--jira-token`, `--confluence-token`, `--jira-personal-token`,
+`--confluence-personal-token`, `--oauth-client-secret` and
+`--oauth-access-token` expose their values in the process argument list.
 </Warning>
 
-### Private CA bundle
+### Deferred credentials
 
-When `REQUESTS_CA_BUNDLE` (or, if that is unset, `CURL_CA_BUNDLE`) is set and SSL
-verification is on, the Jira and Confluence sessions verify server certificates
-against that bundle instead of the default CA set. This also covers PAT and OAuth
-sessions, which ignore other environment-provided `requests` settings so that
-`.netrc` cannot override explicit credentials. Because the bundle replaces the
-default CAs, it must also contain the public roots if you connect to Atlassian
-Cloud.
+To fetch a token on first use, replace its setting with a command. A nonempty
+token value takes precedence over the matching command. Test this setup by
+calling a read tool in your client. Startup, tool listing and `--check` do
+not run these commands.
 
-The path must be an existing file or directory. If it is not, the Jira or
-Confluence client refuses to start with `CA bundle configuration is invalid; see
-server logs.` and the offending path is logged server-side only. The check runs
-when the client is created, so check the server logs if the first tool call fails
-this way. The variables have no effect when `JIRA_SSL_VERIFY` or
-`CONFLUENCE_SSL_VERIFY` is `false`.
+| Variable | Value |
+| --- | --- |
+| `JIRA_API_TOKEN_COMMAND`, `CONFLUENCE_API_TOKEN_COMMAND` | Command that prints the API token or password. Keep the username. |
+| `JIRA_PERSONAL_TOKEN_COMMAND`, `CONFLUENCE_PERSONAL_TOKEN_COMMAND` | Command that prints a Server/Data Center PAT. |
+| `CREDENTIAL_COMMAND_TIMEOUT` | Positive integer seconds per command. Default is `30`. |
 
-For the OAuth proxy paths, which use `httpx`, also set `SSL_CERT_FILE` to the same
-bundle. See [HTTP Transport](/docs/http-transport#tls-https-listener) for the
-HTTPS listener setup (`MCP_SSL_CERTFILE` / `MCP_SSL_KEYFILE`), which requires
-`MCP_ATLASSIAN_USE_SYSTEM_TRUSTSTORE=false` and usually goes together with a
-private CA bundle.
+The server trims standard output and reuses a successful result for the
+process lifetime. Commands run with standard input closed and no implicit
+shell. POSIX uses shell-style argument splitting. On Windows use double
+quotes for paths with spaces and an explicit interpreter for scripts.
 
+On Server/Data Center, a PAT command takes priority over OAuth or Basic
+credentials. If it fails, the server can use credentials already loaded for
+that product. On Cloud, configured OAuth takes priority over an API token
+command.
 
-### Deferred Credentials
+### OAuth
 
-Use a `*_COMMAND` variable instead of storing its token directly. MCP Atlassian
-runs the command on the first tool call for that service, trims its standard
-output, and reuses the result for the rest of the process. Startup and tool
-listing don't run the command.
+For direct connections, product-specific values override shared ones.
+An existing access token takes priority over app credentials when it has a
+Cloud ID or Data Center URL. The server cannot refresh that token.
 
-```bash
-JIRA_URL=https://company.atlassian.net
-JIRA_USERNAME=user@company.com
-JIRA_API_TOKEN_COMMAND='gopass show -o my/jira/token'
-```
+| Variable | Value and matching option |
+| --- | --- |
+| `ATLASSIAN_OAUTH_CLIENT_ID` | OAuth app client ID. `--oauth-client-id` |
+| `ATLASSIAN_OAUTH_CLIENT_SECRET` | OAuth app client secret. |
+| `ATLASSIAN_OAUTH_REDIRECT_URI` | Registered callback URL. Data Center defaults to `http://localhost:8080/callback`. `--oauth-redirect-uri` |
+| `ATLASSIAN_OAUTH_SCOPE` | Space-separated permissions. Include `offline_access` for Cloud refresh. Data Center defaults to `WRITE`. `--oauth-scope` |
+| `ATLASSIAN_OAUTH_CLOUD_ID` | Cloud site ID for OAuth. `--oauth-cloud-id` |
+| `ATLASSIAN_OAUTH_ACCESS_TOKEN` | Existing OAuth access token supplied by another system. |
+| `JIRA_OAUTH_CLIENT_ID`, `CONFLUENCE_OAUTH_CLIENT_ID` | Product-specific app client ID. |
+| `JIRA_OAUTH_CLIENT_SECRET`, `CONFLUENCE_OAUTH_CLIENT_SECRET` | Product-specific app client secret. |
+| `JIRA_OAUTH_REDIRECT_URI`, `CONFLUENCE_OAUTH_REDIRECT_URI` | Product-specific callback URL. |
+| `JIRA_OAUTH_SCOPE`, `CONFLUENCE_OAUTH_SCOPE` | Product-specific scopes. |
+| `JIRA_OAUTH_ACCESS_TOKEN`, `CONFLUENCE_OAUTH_ACCESS_TOKEN` | Product-specific access token. |
+| `ATLASSIAN_OAUTH_ENABLE` | Set `true` for [per-request tokens](/docs/http-transport#authentication-methods) without server-side app credentials. Default is `false`. |
 
-| Variable | Description |
-|----------|-------------|
-| `JIRA_API_TOKEN_COMMAND` | Command that returns a Jira API token (Cloud or Server/DC basic auth) |
-| `JIRA_PERSONAL_TOKEN_COMMAND` | Command that returns a Jira PAT (Server/DC) |
-| `CONFLUENCE_API_TOKEN_COMMAND` | Command that returns a Confluence API token (Cloud or Server/DC basic auth) |
-| `CONFLUENCE_PERSONAL_TOKEN_COMMAND` | Command that returns a Confluence PAT (Server/DC) |
-| `CREDENTIAL_COMMAND_TIMEOUT` | Positive integer timeout in seconds (default: `30`) |
+## Tool filtering
 
-The plain token variable takes precedence over its `*_COMMAND` counterpart.
-API token commands still require the matching `*_USERNAME`. Commands run
-without an implicit shell; invoke one explicitly (for example, `sh -c '...'`)
-if you need pipes or redirects. Standard input is closed, so a helper can't
-read from it — this keeps it from consuming the MCP stdio transport.
+Start with read-only access. To narrow the list further, choose toolsets
+or exact names. When you set both, each tool must pass both filters. The
+server applies these restrictions to direct calls too.
 
-On Server/Data Center, `*_PERSONAL_TOKEN_COMMAND` outranks static
-username/API-token basic auth, matching the precedence a plain
-`*_PERSONAL_TOKEN` would have. If the command then fails, the eagerly loaded
-configuration is used instead, so a locked secret store can't take down a
-server that has other working credentials. On Cloud, OAuth still outranks
-`*_API_TOKEN_COMMAND`, and the command is never run in that case.
+| Variable | Value and matching option |
+| --- | --- |
+| `READ_ONLY_MODE` | Set `true` to block write tools, including deletions. Default is `false`. `--read-only` |
+| `ENABLED_TOOLS` | Comma-separated exact names, such as `jira_search,jira_get_issue`. Empty adds no restriction. `--enabled-tools` |
+| `TOOLSETS` | Comma-separated [toolset names](/docs/tools-reference#toolset-groups). Empty enables all groups. `--toolsets` |
+| `TOOL_LIST_PROFILE` | Set `compact` for a shorter initial list. Empty or unrecognized values list all permitted tools. |
 
-<Note>
-On Windows the command string is passed to `CreateProcess` unparsed, so use
-double quotes (`op read "op://Vault/Jira PAT/credential"`) — POSIX single
-quotes don't quote there. `.bat`, `.cmd`, and PowerShell helpers need an
-explicit `cmd /c` or `powershell -NoProfile -Command` prefix. On POSIX,
-arguments follow `shlex` rules.
-</Note>
+### Toolset filtering
 
-### Filtering Options
+Use `TOOLSETS=default` for core tools only (35 tools across 6 core toolsets).
+Use `TOOLSETS=default,jira_agile` to add boards and sprints. The value `all`
+includes every group, including `legacy`. The server warns about unknown
+names and enables no groups if all names are unknown. The list also depends
+on the configured products and deployment.
 
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `JIRA_PROJECTS_FILTER` | Limit to specific Jira projects | `PROJ,DEV,SUPPORT` |
-| `CONFLUENCE_SPACES_FILTER` | Limit to specific Confluence spaces | `DEV,TEAM,DOC` |
-| `ENABLED_TOOLS` | Enable only specific tools | `confluence_search,jira_get_issue` |
-| `TOOLSETS` | Enable tool groups (see [Toolset Filtering](#toolset-filtering)) | `default`, `legacy`, `all`, `default,jira_agile` |
+### Compact tool list
 
-With `JIRA_PROJECTS_FILTER` set, search results are limited to the listed projects,
-and a JQL query is refused when it names an issue of another project where JQL
-expects an issue: the value of `key`, `issuekey`, `issue`, `id`, `parent` or an
-Epic Link or Parent Link field (by name, ID or `cf[N]`), and the issue argument of
-`linkedIssues()` and similar functions. An issue ID in those places is refused as
-well; use issue keys. When the field list cannot be read, a key-shaped or numeric
-value of a custom field is refused too. Jira itself still evaluates saved filters
-(`filter = 123`), JQL functions added by apps, `CHANGED FROM/TO` values, functions
-nested inside function arguments, and project names in the query, so the filter
-does not stop those from selecting in-scope issues by their relation to other
-projects. Use Jira permissions for that.
+With `TOOL_LIST_PROFILE=compact`, the initial list shows up to 25 common
+tools plus [search and run helpers](/docs/tools-reference#compact-tool-list)
+for permitted operations. Hidden tools remain callable by name, including
+writes. Use the filters above to restrict access.
 
-### Jira Key Validation
+### Filtering options
 
-Jira tools validate their `issue_key` / `project_key` arguments before calling the
-API. The defaults match the Cloud key format, which cannot be changed. On Server/Data
-Center the format is an instance setting (`jira.projectkey.pattern`), so widen these
-patterns if your instance allows keys the defaults reject — a leading digit, a single
-character, or lowercase. An invalid regex is ignored (a warning is logged) and the
-default is kept. Both are read once at startup.
+| Variable | Value and matching option |
+| --- | --- |
+| `JIRA_PROJECTS_FILTER` | Comma-separated Jira project keys, such as `PROJ,DEV`. `--jira-projects-filter` |
+| `CONFLUENCE_SPACES_FILTER` | Comma-separated Confluence space keys, such as `TEAM,DOC`. `--confluence-spaces-filter` |
+| `JIRA_INTERNAL_ONLY_PROJECTS` | Comma-separated Jira Service Management project keys where automation can post only internal notes. Empty disables this rule. |
 
-| Variable | Description |
-|----------|-------------|
-| `JIRA_ISSUE_KEY_PATTERN` | Regex accepted for `issue_key` arguments (default: `^[A-Z][A-Z0-9_]+-\d+(?:-\d+)*$`) |
-| `JIRA_PROJECT_KEY_PATTERN` | Regex accepted for `project_key` arguments (default: `^[A-Z][A-Z0-9_]+$`) |
+Project and space filters restrict searches and access to individual items.
+With a project filter, use issue keys from allowed projects in JQL. Numeric
+IDs and out-of-scope keys in issue fields or functions such as
+`linkedIssues()` are refused. If Jira cannot provide field metadata,
+key-shaped or numeric values in unknown fields can also be refused. Jira
+still evaluates saved filters, app functions, nested function arguments and
+`CHANGED FROM/TO` values. Use Jira permissions to control indirect access.
 
-```bash
-# Data Center instance whose project keys may start with a digit (e.g. 4ME-123)
-JIRA_ISSUE_KEY_PATTERN=^[A-Z0-9][A-Z0-9_]*-\d+(?:-\d+)*$
-JIRA_PROJECT_KEY_PATTERN=^[A-Z0-9][A-Z0-9_]*$
-```
+In internal-only projects, pass `public: false` when commenting on a customer
+request. Other issues in the project accept internal notes and reject
+`public: true`. Editing or deleting a comment requires verified internal
+visibility. Transition and issue-link comments are blocked. Worklog comments
+are outside this rule.
 
-### Server Options
+### Jira key validation
 
-| Variable | Description |
-|----------|-------------|
-| `TRANSPORT` | Transport type (`stdio`, `sse`, `streamable-http`) |
-| `STATELESS` | Enable stateless mode for streamable-http (`true`/`false`) |
-| `PORT` | Port for HTTP transports (default: `8000`) |
-| `HOST` | Host for HTTP transports (default: `0.0.0.0`) |
-| `MCP_SSL_CERTFILE` | TLS certificate (PEM) for the server's own HTTPS listener (see [HTTP Transport](/docs/http-transport#tls-https-listener)) |
-| `MCP_SSL_KEYFILE` | TLS private key (PEM) for the HTTPS listener; must be set together with the certificate |
-| `READ_ONLY_MODE` | Disable write operations (`true`/`false`) |
-| `MCP_ATLASSIAN_FILES_DIR` | Directory that confines every server-side file path a tool accepts (attachment uploads, `content_file`, attachment downloads). Unset = the working directory on `stdio`, `~/.mcp-atlassian/files` on `sse`/`streamable-http`. A remote transport refuses to start if this is a filesystem root or a home directory. See [HTTP Transport](/http-transport#server-side-file-paths). |
-| `MCP_VERBOSE` | Enable verbose logging (`true`/`false`) |
-| `MCP_VERY_VERBOSE` | Enable debug logging (`true`/`false`) |
-| `MCP_LOGGING_STDOUT` | Log to stdout instead of stderr (`true`/`false`) |
-| `CONFLUENCE_ATTACHMENT_DOWNLOAD_USE_V1` | Download Confluence attachments via the v1 REST endpoint instead of the legacy `/download/` link (removed on Cloud). Unset = auto (v1 on Cloud, legacy on Server/DC); `true`/`false` to force. |
-| `ATLASSIAN_OAUTH_PROXY_ENABLE` | Enable OAuth proxy + DCR + `/.well-known/*` routes (`true`/`false`) |
-| `PUBLIC_BASE_URL` | Public base URL for OAuth discovery metadata |
-| `ATLASSIAN_OAUTH_ALLOWED_CLIENT_REDIRECT_URIS` | Comma-separated allowed redirect URI patterns for DCR clients |
-| `ATLASSIAN_OAUTH_ALLOWED_GRANT_TYPES` | Comma-separated grant types allowed during DCR |
-| `ATLASSIAN_OAUTH_REQUIRE_CONSENT` | Require local consent page before upstream redirect (`true`/`false`) |
-| `ATLASSIAN_OAUTH_ENABLE_CIMD` | Advertise and resolve CIMD client IDs; set `false` for air-gapped/restricted-egress deployments so clients fall back to DCR (`true`/`false`, default `true`) |
-| `IGNORE_HEADER_AUTH` | Bypass proxy-injected auth headers. For GCP Cloud Run, AWS ALB deployments where load balancers inject Authorization headers (`true`/`false`) |
+If your Server or Data Center project keys use a different format, adjust both
+patterns before startup. Invalid patterns log a warning and retain the default.
 
-See [.env.example](https://github.com/sooperset/mcp-atlassian/blob/main/.env.example) for all available options.
+| Variable | Default pattern |
+| --- | --- |
+| `JIRA_ISSUE_KEY_PATTERN` | `^[A-Z][A-Z0-9_]+-\d+(?:-\d+)*$` |
+| `JIRA_PROJECT_KEY_PATTERN` | `^[A-Z][A-Z0-9_]+$` |
 
-### HTTP Hardening
+## Content and metrics
 
-These safeguards are useful for protecting self-hosted Server/Data Center
-instances from runaway request loops. Read requests are retried a few times by
-default; the other safeguards are disabled by default.
+| Variable | Value |
+| --- | --- |
+| `DISABLE_JIRA_MARKUP_TRANSLATION` | Set `true` to pass Jira wiki markup through on Server/Data Center. Cloud still converts Markdown to Atlassian Document Format. Default is `false`. |
+| `HIERARCHY_LINK_PHRASES` | Add comma-separated phrases for issue trees. In `parent:includes,child:belongs to`, the first points to a child and the second to a parent. |
+| `CONFLUENCE_ATTACHMENT_DOWNLOAD_USE_V1` | Unset uses the v1 REST download on Cloud and the legacy link on Server/Data Center. Set `true` to force v1 or `false` to force legacy. |
+| `JIRA_SLA_METRICS` | Default [Jira metrics](/docs/advanced/sla-metrics) when the tool omits `metrics`. Defaults to `cycle_time,time_in_status`. |
+| `JIRA_SLA_WORKING_HOURS_ONLY` | Count working time for durations. Default is `false`. |
+| `JIRA_SLA_WORKING_HOURS_START`, `JIRA_SLA_WORKING_HOURS_END` | Local 24-hour times. Defaults are `09:00` and `17:00`. |
+| `JIRA_SLA_WORKING_DAYS` | Monday is 1 and Sunday is 7. Default is `1,2,3,4,5`. |
+| `JIRA_SLA_TIMEZONE` | IANA time zone for working hours. Default is `UTC`. |
 
-<Warning>
-**Upgrading to v0.24.0:** earlier releases also used the Atlassian client
-library's built-in retry, which slept for the server's `Retry-After` value and
-retried without a limit. A gateway that sent `Retry-After: 0` could cause an
-endless retry loop. That retry is now turned off, and the `ATLASSIAN_RETRY_*`
-settings below are the only retry layer. By default, read requests
-(`GET`/`HEAD`/`OPTIONS`) that get `429/502/503/504` or a connection error are
-retried up to 3 times with exponential backoff. When the server sends
-`Retry-After` of up to 60 seconds, the wait honors it but is never shorter than the
-backoff (1 s, 2 s, 4 s), so `Retry-After: 0` cannot cause a tight loop. A longer
-`Retry-After` is not retried: the error is returned at once. Writes are not retried unless
-`ATLASSIAN_RETRY_INCLUDE_WRITES=true`. Other errors such as `401` and `403` are
-never retried. Set `ATLASSIAN_RETRY_TOTAL=0` to turn retries off.
-</Warning>
+## Server options
 
-| Variable | Description |
-|----------|-------------|
-| `ATLASSIAN_RETRY_TOTAL` | Maximum retries for transient `429/502/503/504` responses and connection errors (default: `3`). `0` disables retries. |
-| `ATLASSIAN_RETRY_BACKOFF` | Retry exponential backoff factor in seconds (default: `1.0`). |
-| `ATLASSIAN_RETRY_INCLUDE_WRITES` | Also retry write methods (`POST`/`PUT`/`PATCH`/`DELETE`). Use only when writes are known to be idempotent. |
-| `ATLASSIAN_RETRY_IGNORE_RETRY_AFTER` | Ignore the server's `Retry-After` header and use exponential backoff only. |
-| `ATLASSIAN_RETRY_MAX_RETRY_AFTER` | Longest wait in seconds taken from a `Retry-After` header; a response asking for longer is not retried (default: `60`). |
-| `ATLASSIAN_MAX_CONCURRENT_REQUESTS` | Cap for concurrent Jira and Confluence requests to each upstream site. Each site has its own cap, so a slow site does not hold back requests to another. `0` or unset disables the cap. |
-| `ATLASSIAN_REQUESTS_PER_SECOND` | Outbound request rate limit for each upstream site. `0` or unset disables the limit. |
-| `ATLASSIAN_MAX_RESPONSE_BYTES` | Largest Jira or Confluence response body read into memory, counted after decompression (default: `67108864`, 64 MiB). A larger response fails the call. Streamed attachment downloads are not counted here; they keep the attachment size limit. `0` disables the limit. |
-| `ATLASSIAN_MAX_PAGINATION_LIMIT` | Clamp user-supplied page sizes for high-fanout list/search calls. `0` or unset disables clamping. |
-| `ATLASSIAN_CIRCUIT_BREAKER_THRESHOLD` | Open a circuit breaker for an upstream site after this many consecutive `429/503` responses from that site. Each site and credential has its own breaker, so one user's rate limit does not block other users of the same site. `0` or unset disables it. |
-| `ATLASSIAN_CIRCUIT_BREAKER_COOLDOWN` | Circuit breaker cooldown in seconds before allowing a probe request (default: `30.0`). |
+Use `stdio` when a client launches the server. For a shared deployment,
+configure [HTTP authentication](/docs/http-transport) before accepting traffic.
 
-## Proxy Configuration
+| Variable | Value and matching option |
+| --- | --- |
+| `TRANSPORT` | `stdio` (default), `streamable-http` or `sse`. `--transport` |
+| `HOST` | HTTP bind address. Default is `0.0.0.0`. Use `127.0.0.1` for local access. `--host` |
+| `PORT` | HTTP port. Default is `8000`. `--port` |
+| `STREAMABLE_HTTP_PATH` | Override the HTTP endpoint path. Defaults are `/mcp` for Streamable HTTP and `/sse` for SSE. `--path` |
+| `STATELESS` | Set `true` for stateless Streamable HTTP. Other transports reject this setting when enabled. Default is `false`. `--stateless` |
+| `MCP_SSL_CERTFILE`, `MCP_SSL_KEYFILE` | HTTPS listener certificate and unencrypted private key in PEM format. Supply both or omit both. Ignored on stdio. `--ssl-certfile`, `--ssl-keyfile` |
+| `MCP_ATLASSIAN_FILES_DIR` | Directory for uploads, content files and downloads. Defaults to the working directory on stdio and `~/.mcp-atlassian/files` on HTTP. HTTP refuses a filesystem root or the server user's home directory. |
+| `MCP_VERBOSE` | Set `true` for info logs. The default log level is warning. `-v` or `--verbose` |
+| `MCP_VERY_VERBOSE` | Set `true` for debug logs, or pass `-v` twice. |
+| `MCP_LOGGING_STDOUT` | Set `true` to send logs to stdout. Keep the default stderr on stdio so logs cannot interfere with MCP messages. |
 
-MCP Atlassian supports routing API requests through HTTP/HTTPS/SOCKS proxies,
-with optional PAC/WPAD auto-configuration.
+### HTTP access
 
-| Variable | Description |
-|----------|-------------|
-| `HTTP_PROXY` | Global HTTP proxy URL |
-| `HTTPS_PROXY` | Global HTTPS proxy URL |
-| `SOCKS_PROXY` | Global SOCKS proxy URL |
-| `NO_PROXY` | Global hosts to bypass proxy |
-| `ATLASSIAN_PROXY_WPAD_ENABLE` | Enable global PAC/WPAD evaluation (`true`/`false`) |
-| `ATLASSIAN_PROXY_WPAD_URL` | Global PAC URL (defaults to `http://wpad/wpad.dat` when enabled) |
-| `JIRA_HTTP_PROXY`, `JIRA_HTTPS_PROXY`, `JIRA_SOCKS_PROXY`, `JIRA_NO_PROXY` | Jira-specific explicit proxy overrides |
-| `JIRA_PROXY_WPAD_ENABLE`, `JIRA_PROXY_WPAD_URL` | Jira-specific PAC/WPAD overrides |
-| `CONFLUENCE_HTTP_PROXY`, `CONFLUENCE_HTTPS_PROXY`, `CONFLUENCE_SOCKS_PROXY`, `CONFLUENCE_NO_PROXY` | Confluence-specific explicit proxy overrides |
-| `CONFLUENCE_PROXY_WPAD_ENABLE`, `CONFLUENCE_PROXY_WPAD_URL` | Confluence-specific PAC/WPAD overrides |
+| Variable | Value |
+| --- | --- |
+| `ALLOW_GLOBAL_CRED_FALLBACK` | Default is `false`. Only on a protected single-user server, set `true` to let requests without user credentials act as the server account. |
+| `IGNORE_HEADER_AUTH` | Set `true` to skip MCP's Atlassian credential header parsing behind a trusted gateway. This alone does not enable shared credentials. Default is `false`. |
+| `ATLASSIAN_EXTERNAL_AUTH_ENABLE` | Set `true` for a gateway that supplies session headers. Leave product credentials unset, set `IGNORE_HEADER_AUTH=true` and select passthrough headers. Default is `false`. |
+| `MCP_ALLOWED_URL_DOMAINS` | Comma-separated trusted domains. Matches exact hosts and subdomains. Required when external authentication accepts a dynamic URL. Without a list, header-based PAT URLs may point to any public host. |
+| `MCP_ATLASSIAN_VALIDATION_CACHE_TTL` | Cache successful credential checks for `300` seconds by default. Set to `0` to disable. |
+| `MCP_ATLASSIAN_VALIDATION_CACHE_MAXSIZE` | Maximum cached checks. Default is `100`. Set to `0` to disable. |
 
-Service-specific variables override global ones. PAC/WPAD is opt-in and is
-only evaluated when no explicit proxy is configured for that service.
-PAC/WPAD support is provided by the optional `wpad` extra. Install it with
-`pip install "mcp-atlassian[wpad]"` or `uv add "mcp-atlassian[wpad]"` before
-enabling the feature. The published Docker image includes this extra.
+Set these FastMCP variables in the process environment. When either shared
+credentials or ignored auth headers are enabled, the default checks browser
+origins on all addresses and the Host header on loopback requests. An
+explicit protection setting overrides that behavior.
 
-## Custom HTTP Headers
+| Variable | Value |
+| --- | --- |
+| `FASTMCP_HTTP_HOST_ORIGIN_PROTECTION` | `true` enables checks on every address, `auto` enables loopback checks and `false` turns checks off. |
+| `FASTMCP_HTTP_ALLOWED_HOSTS`, `FASTMCP_HTTP_ALLOWED_ORIGINS` | JSON lists of allowed hostnames and browser origins, such as `["mcp.example.com"]` and `["https://mcp.example.com"]`. |
+| `FASTMCP_STREAMABLE_HTTP_PATH`, `FASTMCP_SSE_PATH` | Default transport paths when neither `--path` nor `STREAMABLE_HTTP_PATH` is set. |
+| `FASTMCP_MESSAGE_PATH` | SSE message endpoint. Default is `/messages/`. |
 
-Add custom HTTP headers to all API requests. Useful in corporate environments.
+### OAuth proxy
 
-| Variable | Description |
-|----------|-------------|
-| `JIRA_CUSTOM_HEADERS` | Custom headers for Jira requests |
-| `CONFLUENCE_CUSTOM_HEADERS` | Custom headers for Confluence requests |
-| `JIRA_PASSTHROUGH_HEADERS` | Incoming MCP request header names to pass through to Jira requests |
-| `CONFLUENCE_PASSTHROUGH_HEADERS` | Incoming MCP request header names to pass through to Confluence requests |
+Enable this only to provide OAuth discovery and dynamic client registration
+for HTTP clients. Supply the app ID, secret and shared redirect URI. The
+proxy looks for the shared ID and secret first, then Jira, then Confluence.
+Use the shared scope setting for the proxy.
 
-**Format:** Static custom headers use comma-separated `key=value` pairs.
-Passthrough headers use comma-separated header names.
+| Variable | Value |
+| --- | --- |
+| `ATLASSIAN_OAUTH_PROXY_ENABLE` | Set `true` to enable the proxy. Default is `false`. |
+| `ATLASSIAN_OAUTH_INSTANCE_URL` | Atlassian site for the proxy. Falls back to the Jira URL, then the Confluence URL. |
+| `PUBLIC_BASE_URL` | Public URL of this MCP server, including any path prefix. Defaults to the directory of the absolute callback URL. |
+| `ATLASSIAN_OAUTH_ALLOWED_CLIENT_REDIRECT_URIS` | Comma-separated callback patterns. Defaults allow localhost, 127.0.0.1 and the two ChatGPT connector callbacks. |
+| `ATLASSIAN_OAUTH_ALLOWED_GRANT_TYPES` | Comma-separated grants. Defaults to `authorization_code,refresh_token`. |
+| `ATLASSIAN_OAUTH_REQUIRE_CONSENT` | Show a local consent page. Default is `true`. |
+| `ATLASSIAN_OAUTH_ENABLE_CIMD` | Resolve client ID metadata documents. Default is `true`. Set `false` if outbound access is restricted. |
+| `ATLASSIAN_OAUTH_CLIENT_STORAGE_MODE` | Use `default` for FastMCP storage or `factory` to provide your own backend. |
+| `ATLASSIAN_OAUTH_CLIENT_STORAGE_FACTORY` | Required in factory mode. Use `module.path:callable` for a public factory defined under `key_value` or `mcp_atlassian.storage`. |
+| `ATLASSIAN_OAUTH_CLIENT_STORAGE_CONFIG_JSON` | Optional JSON object with factory settings. |
+| `ATLASSIAN_OAUTH_CLIENT_STORAGE_ALLOW_ARBITRARY_FACTORY` | Default is `false`. Setting `true` allows importing and running a custom factory outside the trusted namespaces. Only use code you trust. |
 
-```bash
-JIRA_CUSTOM_HEADERS=X-Forwarded-User=service-account,X-Custom-Auth=token
-CONFLUENCE_CUSTOM_HEADERS=X-Service=mcp-integration,X-ALB-Token=secret
+## Private CA bundle
 
-# Header names only. Values are read from each incoming MCP HTTP request.
-JIRA_PASSTHROUGH_HEADERS=X-SSO-User,X-Request-ID
-CONFLUENCE_PASSTHROUGH_HEADERS=X-SSO-User,X-Request-ID
-```
+Keep certificate verification enabled. For a private certificate authority
+(CA), include its certificates and any public roots you need in the bundle.
+An invalid path fails when the product client is created.
 
-Passthrough headers are request-scoped and only apply to HTTP transports. If a
-passthrough header name conflicts with a static custom header, the incoming
-request header value is used for that request.
+| Variable | Value and matching option |
+| --- | --- |
+| `JIRA_SSL_VERIFY` | Verify Jira certificates by default. `--jira-ssl-verify`, `--no-jira-ssl-verify` |
+| `CONFLUENCE_SSL_VERIFY` | Verify Confluence certificates by default. `--confluence-ssl-verify`, `--no-confluence-ssl-verify` |
+| `MCP_ATLASSIAN_USE_SYSTEM_TRUSTSTORE` | Use the OS trust store by default. For the built-in HTTPS listener, set `false` in the process environment or default `.env` before startup. `--env-file` loads too late. |
+| `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | Path to a PEM bundle or hashed CA directory for Jira and Confluence. The second is a fallback when the first is unset or empty. |
+| `SSL_CERT_FILE` | Set this to the same PEM file for the OAuth proxy's HTTPX requests. |
+| `JIRA_CLIENT_CERT`, `CONFLUENCE_CLIENT_CERT` | [Client certificate](/docs/authentication#client-certificates) for mutual TLS. Supply a combined PEM or a certificate with a separate key. |
+| `JIRA_CLIENT_KEY`, `CONFLUENCE_CLIENT_KEY` | Path to the separate unencrypted PEM key, if needed. |
+| `JIRA_CLIENT_KEY_PASSWORD`, `CONFLUENCE_CLIENT_KEY_PASSWORD` | Leave unset. A nonempty password with a client certificate causes an error. |
 
-Only configure headers that are set by a trusted proxy or gateway. Clients can
-control any passthrough header they are allowed to send to the MCP endpoint.
-When external auth uses a client-supplied Jira or Confluence URL, configure
-`MCP_ALLOWED_URL_DOMAINS`; dynamic URLs are rejected without this allowlist so
-trusted session headers cannot be forwarded to an attacker-controlled host.
-Header-based PAT requests (`X-Atlassian-*-Url` with a personal token) forward
-passthrough headers only when the URL host is the configured `JIRA_URL` /
-`CONFLUENCE_URL` host or matches `MCP_ALLOWED_URL_DOMAINS`; other destinations
-receive the caller's token without any passthrough header.
+## Proxy configuration
 
-<Note>
-Header values are masked in debug logs for security.
-</Note>
+Each product setting overrides the corresponding global setting. An explicit
+proxy takes priority over automatic proxy configuration (PAC/WPAD). To use
+PAC/WPAD, install the `wpad` extra or use the published container image.
 
-## Tool Filtering
+| Variable | Value |
+| --- | --- |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `SOCKS_PROXY` | Global proxy URLs. A scheme-specific URL takes priority over SOCKS. |
+| `NO_PROXY`, `no_proxy` | Comma-separated hosts to bypass. The SSL adapter also checks the lowercase form as a fallback. |
+| `JIRA_HTTP_PROXY`, `JIRA_HTTPS_PROXY`, `JIRA_SOCKS_PROXY`, `JIRA_NO_PROXY` | Jira overrides. |
+| `CONFLUENCE_HTTP_PROXY`, `CONFLUENCE_HTTPS_PROXY`, `CONFLUENCE_SOCKS_PROXY`, `CONFLUENCE_NO_PROXY` | Confluence overrides. |
+| `ATLASSIAN_PROXY_WPAD_ENABLE`, `ATLASSIAN_PROXY_WPAD_URL` | Set `true` to fetch a PAC file. Defaults are `false` and `http://wpad/wpad.dat`. |
+| `JIRA_PROXY_WPAD_ENABLE`, `JIRA_PROXY_WPAD_URL` | Jira PAC settings. |
+| `CONFLUENCE_PROXY_WPAD_ENABLE`, `CONFLUENCE_PROXY_WPAD_URL` | Confluence PAC settings. |
 
-Control which tools are available:
+## Custom HTTP headers
 
-```bash
-# Enable specific tools
-ENABLED_TOOLS="confluence_search,jira_get_issue,jira_search"
+Only forward headers that a trusted gateway sets. A client that can set one
+of these headers controls its value. For header-based PATs the destination
+must match the configured product host or an allowed domain to receive
+passthrough headers.
 
-# Read-only mode (disables all write operations)
-READ_ONLY_MODE=true
-```
+| Variable | Value |
+| --- | --- |
+| `JIRA_CUSTOM_HEADERS`, `CONFLUENCE_CUSTOM_HEADERS` | Comma-separated static pairs, such as `X-Team=docs,X-Service=mcp`. |
+| `JIRA_PASSTHROUGH_HEADERS`, `CONFLUENCE_PASSTHROUGH_HEADERS` | Comma-separated incoming header names, such as `X-Request-ID,X-Team`. An incoming value overrides a matching static header for that HTTP request. |
 
-Command-line alternative:
-```bash
-uvx mcp-atlassian --enabled-tools "confluence_search,jira_get_issue"
-```
+## HTTP hardening
 
-### Toolset Filtering
+The server retries `GET`, `HEAD` and `OPTIONS` on connection errors and
+HTTP 429, 502, 503 or 504. For a valid `Retry-After` within the limit it
+waits at least the backoff interval. Longer waits return the error immediately.
 
-Toolsets provide group-level tool control. Instead of listing individual tool names,
-enable entire groups of related tools at once using the `TOOLSETS` environment variable.
-
-```bash
-# Restrict to core tools only (~35 tools across 6 core toolsets)
-TOOLSETS=default
-
-# Core tools plus agile boards/sprints
-TOOLSETS=default,jira_agile
-
-# Deprecated tools only, for migration compatibility
-TOOLSETS=legacy
-
-# Core tools plus deprecated tools during migration
-TOOLSETS=default,legacy
-
-# All toolsets (same as current default when TOOLSETS is unset)
-TOOLSETS=all
-```
-
-Command-line alternative:
-```bash
-uvx mcp-atlassian --toolsets "default,jira_agile"
-```
-
-**Core toolsets** (included with `TOOLSETS=default`):
-`jira_issues`, `jira_fields`, `jira_comments`, `jira_transitions`, `confluence_pages`, `confluence_comments`
-
-The opt-in **`legacy` toolset** contains deprecated tools retained while users
-migrate to their replacement tools. Use `TOOLSETS=legacy` to expose only those
-tools, or combine it with another selection such as `TOOLSETS=default,legacy`.
-It is not included in `TOOLSETS=default`.
-
-When both `TOOLSETS` and `ENABLED_TOOLS` are set, they intersect — a tool must pass
-both filters. If `TOOLSETS` is not set, all toolsets are currently enabled.
-
-<Warning>
-In v0.22.0, the default will change from all toolsets to 6 core toolsets only.
-Set `TOOLSETS=all` explicitly to preserve current behavior.
-</Warning>
-
-<Note>
-Unknown toolset names are silently ignored. If **all** names are unknown, no tools are
-enabled (fail-closed behavior to prevent accidental exposure).
-</Note>
-
-See [Toolset Groups](/docs/tools-reference#toolset-groups) for the full list of available toolsets.
+| Variable | Value |
+| --- | --- |
+| `JIRA_TIMEOUT`, `CONFLUENCE_TIMEOUT` | Request timeout per product in seconds. Default is `75`. |
+| `JIRA_FETCHER_MAX_WORKERS` | Worker threads per upstream site for both products. Default is `8`. Configured sites have their own pools. Other sites share pools. |
+| `ATLASSIAN_RETRY_TOTAL` | Maximum retries. Default is `3`. Set to `0` to disable. |
+| `ATLASSIAN_RETRY_BACKOFF` | Exponential backoff factor in seconds. Default is `1.0`. |
+| `ATLASSIAN_RETRY_INCLUDE_WRITES` | Default is `false`. Enable only if repeating a write is safe. |
+| `ATLASSIAN_RETRY_IGNORE_RETRY_AFTER` | Set `true` to ignore the header and use backoff alone. Default is `false`. |
+| `ATLASSIAN_RETRY_MAX_RETRY_AFTER` | Longest accepted header delay in seconds. Default is `60`. |
+| `ATLASSIAN_MAX_CONCURRENT_REQUESTS` | Maximum simultaneous requests per site. Default is `0` (off). |
+| `ATLASSIAN_REQUESTS_PER_SECOND` | Request rate per site. Default is `0` (off). |
+| `ATLASSIAN_MAX_PAGINATION_LIMIT` | Cap page sizes for supported list and search calls. Default is `0` (off). |
+| `ATLASSIAN_MAX_RESPONSE_BYTES` | Limit each decompressed response to `67108864` bytes (64 MiB) by default. Set `0` to disable. Streamed attachments have separate limits. |
+| `ATLASSIAN_CIRCUIT_BREAKER_THRESHOLD` | Pause requests after this many consecutive 429 or 503 responses for a site and credential. Default is `0` (off). |
+| `ATLASSIAN_CIRCUIT_BREAKER_COOLDOWN` | Seconds before trying a request again after a pause. Default is `30`. |

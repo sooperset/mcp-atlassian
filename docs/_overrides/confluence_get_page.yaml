@@ -1,4 +1,4 @@
 example: |
   {"page_id": "12345678", "include_metadata": true}
 tips: |
-  Content is returned in Markdown format by default. Set `convert_to_markdown` to `false` to retrieve exact Confluence storage XHTML when macro preservation matters. Use `include_metadata` for labels, version info, and last modified date. When Confluence supplies version details, the response metadata includes `version_author` (the author display name) and `version_date` (the raw ISO 8601 version timestamp).
+  Use `page_id` or supply both `title` and `space_key`. Set `convert_to_markdown` to `false` for storage XHTML, for example when editing macros. When available, `version_author` and `version_date` identify the last edit. Metadata reports `labels_checked: false`. Call `confluence_get_labels` to read labels.

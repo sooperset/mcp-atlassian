@@ -1,2 +1,4 @@
 platform_notes: |
-  Omitting all restriction lists or passing empty lists removes all page restrictions.
+  This replaces all existing restrictions. Read them first with `confluence_get_page_restrictions` and include every entry to retain. Omitting all four lists or passing only empty lists removes all page restrictions.
+parameters:
+  read_users: "Account IDs (Cloud) or usernames (Server/Data Center) allowed to view the page."

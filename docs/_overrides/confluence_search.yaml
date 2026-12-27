@@ -1,6 +1,7 @@
 example: |
-  {"query": "type=page AND space=DEV AND title~'Architecture'", "limit": 10}
+  {"query": "type = page AND space = DEV AND title ~ \"Architecture\"", "limit": 10}
+parameters:
+  query: "Plain text or a CQL expression. Plain text uses `siteSearch` and falls back to `text` if the search fails."
+  spaces_filter: "Comma-separated space keys. This can only narrow `CONFLUENCE_SPACES_FILTER`. An empty value keeps the server filter."
 tips: |
-  Supports both CQL queries and simple text search. Simple text uses `siteSearch` by default with automatic fallback to `text` search.
-platform_notes: |
-  CQL syntax may differ slightly between Cloud and Server/DC. Personal spaces use `space="~username"` (quoted).
+  See [CQL examples](/docs/guides/cql-guide) for personal spaces, page trees and filters.

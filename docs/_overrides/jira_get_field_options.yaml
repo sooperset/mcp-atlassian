@@ -2,3 +2,5 @@ example: |
   {"field_id": "customfield_10001", "contains": "high", "return_limit": 5, "values_only": true}
 tips: |
   Use `contains` to filter large option lists (e.g., hundreds of values). Combine with `values_only: true` for a compact response.
+parameters:
+  values_only: "Return strings for simple options. A cascading option with children returns an object with `value` and `children`."
