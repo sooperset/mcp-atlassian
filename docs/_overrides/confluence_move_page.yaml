@@ -1,6 +1,7 @@
 example: |
   {"page_id": "12345678", "target_parent_id": "98765432"}
-tips: |
-  Use `target_space_key` to move pages between spaces. Omit `target_parent_id` with a space key to move to the space root.
-platform_notes: |
-  At least one of `target_parent_id` or `target_space_key` must be provided.
+parameters:
+  target_parent_id: "Target page ID. Use it on Cloud to identify the destination."
+  target_space_key: "Destination space on Server/Data Center. Cloud uses the target page ID."
+notes: |
+  Supply a target page or a space key. On Server/Data Center, use just the space key to move to the space root. On Cloud, a space key alone does not identify the destination in the move request.

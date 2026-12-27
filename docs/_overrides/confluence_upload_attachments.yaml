@@ -1,0 +1,2 @@
+parameters:
+  file_paths: "Comma-separated paths inside the server's file directory, for example `guide.pdf,diagram.png`."

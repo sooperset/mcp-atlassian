@@ -1,2 +1,4 @@
 example: |
   {"source_page_id": "12345678", "destination_space_key": "DOCS", "new_title": "Copied Runbook", "destination_parent_id": "98765432"}
+notes: |
+  Check the destination permissions. The copy omits the source restrictions and labels. Cloud copies attachments by default. Server/Data Center recreates the page body without attachments.

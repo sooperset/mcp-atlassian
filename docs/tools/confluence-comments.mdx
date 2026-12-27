@@ -133,15 +133,11 @@ Get view statistics for a Confluence page.
 | `include_title` | `boolean` | No | Whether to fetch and include the page title |
 
 ```json
-{"page_id": "12345678", "period": "lastMonth"}
+{"page_id": "12345678", "include_title": false}
 ```
 
-<Tip>
-Useful for identifying popular or stale content. Available periods depend on your Confluence analytics configuration.
-</Tip>
-
-<Warning>
-Analytics features may require additional permissions on Server/DC.
-</Warning>
+<Note>
+Page analytics requires Confluence Cloud. A failed analytics request can return zero views. Check the page before deciding to retire it.
+</Note>
 
 ---
