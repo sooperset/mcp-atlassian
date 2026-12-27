@@ -287,3 +287,47 @@ async def test_upload_respects_the_configured_directory(monkeypatch, wiki, tmp_p
     result = json.loads(reply.content[0].text)["attachment"]
     assert not result["success"] and "resolves outside" in result["error"]
     wiki._upload_attachment_direct.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"TOOLSETS": "jira_fields"},
+        {"TOOLSETS": "jira_comments"},
+        {"TOOLSETS": "jira_transitions"},
+        {"ENABLED_TOOLS": "jira_search,jira_get_issue"},
+        {"ENABLED_TOOLS": f"jira_search,{ADD}", "READ_ONLY_MODE": "true"},
+    ],
+)
+async def test_compact_omits_helpers_when_every_target_is_visible(
+    monkeypatch, settings
+):
+    for key, value in settings.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("TOOL_LIST_PROFILE")
+    async with Client(main_mcp) as client:
+        original = await client.list_tools()
+        assert original
+
+    monkeypatch.setenv("TOOL_LIST_PROFILE", "compact")
+    dispatch = AsyncMock(return_value=([], {"result": "ok"}))
+    monkeypatch.setattr(ErrorPreservingFastMCP, "_call_tool_mcp", dispatch)
+    async with Client(main_mcp) as client:
+        assert await client.list_tools() == original
+        for tool in original:
+            (entry,) = (await search(client, tool.name))["tools"]
+            assert not (await compare(client, entry["runner"], tool.name, {})).isError
+        assert dispatch.await_count == 2 * len(original)
+        assert (await run(client, WRITE, ADD, ISSUE)).isError
+
+
+async def test_one_hidden_target_still_needs_discovery(monkeypatch):
+    monkeypatch.setenv("ENABLED_TOOLS", f"jira_search,{WATCHERS}")
+    async with Client(main_mcp) as client:
+        assert {t.name for t in await client.list_tools()} == {
+            "jira_search",
+            SEARCH,
+            READ,
+        }
+        (entry,) = (await search(client, WATCHERS))["tools"]
+        assert entry["runner"] == READ

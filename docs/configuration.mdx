@@ -491,6 +491,11 @@ An unknown value logs a warning and uses the full list.
    For changes, check the target name and arguments before approving
    `run_write_tool`. Each runner appears only if it has a permitted target.
 
+If filters leave only tools already on the short list, the server omits the
+helpers from the list. For example, `TOOLSETS=jira_transitions` shows just the
+two transition tools. Clients that already know the helper names can still
+call them within the same permissions.
+
 **Hidden tools remain callable by their original names, including writes.**
 Use `TOOLSETS`, `ENABLED_TOOLS` and `READ_ONLY_MODE` to restrict access.
 The server checks permissions on each search and call.
