@@ -470,3 +470,25 @@ enabled (fail-closed behavior to prevent accidental exposure).
 </Note>
 
 See [Toolset Groups](/docs/tools-reference#toolset-groups) for the full list of available toolsets.
+
+### Compact tool list
+
+Set `TOOL_LIST_PROFILE=compact` and restart the server to shorten the initial
+list for all clients. With Jira and Confluence configured and all tools
+allowed, Cloud and Server/Data Center each list 25 common tools plus three
+helpers. Leave the setting unset or empty to list every permitted tool.
+An unknown value logs a warning and uses the full list.
+
+1. If an operation or field is missing, call `search_tools` before concluding
+   it is unavailable. Try `{"query":"list sprints on a board"}` for up to five
+   matches, or use an exact tool name. Query `groups` to list available groups,
+   then a group name such as `jira_agile` to see all its members.
+2. Use the returned `inputSchema` and `runner`. For example, call
+   `run_read_tool` with
+   `{"name":"jira_get_sprints_from_board","arguments":{"board_id":"7"}}`.
+   For changes, check the target name and arguments before approving
+   `run_write_tool`. Each runner appears only if it has a permitted target.
+
+**Hidden tools remain callable by their original names, including writes.**
+Use `TOOLSETS`, `ENABLED_TOOLS` and `READ_ONLY_MODE` to restrict access.
+The server checks permissions on each search and call.
