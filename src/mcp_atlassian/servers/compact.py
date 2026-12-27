@@ -14,7 +14,7 @@ from mcp.types import (
     ToolAnnotations,
 )
 from mcp.types import Tool as MCPTool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from mcp_atlassian.utils.toolsets import get_toolset_tag
 
@@ -50,11 +50,15 @@ PINNED = frozenset(
 )
 
 
-class _Search(BaseModel, extra="forbid", hide_input_in_errors=True):
+class _Search(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
     query: str = Field(min_length=1)
 
 
-class _Run(BaseModel, extra="forbid", hide_input_in_errors=True):
+class _Run(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
     name: str
     arguments: dict[str, Any]
 
