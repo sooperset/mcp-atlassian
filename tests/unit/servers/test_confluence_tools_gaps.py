@@ -72,6 +72,20 @@ async def test_cloud_views_without_title(
     get.assert_called_once_with(f"{CLOUD}/rest/api/analytics/content/42/views")
 
 
+@pytest.mark.parametrize("failure", [HTTPError("Not found"), ReadTimeout("timed out")])
+async def test_cloud_view_request_failure(
+    client: Client, mock_confluence_client: MagicMock, failure: Exception
+) -> None:
+    mock_confluence_client._session.get.side_effect = failure
+    result = await client.call_tool(
+        "get_page_views", {"page_id": "42", "include_title": False}
+    )
+    assert _json(result.content[0]) == {
+        "error": f"Failed to get page views: {failure}",
+        "page_id": "42",
+    }
+
+
 async def test_dc_analytics_unavailable_without_request(
     client: Client, fetcher: ConfluenceFetcher, mock_confluence_client: MagicMock
 ) -> None:
