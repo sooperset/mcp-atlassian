@@ -1177,8 +1177,6 @@ def test_jql_check_without_metadata() -> None:
 
 
 def test_jql_check_is_linear() -> None:
-    from math import sqrt
-
     from mcp_atlassian.jira.scope import refuse_out_of_scope_jql_references
 
     def check(jql: str) -> None:
@@ -1190,11 +1188,11 @@ def test_jql_check_is_linear() -> None:
     def groups(n: int) -> str:
         return "(" * n + "labels = x" + ")" * n
 
-    # Measure over two doublings to distinguish 4x linear from 16x quadratic
-    # work under load. Keep the same 2.5 limit per doubling.
+    # At four times the size, linear work takes about 4x and quadratic work
+    # about 16x. A limit of 8 is halfway between them on a log scale.
     for shape in (lists, groups):
         ratio = _growth_ratio(check, shape(20_000), shape(80_000))
-        assert sqrt(ratio) < 2.5
+        assert ratio < 8
 
 
 _HTML_CASES = (
@@ -1278,10 +1276,13 @@ def test_rendered_links_are_judged_as_jira_issue_links_only() -> None:
 
 
 def _growth_ratio(run: Any, small: Any, large: Any) -> float:
-    """Compare adjacent CPU times so scheduler stalls do not skew one size."""
+    """Compare the best CPU time at each size, alternating between them.
+
+    Other work on the machine only ever adds time, so the best run is the
+    closest to the real cost.
+    """
     import gc
     import time
-    from statistics import median
 
     def per_call(arg: Any) -> float:
         # A single run can take less than one Windows CPU clock tick (15.625 ms).
@@ -1299,11 +1300,8 @@ def _growth_ratio(run: Any, small: Any, large: Any) -> float:
     enabled = gc.isenabled()
     gc.disable()
     try:
-        ratios = []
-        for _ in range(3):
-            baseline = per_call(small)
-            ratios.append(per_call(large) / baseline)
-        return median(ratios)
+        rounds = [(per_call(small), per_call(large)) for _ in range(5)]
+        return min(b for _, b in rounds) / min(a for a, _ in rounds)
     finally:
         if enabled:
             gc.enable()
@@ -1356,10 +1354,10 @@ def test_rendered_filter_is_linear() -> None:
 
     ratio = _growth_ratio(
         lambda h: _restrict_rendered_html(h, {"ALLOWED"}, _ORIGIN),
-        doc(4000),
+        doc(2000),
         doc(8000),
     )
-    assert ratio < 2.5
+    assert ratio < 8
 
 
 def _kinds_fetcher(raw: dict) -> JiraFetcher:
