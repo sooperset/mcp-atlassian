@@ -1111,7 +1111,7 @@ class TestPagesMixin:
         )
 
         with patch.object(
-            PagesMixin, "_page_children_v2_adapter", new_callable=PropertyMock
+            PagesMixin, "_v2_adapter", new_callable=PropertyMock
         ) as mock_prop:
             mock_prop.return_value = mock_v2_adapter
             results = pages_mixin.get_page_children(page_id=parent_id, limit=10)
