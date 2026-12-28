@@ -154,11 +154,6 @@ def test_create_rejects_missing_input_before_writing(
     [
         ([], TypeError, "Unexpected return value type from `jira.create_issue`"),
         ({"id": "7"}, ValueError, "No issue key in response"),
-        (
-            {"key": "TEAM-7"},
-            TypeError,
-            "Unexpected return value type from `jira.get_issue`",
-        ),
     ],
 )
 def test_create_rejects_malformed_response_without_retrying_write(
@@ -170,7 +165,20 @@ def test_create_rejects_malformed_response_without_retrying_write(
 ) -> None:
     api = mock_atlassian_jira
     api.create_issue.return_value = created
-    api.get_issue.return_value = []
     with pytest.raises(error_type, match=detail):
         jira_fetcher.create_issue("TEAM", "Work", "Task")
+    api.create_issue.assert_called_once()
+    api.get_issue.assert_not_called()
+
+
+def test_create_keeps_the_key_when_the_read_back_is_malformed(
+    mock_atlassian_jira: MagicMock, jira_fetcher: JiraFetcher
+) -> None:
+    api = mock_atlassian_jira
+    api.create_issue.return_value = {"id": "7", "key": "TEAM-7"}
+    api.get_issue.return_value = []
+    issue = jira_fetcher.create_issue("TEAM", "Work", "Task")
+    assert issue.to_simplified_dict() == {"id": "7", "key": "TEAM-7"}
+    assert issue.refetch_error is not None
+    assert "Unexpected return value type" in issue.refetch_error
     api.create_issue.assert_called_once()

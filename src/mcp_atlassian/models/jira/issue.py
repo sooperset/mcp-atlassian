@@ -621,6 +621,8 @@ class JiraIssue(ApiModel, TimestampMixin):
     custom_fields: dict[str, Any] = Field(default_factory=dict)
     properties: dict[str, Any] | None = None
     requested_fields: Literal["*all"] | list[str] | None = None
+    # Why the issue could not be read back after it was created, if it wasn't.
+    refetch_error: str | None = None
     project: JiraProject | None = None
     resolution: JiraResolution | None = None
     duedate: str | None = None
