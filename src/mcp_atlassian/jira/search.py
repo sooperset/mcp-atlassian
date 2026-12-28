@@ -172,10 +172,9 @@ class SearchMixin(JiraClient, IssueOperationsProto):
                     if isinstance(names, dict):
                         field_names.update(names)
 
-                    # Check for more pages. An empty page that still carries a
-                    # token would otherwise repeat forever.
+                    # Check for more pages
                     next_page_token = response.get("nextPageToken")
-                    if not next_page_token or not issues:
+                    if not next_page_token:
                         break
                     if next_page_token in requested_tokens:
                         # Do not hand a looping cursor back to the caller either.
