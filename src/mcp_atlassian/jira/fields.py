@@ -58,7 +58,7 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             self._field_ids_cache = fields
 
             # Regenerate the name map upon fetching new fields
-            self._generate_field_map(force_regenerate=True)
+            self._generate_field_map(force_regenerate=True, fields=fields)
 
             # Log available fields for debugging
             self._log_available_fields(fields)
@@ -72,15 +72,21 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             return []
 
     def _generate_field_map(
-        self, force_regenerate: bool = False, *, raise_errors: bool = False
+        self,
+        force_regenerate: bool = False,
+        *,
+        refresh: bool = False,
+        raise_errors: bool = False,
+        fields: list[dict[str, Any]] | None = None,
     ) -> dict[str, str]:
         """Generates and caches a map of lowercase field names to field IDs."""
         # A failed lookup can produce an empty map. Allow the next call to retry.
-        if self._field_name_to_id_map and not force_regenerate:
+        if self._field_name_to_id_map and not force_regenerate and not refresh:
             return self._field_name_to_id_map
 
         # Ensure fields are loaded into cache first
-        fields = self.get_fields(raise_errors=raise_errors)
+        if fields is None:
+            fields = self.get_fields(refresh=refresh, raise_errors=raise_errors)
         if not fields:
             self._field_name_to_id_map = {}
             return {}
@@ -116,7 +122,9 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
         """
         try:
             # Ensure the map is generated/cached
-            field_map = self._generate_field_map(force_regenerate=refresh)
+            field_map = self._generate_field_map(
+                force_regenerate=refresh, refresh=refresh
+            )
             if not field_map:
                 logger.error("Field map could not be generated.")
                 return None
