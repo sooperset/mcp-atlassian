@@ -12,6 +12,7 @@ from mcp_atlassian.exceptions import MCPAtlassianAuthenticationError
 from mcp_atlassian.utils.decorators import (
     check_write_access,
     deprecated_tool,
+    format_http_error,
     handle_atlassian_api_errors,
     handle_auth_errors,
     handle_tool_errors,
@@ -225,3 +226,145 @@ def test_api_errors_name_a_too_large_response_instead_of_a_network_error():
         "Jira API response to search is too large: "
         "Response body passed the 10 byte limit"
     )
+
+
+# --- format_http_error & Jira field error preservation tests ---
+
+
+def _make_json_http_error(
+    message: str,
+    payload: object,
+    status_code: int = 400,
+) -> HTTPError:
+    """Create an HTTPError whose response.json() returns ``payload``."""
+    response = MagicMock()
+    response.status_code = status_code
+    response.json.return_value = payload
+    return HTTPError(message, response=response)
+
+
+def test_format_http_error_preserves_single_field_key():
+    err = _make_json_http_error(
+        "This field is required",
+        {
+            "errorMessages": [],
+            "errors": {"customfield_12345": "This field is required"},
+        },
+    )
+    assert format_http_error(err) == "customfield_12345: This field is required"
+
+
+def test_format_http_error_preserves_error_messages_and_multiple_fields():
+    err = _make_json_http_error(
+        "Issue create failed\nThis field is required\nSummary is required",
+        {
+            "errorMessages": ["Issue create failed"],
+            "errors": {
+                "customfield_12345": "This field is required",
+                "summary": "Summary is required",
+            },
+        },
+    )
+    assert format_http_error(err) == (
+        "Issue create failed; customfield_12345: This field is required; "
+        "summary: Summary is required"
+    )
+
+
+def test_format_http_error_falls_back_when_response_is_none():
+    err = HTTPError("Bad Request", response=None)
+    assert format_http_error(err) == "Bad Request"
+
+
+def test_format_http_error_falls_back_when_response_is_non_json():
+    response = MagicMock()
+    response.status_code = 502
+    response.json.side_effect = ValueError("No JSON")
+    err = HTTPError("502 Bad Gateway", response=response)
+    assert format_http_error(err) == "502 Bad Gateway"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"errorMessages": ["Issue Does Not Exist"], "errors": {}},
+        {"errors": ["not a dict"]},
+        ["not", "a", "dict"],
+    ],
+)
+def test_format_http_error_falls_back_when_errors_dict_absent_or_empty(payload):
+    err = _make_json_http_error("Original message", payload)
+    assert format_http_error(err) == "Original message"
+
+
+@pytest.mark.asyncio
+async def test_handle_tool_errors_preserves_jira_field_keys_from_http_error():
+    @handle_tool_errors
+    async def jira_create_issue():
+        raise _make_json_http_error(
+            "This field is required",
+            {
+                "errorMessages": [],
+                "errors": {"customfield_12345": "This field is required"},
+            },
+        )
+
+    with pytest.raises(ToolError) as exc:
+        await jira_create_issue()
+    assert str(exc.value) == (
+        "Error calling tool 'jira_create_issue': "
+        "customfield_12345: This field is required"
+    )
+
+
+@pytest.mark.asyncio
+async def test_handle_tool_errors_enriches_wrapped_http_error_cause():
+    @handle_tool_errors
+    async def jira_update_issue():
+        http_err = _make_json_http_error(
+            "This field is required",
+            {
+                "errorMessages": [],
+                "errors": {"customfield_12345": "This field is required"},
+            },
+        )
+        raise ValueError(f"Failed to update issue PROJ-1: {http_err}") from http_err
+
+    with pytest.raises(ToolError) as exc:
+        await jira_update_issue()
+    assert str(exc.value) == (
+        "Error calling tool 'jira_update_issue': "
+        "Failed to update issue PROJ-1: customfield_12345: This field is required"
+    )
+
+
+def test_handle_atlassian_api_errors_preserves_jira_field_keys():
+    class Service:
+        @handle_atlassian_api_errors("Jira API")
+        def create(self) -> None:
+            raise _make_json_http_error(
+                "This field is required",
+                {
+                    "errorMessages": [],
+                    "errors": {"customfield_12345": "This field is required"},
+                },
+            )
+
+    with pytest.raises(HTTPError) as exc:
+        Service().create()
+    assert str(exc.value) == "customfield_12345: This field is required"
+    assert exc.value.response is not None
+    assert exc.value.response.status_code == 400
+
+
+def test_handle_atlassian_api_errors_reraises_original_when_no_field_errors():
+    original = HTTPError("Not Found", response=None)
+
+    class Service:
+        @handle_atlassian_api_errors("Jira API")
+        def fetch(self) -> None:
+            raise original
+
+    with pytest.raises(HTTPError) as exc:
+        Service().fetch()
+    assert exc.value is original

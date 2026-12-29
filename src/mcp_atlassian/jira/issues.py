@@ -15,6 +15,7 @@ from ..models.jira.adf import merge_adf_with_preserved_media
 from ..models.jira.common import JiraChangelog
 from ..models.jira.issue import restrict_changelogs
 from ..utils import parse_date
+from ..utils.decorators import format_http_error
 from ..utils.truncation import merge_truncation
 from ..utils.urls import path_segment
 from .constants import DEFAULT_READ_JIRA_FIELDS
@@ -1230,7 +1231,11 @@ class IssuesMixin(
             exception: The exception that occurred
             issue_type: The type of issue being created
         """
-        error_msg = str(exception)
+        error_msg = (
+            format_http_error(exception)
+            if isinstance(exception, HTTPError)
+            else str(exception)
+        )
 
         # Check for specific error types
         if "epic name" in error_msg.lower() or "epicname" in error_msg.lower():
@@ -1559,7 +1564,7 @@ class IssuesMixin(
         except ScopeViolationError:
             raise
         except Exception as e:
-            error_msg = str(e)
+            error_msg = format_http_error(e) if isinstance(e, HTTPError) else str(e)
             logger.error(f"Error updating issue {issue_key}: {error_msg}")
             raise ValueError(f"Failed to update issue {issue_key}: {error_msg}") from e
 

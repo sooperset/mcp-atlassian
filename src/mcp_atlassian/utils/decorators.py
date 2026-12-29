@@ -88,6 +88,75 @@ def deprecated_tool(
     return decorator
 
 
+def format_http_error(error: HTTPError) -> str:
+    """Format an HTTPError, preserving Jira field-level error keys.
+
+    ``atlassian-python-api``'s ``RestClient.raise_for_status`` drops the keys
+    from Jira's JSON ``errors`` dict and only joins ``errors.values()``
+    (see ``atlassian-api/atlassian-python-api#1580``). When ``error.response``
+    contains a JSON object with a non-empty ``errors`` dict, format each entry
+    as ``<field>: <message>`` alongside any ``errorMessages``. Otherwise fall
+    back to ``str(error)``.
+
+    Args:
+        error: The HTTPError to format.
+
+    Returns:
+        Formatted error message string.
+    """
+    fallback = str(error).strip() or type(error).__name__
+    response = error.response
+    if response is None:
+        return fallback
+
+    try:
+        payload = response.json()
+    except (ValueError, TypeError, AttributeError):
+        return fallback
+
+    if not isinstance(payload, dict):
+        return fallback
+
+    errors = payload.get("errors")
+    if not isinstance(errors, dict) or not errors:
+        return fallback
+
+    parts: list[str] = []
+    raw_messages = payload.get("errorMessages")
+    if isinstance(raw_messages, list):
+        parts.extend(str(msg).strip() for msg in raw_messages if str(msg).strip())
+
+    for field, message in errors.items():
+        field_str = str(field).strip()
+        msg_str = str(message).strip()
+        if field_str and msg_str:
+            parts.append(f"{field_str}: {msg_str}")
+        elif msg_str:
+            parts.append(msg_str)
+        elif field_str:
+            parts.append(field_str)
+
+    return "; ".join(parts) if parts else fallback
+
+
+def _format_exception_detail(exc: Exception) -> str:
+    """Format an exception for MCP tool errors, enriching wrapped HTTPErrors."""
+    if isinstance(exc, HTTPError):
+        return format_http_error(exc)
+
+    detail = str(exc).strip() or type(exc).__name__
+    cause = exc.__cause__
+    if isinstance(cause, HTTPError):
+        cause_raw = str(cause).strip()
+        cause_formatted = format_http_error(cause)
+        if cause_formatted != (cause_raw or type(cause).__name__):
+            if cause_raw and cause_raw in detail and cause_formatted not in detail:
+                detail = detail.replace(cause_raw, cause_formatted, 1)
+            elif cause_formatted not in detail:
+                detail = f"{detail} ({cause_formatted})"
+    return detail
+
+
 def handle_tool_errors(func: F) -> F:
     """
     Convert tool handler exceptions to ToolError with details preserved.
@@ -105,7 +174,7 @@ def handle_tool_errors(func: F) -> F:
         except ToolError:
             raise
         except Exception as e:
-            detail = str(e).strip() or type(e).__name__
+            detail = _format_exception_detail(e)
             logger.error(f"Error in tool '{tool_name}': {detail}", exc_info=True)
             message = f"Error calling tool '{tool_name}': {detail}"
             raise ToolError(message) from e
@@ -213,10 +282,17 @@ def handle_atlassian_api_errors(service_name: str = "Atlassian API") -> Callable
                     raise MCPAtlassianAuthenticationError(error_msg) from http_err
                 else:
                     operation_name = getattr(func, "__name__", "API operation")
+                    detail = format_http_error(http_err)
                     logger.error(
-                        f"HTTP error during {operation_name}: {http_err}",
+                        f"HTTP error during {operation_name}: {detail}",
                         exc_info=False,
                     )
+                    if detail != (str(http_err).strip() or type(http_err).__name__):
+                        raise HTTPError(
+                            detail,
+                            request=http_err.request,
+                            response=http_err.response,
+                        ) from http_err
                     raise http_err
             except KeyError as e:
                 operation_name = getattr(func, "__name__", "API operation")

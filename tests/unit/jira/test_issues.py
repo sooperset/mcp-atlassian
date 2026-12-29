@@ -3437,6 +3437,26 @@ class TestIssuesMixin:
         with pytest.raises(expected_error):
             issues_mixin.get_issue("TEST-404")
 
+    def test_update_issue_preserves_jira_field_error_keys(
+        self, issues_mixin: IssuesMixin
+    ):
+        """Test update_issue surfaces Jira JSON field keys dropped by atlassian-python-api."""
+        response = MagicMock()
+        response.status_code = 400
+        response.json.return_value = {
+            "errorMessages": [],
+            "errors": {"customfield_12345": "This field is required"},
+        }
+        issues_mixin.jira.update_issue.side_effect = HTTPError(
+            "This field is required", response=response
+        )
+
+        with pytest.raises(
+            ValueError,
+            match="Failed to update issue TEST-123: customfield_12345: This field is required",
+        ):
+            issues_mixin.update_issue("TEST-123", fields={"summary": "Updated"})
+
     def test_get_issue_maps_connection_error(self, issues_mixin: IssuesMixin):
         """Test Jira connection failures include the configured instance URL."""
         issues_mixin.jira.get_issue.side_effect = RequestsConnectionError(
