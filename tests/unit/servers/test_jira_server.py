@@ -15,7 +15,7 @@ from fastmcp import Client, FastMCP
 from fastmcp.client import FastMCPTransport
 from fastmcp.exceptions import ToolError
 from mcp.types import BlobResourceContents, EmbeddedResource, TextContent
-from requests import HTTPError, Response
+from requests import HTTPError, ReadTimeout, Response
 from starlette.requests import Request
 
 from src.mcp_atlassian.jira import JiraFetcher
@@ -152,6 +152,7 @@ def mock_jira_fetcher():
             **additional_fields,
         }
         mock_issue.to_simplified_dict.return_value = response_data
+        mock_issue.refetch_error = None
         return mock_issue
 
     mock_fetcher.create_issue.side_effect = mock_create_issue
@@ -1387,7 +1388,7 @@ async def test_batch_create_issues(jira_client, mock_jira_fetcher):
 
 @pytest.fixture
 def bulk_api(mock_jira_fetcher):
-    """Use the real batch implementation with a mock Jira API."""
+    """Use the real create implementations with a mock Jira API."""
     fetcher = JiraFetcher(
         config=JiraConfig(
             url="https://test.atlassian.net",
@@ -1397,8 +1398,48 @@ def bulk_api(mock_jira_fetcher):
         )
     )
     fetcher.jira = MagicMock()
+    mock_jira_fetcher.create_issue.side_effect = fetcher.create_issue
     mock_jira_fetcher.batch_create_issues.side_effect = fetcher.batch_create_issues
     return fetcher.jira
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("issue_type", ["Task", "Epic"])
+@pytest.mark.parametrize(
+    ("read_back", "detail"),
+    [
+        (HTTPError("Issue does not exist"), "Issue does not exist"),
+        (ReadTimeout(), "ReadTimeout"),
+        (["<html>Busy</html>"], "Unexpected return value type"),
+    ],
+    ids=["http-error", "timeout", "not-an-issue"],
+)
+async def test_create_issue_keeps_the_key_when_the_read_back_fails(
+    jira_client, bulk_api, read_back, detail, issue_type
+):
+    """The issue exists by then. An error without its key invites a duplicate."""
+    bulk_api.create_issue.return_value = {"id": "7", "key": "TEST-7"}
+    bulk_api.get_issue.side_effect = read_back
+    response = await jira_client.call_tool(
+        "jira_create_issue",
+        {"project_key": "TEST", "summary": "Mug", "issue_type": issue_type},
+    )
+    result = json.loads(response.content[0].text)
+    assert result["issue"] == {"id": "7", "key": "TEST-7"}
+    assert "Issue created" in result["message"]
+    assert detail in result["message"]
+    bulk_api.create_issue.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_create_issue_rejected_by_jira_is_still_an_error(jira_client, bulk_api):
+    bulk_api.create_issue.side_effect = HTTPError("priority: Unknown priority")
+    with pytest.raises(ToolError, match="Unknown priority"):
+        await jira_client.call_tool(
+            "jira_create_issue",
+            {"project_key": "TEST", "summary": "Mug", "issue_type": "Task"},
+        )
+    bulk_api.get_issue.assert_not_called()
 
 
 @pytest.mark.anyio

@@ -2224,8 +2224,11 @@ async def create_issue(
         jira.create_issue, **params, components=merged_components, **extra_fields
     )
     result = issue.to_simplified_dict()
+    message = "Issue created successfully"
+    if issue.refetch_error:
+        message = f"Issue created, but reading it back failed: {issue.refetch_error}"
     return json.dumps(
-        {"message": "Issue created successfully", "issue": result},
+        {"message": message, "issue": result},
         indent=2,
         ensure_ascii=False,
     )

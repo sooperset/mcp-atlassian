@@ -666,7 +666,9 @@ class IssuesMixin(
             **kwargs: Additional fields to set on the issue
 
         Returns:
-            JiraIssue model representing the created issue
+            JiraIssue model representing the created issue. If the issue was
+            created but could not be read back, it has only the ID, the key and
+            `refetch_error`.
 
         Raises:
             Exception: If there is an error creating the issue
@@ -803,12 +805,28 @@ class IssuesMixin(
                         )
 
             # Get the full issue data and convert to JiraIssue model
-            issue_data = self.jira.get_issue(path_segment(issue_key))
-            if not isinstance(issue_data, dict):
-                msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
-                logger.error(msg)
-                raise TypeError(msg)
-            return JiraIssue.from_api_response(issue_data, **output_scope_kwargs(self))
+            try:
+                issue_data = self.jira.get_issue(path_segment(issue_key))
+                if not isinstance(issue_data, dict):
+                    msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
+                    raise TypeError(msg)
+                return JiraIssue.from_api_response(
+                    issue_data, **output_scope_kwargs(self)
+                )
+            except Exception as e:
+                # Creation already succeeded. An error without the key would
+                # invite the caller to create the issue again.
+                refetch_error = str(e) or type(e).__name__
+                logger.warning(
+                    f"Created issue {issue_key}, but reading it back failed: "
+                    f"{refetch_error}"
+                )
+                return JiraIssue(
+                    id=str(response.get("id", "")),
+                    key=issue_key,
+                    requested_fields=[],
+                    refetch_error=refetch_error,
+                )
 
         except Exception as e:
             self._handle_create_issue_error(e, issue_type)
