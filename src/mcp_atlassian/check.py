@@ -8,6 +8,7 @@ import click
 import requests
 
 from mcp_atlassian.utils.env import get_cloud_id_from_env
+from mcp_atlassian.utils.ssrf_adapter import redact_url_text
 
 
 def _jira_user() -> dict[str, Any]:
@@ -32,6 +33,22 @@ def _describe(error: BaseException) -> str:
             return "the site could not be reached. Check the URL and the network."
         if isinstance(cause, requests.exceptions.Timeout):
             return "the site did not answer in time."
+        # The text of these errors quotes the rejected header value or URL.
+        if isinstance(cause, requests.exceptions.InvalidHeader):
+            return (
+                "a token or custom header cannot be sent. Check it for line breaks "
+                "and leading spaces."
+            )
+        if isinstance(
+            cause,
+            requests.exceptions.InvalidURL
+            | requests.exceptions.InvalidSchema
+            | requests.exceptions.MissingSchema,
+        ):
+            return (
+                "the site or proxy URL is not valid. Check that it starts with "
+                "https:// or http:// and that its host and port are right."
+            )
         response = getattr(cause, "response", None)
         status = getattr(response, "status_code", None)
         if status == 401:
@@ -43,8 +60,15 @@ def _describe(error: BaseException) -> str:
         cause = cause.__cause__ or cause.__context__
     if isinstance(error, ValueError):
         # Configuration errors name the variables to set.
-        return str(error)
+        return redact_url_text(str(error))
     return f"unexpected {type(error).__name__}. Run again with -vv for details."
+
+
+def _shown_url(url: str) -> str:
+    """Return ``url`` without user info, query or fragment."""
+    shown = redact_url_text(url)
+    # An "@" that is left belongs to user info in a malformed URL.
+    return "the configured URL" if "@" in shown else shown
 
 
 def _site(service: str) -> str | None:
@@ -55,7 +79,7 @@ def _site(service: str) -> str | None:
     """
     prefix = service.upper()
     if url := os.getenv(f"{prefix}_URL"):
-        return url
+        return _shown_url(url)
     cloud_id = get_cloud_id_from_env(service)
     if cloud_id and os.getenv(f"{prefix}_USERNAME"):
         return f"Cloud ID {cloud_id}"

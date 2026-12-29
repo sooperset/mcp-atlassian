@@ -1,5 +1,6 @@
 """``mcp-atlassian --check`` signs in once per service and reports the result."""
 
+import base64
 import json
 import logging
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -142,3 +143,58 @@ def test_cloud_id_with_a_missing_token_names_the_variable(check):
     result = check(ATLASSIAN_CLOUD_ID="cloud-1", JIRA_USERNAME="bot@example.com")
     assert result.exit_code == 1
     assert "JIRA_API_TOKEN" in result.output
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"JIRA_PERSONAL_TOKEN": "good\rsecret"},
+        {"JIRA_PERSONAL_TOKEN": "good-token", "JIRA_CUSTOM_HEADERS": "X-Key=a\rsecret"},
+    ],
+    ids=["token", "custom-header"],
+)
+def test_rejected_header_value_is_not_printed(check, settings):
+    result = check(JIRA_URL="http://127.0.0.1:9", **settings)
+    assert result.exit_code == 1
+    assert "secret" not in result.output
+    assert "line breaks" in result.output
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        ("http://ada:secret@{host}", "for http://{host}: HTTP 401"),
+        ("http://{host}/jira?token=secret", "for http://{host}/jira: HTTP 401"),
+        ("ada:secret@jira.example.invalid", "URL is not valid"),
+        ("https://ada:sec/secret@jira.example.invalid", "URL is not valid"),
+        ("https://{login}@jira\u2100.invalid", "invalid characters"),
+    ],
+    ids=["user-info", "query", "no-scheme", "slash-in-password", "host-characters"],
+)
+def test_credentials_in_the_url_are_not_printed(check, site, url, expected):
+    host = site.removeprefix("http://")
+    # a literal login in every URL would trip the secret scan
+    url = url.format(host=host, login="ada:secret")
+    result = check(JIRA_URL=url, JIRA_PERSONAL_TOKEN="wrong-token")
+    assert result.exit_code == 1
+    assert "secret" not in result.output
+    assert "ada" not in result.output
+    assert expected.format(host=host) in result.output
+
+
+def test_credentials_in_the_url_are_not_printed_on_success(check, site, monkeypatch):
+    login = "Basic " + base64.b64encode(b"ada:secret").decode()
+    monkeypatch.setitem(USERS, login, {"displayName": "Ada"})
+    result = check(
+        JIRA_URL=site.replace("http://", "http://ada:secret@"),
+        JIRA_PERSONAL_TOKEN="good-token",
+    )
+    assert result.exit_code == 0
+    assert f"Jira: OK, connected to {site} as Ada" in result.output
+
+
+def test_url_without_a_scheme_is_named(check):
+    result = check(JIRA_URL="jira.example.invalid", JIRA_PERSONAL_TOKEN="good-token")
+    assert result.exit_code == 1
+    assert "for jira.example.invalid: " in result.output
+    assert "https://" in result.output
