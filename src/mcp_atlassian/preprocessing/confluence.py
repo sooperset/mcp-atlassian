@@ -1404,7 +1404,12 @@ def normalize_markdown_list_indentation(content: str) -> str:
                 emit_list_line(raw, shift_line(raw, line, ending, fence_shift))
             else:
                 result.append(raw)
-            if _fence_close(line, fence_char, fence_len):
+            # In an item, a delimiter 4 or more columns past the content is
+            # code text, not the closing fence.
+            if _fence_close(line, fence_char, fence_len) and (
+                fence_content < 0
+                or _leading_indent(line)[0] - fence_content < _MD_NEST_INDENT
+            ):
                 fence_char = None
                 fence_len = 0
             continue

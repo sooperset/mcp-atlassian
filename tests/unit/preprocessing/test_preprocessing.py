@@ -2494,6 +2494,18 @@ def test_indented_code_under_two_space_nested_item_stays_code(
     )
 
 
+def test_fence_in_nested_item_keeps_code_text(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    """A delimiter indented 4 past the item's content is code, not the close."""
+    storage = _storage(
+        preprocessor_with_confluence,
+        "- a\n  - b\n    ~~~\n        ~~~\n    - x\n    ~~~\n",
+    )
+    assert "<![CDATA[    ~~~\n- x]]>" in storage
+    assert storage.startswith("<ul><li><p>a</p><ul><li><p>b</p>")
+
+
 def test_two_space_nested_unordered_list_structure(
     preprocessor_with_confluence: ConfluencePreprocessor,
 ) -> None:
