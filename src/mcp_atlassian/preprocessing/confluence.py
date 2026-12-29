@@ -1314,6 +1314,8 @@ def normalize_markdown_list_indentation(content: str) -> str:
 
     list_original: list[str] = []
     list_rewritten: list[str] = []
+    item_content_indent = 0
+    code_indent: int | None = None
     list_open = False
     list_needs_rewrite = False
     # (original indent, rewritten indent) of each open list level.
@@ -1348,6 +1350,7 @@ def normalize_markdown_list_indentation(content: str) -> str:
 
         opened = _fence_open(line, list_open=list_open)
         if opened is not None:
+            code_indent = None
             fence_char, fence_len = opened
             if list_open:
                 emit_list_line(raw, raw)
@@ -1359,13 +1362,30 @@ def normalize_markdown_list_indentation(content: str) -> str:
         if not line.strip():
             if list_open:
                 emit_list_line(raw, raw)
+                # An indented block starts four columns past the item's text.
+                if stack[-1][1] > stack[-1][0]:
+                    code_indent = item_content_indent + _MD_NEST_INDENT
             else:
                 result.append(raw)
             continue
 
+        indent, _ = _leading_indent(line)
+        if code_indent is not None:
+            if indent >= code_indent:
+                # Python-Markdown needs four columns for the list body and
+                # four for code. Keep extra indentation and literal markers.
+                target = stack[-1][1] + 2 * _MD_NEST_INDENT
+                shifted = target + indent - code_indent
+                emit_list_line(raw, _rewrite_indent(line, shifted, ending))
+                continue
+            code_indent = None
+
         item = _LIST_ITEM.match(line)
         if item is not None:
-            item_indent = _indent_width(item.group("indent"))
+            item_indent = indent
+            marker_end = item.end("marker")
+            _, padding = _leading_indent(line[marker_end:])
+            item_content_indent = _indent_width(line[: marker_end + padding])
             if not list_open:
                 if item_indent >= _MD_NEST_INDENT:
                     result.append(raw)
@@ -1400,7 +1420,6 @@ def normalize_markdown_list_indentation(content: str) -> str:
             emit_list_line(raw, rewritten)
             continue
 
-        indent, _ = _leading_indent(line)
         if list_open and indent > 0:
             orig_item, new_item = stack[-1]
             if indent >= orig_item:

@@ -2511,6 +2511,27 @@ def test_fenced_code_inside_two_space_list_item(
     assert "<p>- not a list</p>" not in storage
 
 
+@pytest.mark.parametrize(
+    ("markdown", "expected_code"),
+    [
+        ("- a\n  - b\n\n        x = 1\n        y = <b>2</b>\n", "x = 1\ny = <b>2</b>"),
+        ("1. step\n   1. sub\n\n          $ make install\n", "$ make install"),
+        (
+            "- a\n  - b\n\n        - literal\n          indented\n",
+            "- literal\n  indented",
+        ),
+    ],
+)
+def test_indented_code_inside_compact_nested_list(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+    markdown: str,
+    expected_code: str,
+) -> None:
+    storage = _storage(preprocessor_with_confluence, markdown)
+    assert '<ac:structured-macro ac:name="code"' in storage
+    assert f"<![CDATA[{expected_code}]]>" in storage
+
+
 def test_indented_code_and_paragraphs_are_not_rewritten(
     preprocessor_with_confluence: ConfluencePreprocessor,
 ) -> None:
