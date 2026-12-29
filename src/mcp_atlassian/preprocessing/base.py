@@ -91,6 +91,19 @@ class _MarkdownConverter(MarkdownConverter):
             return max(1, min(1000, int(colspan)))
         return 1
 
+    @staticmethod
+    def _rowspan_height(cell: Tag, remaining_rows: int) -> int:
+        raw_rowspan = cell.attrs.get("rowspan")
+        if raw_rowspan is None:
+            return 1
+        try:
+            height = int(str(raw_rowspan))
+        except ValueError:
+            return 1
+        if height == 0:
+            return remaining_rows
+        return min(height, remaining_rows)
+
     def _index_table_rowspans(self, element: Tag) -> None:
         """Index rowspans for a table or orphan row group, capped at its widest row."""
         sections = [element]
@@ -105,10 +118,22 @@ class _MarkdownConverter(MarkdownConverter):
             ]
             for section in sections
         ]
+        # Count each cell's colspan when it does not span later rows, so
+        # ordinary colspan grids stay aligned while a lone wide rowspan cell
+        # or stacked rowspans cannot expand the table width.
         max_columns = min(
             1000,
             max(
-                (len(cells) for rows in section_rows for _, cells in rows),
+                (
+                    sum(
+                        1
+                        if self._rowspan_height(cell, len(rows) - index) > 1
+                        else self._column_width(cell)
+                        for cell in cells
+                    )
+                    for rows in section_rows
+                    for index, (_, cells) in enumerate(rows)
+                ),
                 default=0,
             ),
         )
@@ -130,6 +155,7 @@ class _MarkdownConverter(MarkdownConverter):
             if until:
                 until = {col: end for col, end in until.items() if end > index}
             column = 0
+            remaining_rows = len(rows) - index
             for cell in cells:
                 start = column
                 while column in until:
@@ -137,17 +163,10 @@ class _MarkdownConverter(MarkdownConverter):
                 if column > start:
                     self._padding[id(cell)] = column - start
                 width = self._column_width(cell)
-                raw_rowspan = cell.attrs.get("rowspan")
-                if raw_rowspan is not None:
-                    try:
-                        height = int(str(raw_rowspan))
-                    except ValueError:
-                        height = 1
-                    if height == 0:
-                        height = len(rows) - index
-                    if height > 1:
-                        for col in range(column, min(column + width, max_columns)):
-                            until[col] = index + height
+                height = self._rowspan_height(cell, remaining_rows)
+                if height > 1:
+                    for col in range(column, min(column + width, max_columns)):
+                        until[col] = index + height
                 column += width
             if until:
                 end = max(until) + 1
