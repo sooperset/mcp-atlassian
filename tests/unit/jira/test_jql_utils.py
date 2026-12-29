@@ -223,3 +223,55 @@ class TestSanitizeJQL:
     )
     def test_empty_and_null_keywords_stay_bare(self, jql: str) -> None:
         assert sanitize_jql_reserved_words(jql) == jql
+
+    @pytest.mark.parametrize(
+        "input_jql, expected_jql",
+        [
+            (
+                'project IN ("Alpha (OR)", IF)',
+                'project IN ("Alpha (OR)", "IF")',
+            ),
+            (
+                'project IN ("Platform (Core)", IF)',
+                'project IN ("Platform (Core)", "IF")',
+            ),
+            (
+                "project IN ('Team (AND)', OR)",
+                "project IN ('Team (AND)', \"OR\")",
+            ),
+            (
+                'project NOT IN ("Team (NOT)", AND)',
+                'project NOT IN ("Team (NOT)", "AND")',
+            ),
+            (
+                "subproject = IF",
+                "subproject = IF",
+            ),
+            (
+                "subproject IN (IF, AND)",
+                "subproject IN (IF, AND)",
+            ),
+            (
+                "project = IN-1",
+                "project = IN-1",
+            ),
+            (
+                "project IN (IN-1, IF, TEST)",
+                'project IN (IN-1, "IF", TEST)',
+            ),
+        ],
+        ids=[
+            "double-quoted-parens-with-reserved-word",
+            "double-quoted-parens-before-reserved-key",
+            "single-quoted-parens-with-reserved-word",
+            "not-in-quoted-parens",
+            "subproject-equals-not-matched",
+            "subproject-in-not-matched",
+            "hyphenated-key-equals-not-split",
+            "hyphenated-key-in-not-split",
+        ],
+    )
+    def test_quoted_parens_word_boundaries_and_hyphenated_keys(
+        self, input_jql: str, expected_jql: str
+    ) -> None:
+        assert sanitize_jql_reserved_words(input_jql) == expected_jql

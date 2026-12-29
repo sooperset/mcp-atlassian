@@ -103,10 +103,15 @@ def sanitize_jql_reserved_words(jql: str | None) -> str | None:
     # inside string literals and correctly handles quoted values within
     # IN (...) clauses.
     _pattern = re.compile(
-        r"""("(?:[^"\\]|\\.)*")"""  # group 1: double-quoted string — consume and skip
-        r"|('(?:[^'\\]|\\.)*')"  # group 2: single-quoted string — consume and skip
-        r"|(project\s*(?:!=|=)\s*)(\w+)"  # groups 3,4: project =/!= VALUE
-        r"|(project\s+(?:NOT\s+)?IN\s*\()([^)]*)\)",  # groups 5,6: project [NOT] IN (...)
+        # group 1: double-quoted string — consume and skip
+        r"""("(?:[^"\\]|\\.)*")"""
+        # group 2: single-quoted string — consume and skip
+        r"|('(?:[^'\\]|\\.)*')"
+        # groups 3,4: project =/!= VALUE
+        r"|((?<![\w.-])project\s*(?:!=|=)\s*)(\w+(?:-\w+)*)"
+        # groups 5,6: project [NOT] IN (...)
+        r"|((?<![\w.-])project\s+(?:NOT\s+)?IN\s*\()"
+        r"""((?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^)"'])*)\)""",
         re.IGNORECASE,
     )
 
@@ -142,8 +147,10 @@ def _quote_in_list_values(values_str: str) -> str:
 
     Handles already-quoted values by leaving them untouched.
     """
-    # Match each token: double-quoted, single-quoted, or unquoted word
-    token_pattern = re.compile(r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\w+)""")
+    # Match each token: double-quoted, single-quoted, or unquoted identifier
+    token_pattern = re.compile(
+        r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\w+(?:-\w+)*)"""
+    )
 
     def replace_token(m: re.Match[str]) -> str:
         token = m.group(0)
