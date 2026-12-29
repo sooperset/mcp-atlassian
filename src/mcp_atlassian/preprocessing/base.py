@@ -75,8 +75,13 @@ class _MarkdownConverter(MarkdownConverter):
         _flatten_deep_elements(soup)
         self._padding.clear()
         if soup.find(["td", "th"], rowspan=True):
-            for section in soup.find_all(["table", "thead", "tbody", "tfoot"]):
-                self._index_rowspans(section)
+            for element in soup.find_all(["table", "thead", "tbody", "tfoot"]):
+                if (
+                    element.name == "table"
+                    or element.parent is None
+                    or element.parent.name != "table"
+                ):
+                    self._index_table_rowspans(element)
         return str(super().convert_soup(soup))
 
     @staticmethod
@@ -86,35 +91,68 @@ class _MarkdownConverter(MarkdownConverter):
             return max(1, min(1000, int(colspan)))
         return 1
 
-    def _index_rowspans(self, section: Tag) -> None:
+    def _index_table_rowspans(self, element: Tag) -> None:
+        """Index rowspans for a table or orphan row group, capped at its widest row."""
+        sections = [element]
+        if element.name == "table":
+            sections.extend(
+                element.find_all(["thead", "tbody", "tfoot"], recursive=False)
+            )
+        section_rows = [
+            [
+                (row, row.find_all(["td", "th"], recursive=False))
+                for row in section.find_all("tr", recursive=False)
+            ]
+            for section in sections
+        ]
+        max_columns = min(
+            1000,
+            max(
+                (len(cells) for rows in section_rows for _, cells in rows),
+                default=0,
+            ),
+        )
+        if not max_columns:
+            return
+        for rows in section_rows:
+            if rows:
+                self._index_rowspans(rows, max_columns)
+
+    def _index_rowspans(
+        self, rows: list[tuple[Tag, list[Tag]]], max_columns: int
+    ) -> None:
         """Count blank cells before each cell and at the end of each row."""
-        rows = section.find_all("tr", recursive=False)
-        # Exclusive end row per occupied column. Bound generated padding
-        # to markdownify's maximum span, without expanding the HTML tree.
+        # Exclusive end row per occupied column. Cap occupied columns at the
+        # table's widest real row (and markdownify's span cap) so huge
+        # colspans or stacked rowspans cannot multiply padding across rows.
         until: dict[int, int] = {}
-        for index, row in enumerate(rows):
-            until = {col: end for col, end in until.items() if end > index}
+        for index, (row, cells) in enumerate(rows):
+            if until:
+                until = {col: end for col, end in until.items() if end > index}
             column = 0
-            for cell in row.find_all(["td", "th"], recursive=False):
+            for cell in cells:
                 start = column
                 while column in until:
                     column += 1
                 if column > start:
                     self._padding[id(cell)] = column - start
-                try:
-                    height = int(str(cell.get("rowspan", "1")))
-                except ValueError:
-                    height = 1
                 width = self._column_width(cell)
-                if height == 0:
-                    height = len(rows) - index
-                if height > 1:
-                    for col in range(column, min(column + width, 1000)):
-                        until[col] = index + height
+                raw_rowspan = cell.attrs.get("rowspan")
+                if raw_rowspan is not None:
+                    try:
+                        height = int(str(raw_rowspan))
+                    except ValueError:
+                        height = 1
+                    if height == 0:
+                        height = len(rows) - index
+                    if height > 1:
+                        for col in range(column, min(column + width, max_columns)):
+                            until[col] = index + height
                 column += width
-            end = max(until, default=-1) + 1
-            if end > column:
-                self._padding[id(row)] = end - column
+            if until:
+                end = max(until) + 1
+                if end > column:
+                    self._padding[id(row)] = end - column
 
     def _blanks(self, element: Tag) -> str:
         return "  |" * self._padding.get(id(element), 0)

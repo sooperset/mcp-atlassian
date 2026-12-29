@@ -1166,6 +1166,56 @@ def test_separate_rowspans_keep_intervening_values_in_place() -> None:
     assert markdown.splitlines()[-1] == "|  | E |  | F |"
 
 
+def test_rowspan_padding_capped_for_large_colspan_in_narrow_table() -> None:
+    source = (
+        '<table><tr><td rowspan="0" colspan="1000">a</td></tr>'
+        + "<tr></tr>" * 1000
+        + "</table>"
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    lines = markdown.splitlines()
+    assert lines[-1] == "|  |"
+    assert len(markdown) < 20_000
+
+
+def test_rowspan_padding_capped_for_staircase_rows() -> None:
+    rows = "".join(f'<tr><td rowspan="0">{i}</td></tr>' for i in range(100))
+    source = f"<table>{rows}</table>"
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    lines = markdown.splitlines()
+    assert lines[-2:] == ["|  | 98 |", "|  | 99 |"]
+    assert len(markdown) < len(source)
+
+
+def test_rowspan_padding_uses_widest_row_across_row_groups() -> None:
+    source = (
+        "<table><thead><tr><th>A</th><th>B</th><th>C</th></tr></thead>"
+        '<tbody><tr><td>x</td><td rowspan="0" colspan="2">y</td></tr>'
+        "<tr></tr><tr><td>z</td></tr></tbody></table>"
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert markdown.splitlines()[-2:] == ["|  |  |  |", "| z |  |  |"]
+
+
+def test_rowspan_colspan_alignment_in_ordinary_table() -> None:
+    source = (
+        '<table><tr><th colspan="2">H</th><th>X</th></tr>'
+        '<tr><td rowspan="2" colspan="2">a</td><td>b</td></tr>'
+        "<tr><td>c</td></tr></table>"
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert markdown.splitlines()[-1] == "|  |  | c |"
+
+
+def test_rowspan_padding_ignores_wider_nested_table() -> None:
+    inner = "<table><tr>" + "<td>x</td>" * 5 + "</tr></table>"
+    source = (
+        f'<table><tr><td rowspan="0" colspan="100">{inner}</td></tr><tr></tr></table>'
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert markdown.splitlines()[-1] == "|  |"
+
+
 class TestTaskLists:
     """Tests for GFM task list → ac:task-list conversion."""
 
