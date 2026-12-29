@@ -61,7 +61,7 @@ class PermissionsMixin(ConfluenceClient):
         """
         self._require_cloud_permissions_api()
         url = (
-            f"{self._permissions_rest_base_url()}"
+            f"{self._v1_rest_base_url()}"
             f"/rest/api/content/{path_segment(content_id)}/permission/check"
         )
         body = {
