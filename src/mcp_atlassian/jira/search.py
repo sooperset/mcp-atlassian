@@ -11,7 +11,7 @@ from ..utils.decorators import handle_auth_errors
 from ..utils.pagination import clamp_limit
 from ..utils.query_scope import and_scope_clause
 from ..utils.urls import path_segment
-from .client import JiraClient
+from .client import MAX_PAGED_REQUESTS, JiraClient
 from .constants import DEFAULT_READ_JIRA_FIELDS
 from .protocols import IssueOperationsProto
 from .scope import (
@@ -239,7 +239,11 @@ class SearchMixin(JiraClient, IssueOperationsProto):
         limit: int,
         expand: str | None,
     ) -> dict[str, Any]:
-        """Map token pages to the tool's offset window and exact total."""
+        """Map token pages to the tool's offset window and total.
+
+        The total is exact when the last page is reached within
+        ``MAX_PAGED_REQUESTS`` pages and -1 (unknown) otherwise.
+        """
         path = f"rest/software/1.0/board/{path_segment(board_id)}/issue"
         params: dict[str, Any] = {
             "jql": jql,
@@ -250,12 +254,13 @@ class SearchMixin(JiraClient, IssueOperationsProto):
             params["expand"] = expand
 
         # The enhanced endpoint omits total. Count through the last page
-        # while retaining only the requested slice and its field metadata.
+        # while retaining only the requested slice and its field metadata,
+        # but stop at the page limit so the cost does not grow with the board.
         total = 0
         issues: list[dict[str, Any]] = []
         names: dict[str, str] = {}
         seen: set[str] = set()
-        while True:
+        for _ in range(MAX_PAGED_REQUESTS):
             page = self.jira.get(path, params=params)
             if not isinstance(page, dict) or not isinstance(page.get("issues"), list):
                 raise TypeError("Invalid Jira Cloud board issue response")
@@ -274,6 +279,9 @@ class SearchMixin(JiraClient, IssueOperationsProto):
                 raise ValueError("Jira board returned a repeated nextPageToken")
             seen.add(token)
             params = {**params, "nextPageToken": token}
+        else:
+            logger.warning("Stopping board %s pagination at the page limit", board_id)
+            total = -1
 
         return {
             "issues": issues,

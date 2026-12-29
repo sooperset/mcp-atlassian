@@ -7,6 +7,7 @@ import pytest
 import requests
 
 from mcp_atlassian.jira import JiraFetcher
+from mcp_atlassian.jira.client import MAX_PAGED_REQUESTS
 from mcp_atlassian.jira.constants import DEFAULT_READ_JIRA_FIELDS
 from mcp_atlassian.jira.search import SearchMixin
 from mcp_atlassian.models.jira import JiraIssue, JiraSearchResult
@@ -475,6 +476,24 @@ class TestSearchMixin:
             assert "status = Open" in params["jql"]
             assert params["expand"] == "names"
             assert params["fields"] == "summary,status"
+
+    def test_cloud_board_stops_counting_at_the_page_limit(
+        self, search_mixin: SearchMixin
+    ) -> None:
+        search_mixin.config.is_cloud = True
+        pages = iter(range(MAX_PAGED_REQUESTS + 1))
+
+        def page(path: str, params: dict[str, Any]) -> dict[str, Any]:
+            n = next(pages)
+            return {"issues": [{"key": f"ABC-{n}"}], "nextPageToken": f"t{n}"}
+
+        search_mixin.jira.get.side_effect = page
+
+        result = search_mixin.get_board_issues("42", "", limit=1)
+
+        assert search_mixin.jira.get.call_count == MAX_PAGED_REQUESTS
+        assert [issue.key for issue in result.issues] == ["ABC-0"]
+        assert result.total == -1
 
     def test_cloud_board_rejects_repeated_cursor(
         self, search_mixin: SearchMixin
