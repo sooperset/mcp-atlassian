@@ -171,6 +171,34 @@ class TestFieldsMixin:
         # Verify None is returned on error
         assert result is None
 
+    def test_get_field_id_refresh_fetches_latest_fields_from_api(
+        self, fields_mixin: FieldsMixin
+    ):
+        """Test get_field_id(refresh=True) re-queries Jira instead of stale cache."""
+        initial_fields = [
+            {"id": "summary", "name": "Summary", "schema": {"type": "string"}},
+        ]
+        updated_fields = [
+            *initial_fields,
+            {
+                "id": "customfield_10099",
+                "name": "Release Train",
+                "schema": {"type": "string"},
+            },
+        ]
+        fields_mixin.jira.get_all_fields.side_effect = [initial_fields, updated_fields]
+
+        assert fields_mixin.get_field_id("Summary") == "summary"
+        assert fields_mixin.get_field_id("Release Train") is None
+        assert fields_mixin.jira.get_all_fields.call_count == 1
+
+        # refresh=True must bypass _field_ids_cache and re-fetch from Jira.
+        assert (
+            fields_mixin.get_field_id("Release Train", refresh=True)
+            == "customfield_10099"
+        )
+        assert fields_mixin.jira.get_all_fields.call_count == 2
+
     def test_get_field_by_id(self, fields_mixin: FieldsMixin, mock_fields):
         """Test get_field_by_id retrieves field definition correctly."""
         # Set up the fields
