@@ -238,10 +238,15 @@ class ProjectAnalysisMixin(JiraClient):
         Checks the ``parent`` field first, then issue links whose
         direction indicates the *current* epic is the child.
         """
+        own_project_folded = own_project.casefold()
         parent = epic_dict.get("parent")
         if isinstance(parent, dict):
             parent_key = parent.get("key", "")
-            if parent_key and _project_key_from_issue_key(parent_key) != own_project:
+            if (
+                parent_key
+                and _project_key_from_issue_key(parent_key).casefold()
+                != own_project_folded
+            ):
                 return parent_key
 
         for link in epic_dict.get("issuelinks", []):
@@ -259,7 +264,8 @@ class ProjectAnalysisMixin(JiraClient):
                 inward_key = inward.get("key", "")
                 if (
                     inward_key
-                    and _project_key_from_issue_key(inward_key) != own_project
+                    and _project_key_from_issue_key(inward_key).casefold()
+                    != own_project_folded
                 ):
                     labels = {link_name, inward_label}
                     if labels & CHILD_OF_PHRASES:
@@ -272,7 +278,8 @@ class ProjectAnalysisMixin(JiraClient):
                 outward_key = outward.get("key", "")
                 if (
                     outward_key
-                    and _project_key_from_issue_key(outward_key) != own_project
+                    and _project_key_from_issue_key(outward_key).casefold()
+                    != own_project_folded
                 ):
                     labels = {link_name, outward_label}
                     if labels & CHILD_OF_PHRASES:
@@ -286,6 +293,7 @@ class ProjectAnalysisMixin(JiraClient):
         own_project: str,
     ) -> list[dict[str, str]]:
         """Return cross-project link info from an issue's simplified dict."""
+        own_project_folded = own_project.casefold()
         results: list[dict[str, str]] = []
         for link in issue_dict.get("issuelinks", []):
             link_type_name = ""
@@ -304,7 +312,7 @@ class ProjectAnalysisMixin(JiraClient):
                 if not target_key:
                     continue
                 target_proj = _project_key_from_issue_key(target_key)
-                if target_proj != own_project:
+                if target_proj.casefold() != own_project_folded:
                     results.append(
                         {
                             "target_key": target_key,
