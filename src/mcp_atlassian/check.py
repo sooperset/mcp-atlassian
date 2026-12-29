@@ -1,6 +1,7 @@
 """Check the configured Jira and Confluence credentials for ``--check``."""
 
 import os
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -41,10 +42,21 @@ def _describe(error: BaseException) -> str:
         if status:
             return f"HTTP {status}. Check the URL."
         cause = cause.__cause__ or cause.__context__
+    if isinstance(error, requests.exceptions.RequestException):
+        # The message can quote a header or the URL, credentials included.
+        return (
+            f"the request could not be sent ({type(error).__name__}). Check the URL "
+            "and look for stray characters in the token."
+        )
     if isinstance(error, ValueError):
         # Configuration errors name the variables to set.
         return str(error)
     return f"unexpected {type(error).__name__}. Run again with -vv for details."
+
+
+def _without_login(url: str) -> str:
+    """Drop any ``user:password@`` from a URL before printing it."""
+    return re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)?[^/?#]*@", r"\1", url)
 
 
 def _site(service: str) -> str | None:
@@ -55,7 +67,7 @@ def _site(service: str) -> str | None:
     """
     prefix = service.upper()
     if url := os.getenv(f"{prefix}_URL"):
-        return url
+        return _without_login(url)
     cloud_id = get_cloud_id_from_env(service)
     if cloud_id and os.getenv(f"{prefix}_USERNAME"):
         return f"Cloud ID {cloud_id}"

@@ -142,3 +142,21 @@ def test_cloud_id_with_a_missing_token_names_the_variable(check):
     result = check(ATLASSIAN_CLOUD_ID="cloud-1", JIRA_USERNAME="bot@example.com")
     assert result.exit_code == 1
     assert "JIRA_API_TOKEN" in result.output
+
+
+def test_a_token_that_cannot_be_sent_is_not_printed(check, site):
+    result = check(JIRA_URL=site, JIRA_PERSONAL_TOKEN="not-a-real\rtoken")
+
+    assert result.exit_code == 1
+    assert f"Jira: FAILED for {site}: " in result.output
+    assert "not-a-real" not in result.output
+
+
+def test_credentials_in_the_url_are_not_printed(check, site):
+    with_login = site.replace("://", "://admin:not-a-real-password@")
+
+    result = check(JIRA_URL=with_login, JIRA_PERSONAL_TOKEN="expired-token")
+
+    assert result.exit_code == 1
+    assert f"Jira: FAILED for {site}: " in result.output
+    assert "not-a-real-password" not in result.output
