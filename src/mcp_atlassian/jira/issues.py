@@ -1033,6 +1033,10 @@ class IssuesMixin(
             fields: The issue fields dict (mutated in place).
             kwargs: Caller-provided keyword arguments (every alias is popped;
                 the first one with a value is used).
+
+        Raises:
+            ValueError: On Server/DC, if no epic link field is discovered,
+                so that the issue is not written without the requested epic.
         """
         epic_key_value = None
         matched_alias = None
@@ -1066,6 +1070,13 @@ class IssuesMixin(
                 f"No epic link field found, using parent field for "
                 f"epic link '{epic_key_value}' (Cloud fallback)"
             )
+        elif not self.config.is_cloud:
+            msg = (
+                f"Could not set '{matched_alias}'={epic_key_value}: no Epic Link "
+                "field was discovered. Pass the field ID instead (for example "
+                "customfield_10014), found with jira_search_fields."
+            )
+            raise ValueError(msg)
         else:
             logger.warning(
                 f"Could not resolve epic link alias '{matched_alias}'="

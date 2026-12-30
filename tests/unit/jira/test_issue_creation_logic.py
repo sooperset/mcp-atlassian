@@ -295,17 +295,34 @@ class TestPrepareEpicLinkFields:
 
         assert fields["parent"] == {"key": "EPIC-1"}
 
-    def test_server_no_fallback_to_parent(self, issues_mixin):
-        """On Server/DC, if no epic link field discovered, do NOT set parent."""
+    def test_server_fails_when_no_epic_field(self, issues_mixin):
+        """On Server/DC, an unresolved alias must not be dropped in silence."""
         issues_mixin.config.is_cloud = False
         issues_mixin.get_field_ids_to_epic = MagicMock(return_value={})
         fields: dict = {}
-        kwargs = {"epicKey": "EPIC-1"}
 
-        issues_mixin._prepare_epic_link_fields(fields, kwargs)
+        with pytest.raises(ValueError, match="'epicKey'=EPIC-1"):
+            issues_mixin._prepare_epic_link_fields(fields, {"epicKey": "EPIC-1"})
 
-        assert "parent" not in fields
-        assert "customfield_10014" not in fields
+        assert fields == {}
+
+    @pytest.mark.parametrize("method", ["create_issue", "update_issue"])
+    def test_server_writes_nothing_when_no_epic_field(self, issues_mixin, method):
+        """create_issue and update_issue report the failure and write nothing."""
+        issues_mixin.config.is_cloud = False
+        issues_mixin.get_field_ids_to_epic = MagicMock(return_value={})
+        args = (
+            {"project_key": "TEST", "summary": "S", "issue_type": "Story"}
+            if method == "create_issue"
+            else {"issue_key": "TEST-1", "summary": "S"}
+        )
+
+        with pytest.raises(Exception, match="no Epic Link field was discovered"):
+            getattr(issues_mixin, method)(**args, epic_link="EPIC-1")
+
+        issues_mixin.jira.create_issue.assert_not_called()
+        issues_mixin.jira.update_issue.assert_not_called()
+        issues_mixin.jira.edit_issue.assert_not_called()
 
     def test_fallback_skipped_when_parent_already_set(self, issues_mixin):
         """If parent is already in fields, Cloud fallback should not override it."""
