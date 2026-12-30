@@ -239,15 +239,42 @@ def test_find_subtask_issue_type_id_prefers_subtask_name_match(issues_mixin):
     assert subtask_id == "5"
 
 
-def test_find_subtask_issue_type_id_falls_back_to_first_subtask(issues_mixin):
-    """Verify the first subtask-capable type is used as a fallback."""
+def test_find_subtask_issue_type_id_falls_back_to_only_subtask(issues_mixin):
+    """Verify the only subtask-capable type is used as a fallback."""
     issues_mixin.get_project_issue_types.return_value = [
+        {"id": "10000", "name": "Story", "subtask": False},
         {"id": "24", "name": "Action Item", "subtask": True},
-        {"id": "25", "name": "Custom Child", "subtask": True},
     ]
 
     subtask_id = issues_mixin._find_subtask_issue_type_id("PROJ")
     assert subtask_id == "24"
+
+
+def test_create_issue_does_not_guess_between_subtask_types(issues_mixin):
+    """With several subtask types and no name match, 'Subtask' goes as a name."""
+    issues_mixin.get_project_issue_types.return_value = [
+        {"id": "24", "name": "Action Item", "subtask": True},
+        {"id": "25", "name": "Custom Child", "subtask": True},
+    ]
+    issues_mixin.jira.create_issue.return_value = {"key": "PROJ-2"}
+
+    issues_mixin.create_issue(
+        project_key="PROJ", summary="Child", issue_type="Subtask", parent="PROJ-1"
+    )
+
+    fields = issues_mixin.jira.create_issue.call_args[1]["fields"]
+    assert fields["issuetype"] == {"name": "Subtask"}
+
+
+def test_create_issue_sends_numeric_issue_type_as_id(issues_mixin):
+    """An all-digit issue_type goes to Jira as the type id, without lookups."""
+    issues_mixin.jira.create_issue.return_value = {"key": "PROJ-2"}
+
+    issues_mixin.create_issue(project_key="PROJ", summary="By id", issue_type="10002")
+
+    fields = issues_mixin.jira.create_issue.call_args[1]["fields"]
+    assert fields["issuetype"] == {"id": "10002"}
+    issues_mixin.get_project_issue_types.assert_not_called()
 
 
 def test_find_subtask_issue_type_id_returns_none_if_not_found(issues_mixin):

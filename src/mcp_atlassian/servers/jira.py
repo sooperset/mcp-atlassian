@@ -2133,7 +2133,9 @@ async def create_issue(
             description=(
                 "Issue type (e.g. 'Task', 'Bug', 'Story', 'Epic', 'Subtask'). "
                 "The available types depend on your project configuration. "
-                "For subtasks, use 'Subtask' (not 'Sub-task') and include parent in additional_fields."
+                "For subtasks, use 'Subtask' (not 'Sub-task') and include parent in additional_fields. "
+                "To select an exact type, pass its numeric id from "
+                "jira_get_project_issue_types."
             ),
         ),
     ],
