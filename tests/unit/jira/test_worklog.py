@@ -58,6 +58,34 @@ class TestWorklogMixin:
             "timeSpentSeconds": 60
         }
 
+    @pytest.mark.parametrize(
+        "time_spent",
+        [
+            "inf",
+            "-inf",
+            "Infinity",
+            "nan",
+            "1e309",
+            pytest.param("9" * 400, id="400-digits"),
+        ],
+    )
+    def test_time_spent_payload_rejects_non_finite_numbers(
+        self, worklog_mixin, time_spent
+    ):
+        """Regression: non-finite numbers raised OverflowError or went to Jira."""
+        with pytest.raises(ValueError, match="Invalid time spent"):
+            worklog_mixin._build_time_spent_payload(time_spent)
+
+    def test_add_worklog_invalid_time_spent_leaves_estimate_unchanged(
+        self, worklog_mixin
+    ):
+        """Regression: the original estimate was changed before time_spent failed."""
+        with pytest.raises(Exception, match="Invalid time spent"):
+            worklog_mixin.add_worklog("TEST-123", "inf", original_estimate="2h")
+
+        worklog_mixin.jira.edit_issue.assert_not_called()
+        worklog_mixin.jira.post.assert_not_called()
+
     def test_add_worklog_sends_days_as_jira_duration(self, worklog_mixin):
         """Regression: 1d must not be sent as 86400 seconds (3d on an 8h day)."""
         worklog_mixin.jira.post.return_value = {

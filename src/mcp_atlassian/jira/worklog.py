@@ -1,6 +1,7 @@
 """Module for Jira worklog operations."""
 
 import logging
+import math
 import re
 from typing import Any
 
@@ -35,6 +36,10 @@ class WorklogMixin(JiraClient):
 
         Returns:
             Dict with either ``timeSpentSeconds`` or ``timeSpent``
+
+        Raises:
+            ValueError: If ``time_spent`` is a number that is not finite, such
+                as ``inf``, ``nan`` or ``1e309``.
         """
         value = time_spent.strip()
 
@@ -42,9 +47,13 @@ class WorklogMixin(JiraClient):
         if re.fullmatch(r"\d+s", value):
             return {"timeSpentSeconds": int(value[:-1])}
         try:
-            return {"timeSpentSeconds": int(float(value))}
+            seconds = float(value)
         except ValueError:
             return {"timeSpent": value}
+        if not math.isfinite(seconds):
+            msg = f"Invalid time spent: {time_spent!r}"
+            raise ValueError(msg)
+        return {"timeSpentSeconds": int(seconds)}
 
     def add_worklog(
         self,
@@ -77,6 +86,10 @@ class WorklogMixin(JiraClient):
             if comment:
                 comment = self._markdown_to_jira(comment)
 
+            # Build the worklog body first so an invalid time_spent fails
+            # before the original estimate is changed.
+            worklog_data = self._build_time_spent_payload(time_spent)
+
             # Step 1: Update original estimate if provided (separate API call)
             original_estimate_updated = False
             if original_estimate:
@@ -95,7 +108,6 @@ class WorklogMixin(JiraClient):
                     # Continue with worklog creation even if estimate update fails
 
             # Step 2: Prepare worklog data
-            worklog_data = self._build_time_spent_payload(time_spent)
             if comment:
                 worklog_data["comment"] = comment
             if started:
