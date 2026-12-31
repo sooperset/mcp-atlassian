@@ -100,8 +100,8 @@ The agent always has the permissions of the account that owns the token. See [Co
 ## Sponsors
 
 <p>
-  <a href="https://neon.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://neon.com/badges/open-source/sponsored-by-neon-dark.svg"><img src="https://neon.com/badges/open-source/sponsored-by-neon-light.svg" alt="Sponsored by Neon" height="32" align="middle"></picture></a>&nbsp;&nbsp;&nbsp;
-  <a href="https://exa.ai/?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=oss_builder_grant&amp;utm_content=oss_f984e3c16d1db2bb26e74af6815ac633"><img src="https://exa.imgix.net/site/brand/exa-mark-email.png" alt="Exa logo" height="32" align="middle"></a>
+  <a href="https://neon.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://neon.com/badges/open-source/sponsored-by-neon-dark.svg"><img src="https://neon.com/badges/open-source/sponsored-by-neon-light.svg" alt="Sponsored by Neon" height="32"></picture></a>&nbsp;&nbsp;
+  <a href="https://exa.ai/?utm_source=github&amp;utm_medium=readme&amp;utm_campaign=oss_builder_grant&amp;utm_content=oss_f984e3c16d1db2bb26e74af6815ac633"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sooperset/mcp-atlassian/main/docs/images/sponsors/exa-dark.svg"><img src="https://raw.githubusercontent.com/sooperset/mcp-atlassian/main/docs/images/sponsors/exa-light.svg" alt="Sponsored by Exa" height="32"></picture></a>
 </p>
 
 Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_f984e3c16d1db2bb26e74af6815ac633>)
