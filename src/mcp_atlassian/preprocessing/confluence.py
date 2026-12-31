@@ -1293,6 +1293,19 @@ def _rewrite_indent(line: str, new_indent: int, ending: str) -> str:
     return (" " * new_indent) + line[index:] + ending
 
 
+def _list_content_indent(line: str, item: re.Match[str]) -> int:
+    """Column where a list item's text starts in ``line``.
+
+    CommonMark measures an indented code block inside an item from the item
+    text column: the marker plus the spaces after it (two for "- a", four
+    for "1.  a"). Python-Markdown always measures from the item indent plus
+    tab_length (4), so the difference decides whether the code survives.
+    """
+    after = line[item.end("marker") :]
+    gap = len(after) - len(after.lstrip(" \t"))
+    return _indent_width(item.group("indent")) + len(item.group("marker")) + max(gap, 1)
+
+
 def normalize_markdown_list_indentation(content: str) -> str:
     """Re-indent nested Markdown lists to the 4-space width Python-Markdown needs.
 
@@ -1316,8 +1329,8 @@ def normalize_markdown_list_indentation(content: str) -> str:
     list_rewritten: list[str] = []
     list_open = False
     list_needs_rewrite = False
-    # (original indent, rewritten indent) of each open list level.
-    stack: list[tuple[int, int]] = []
+    # (original indent, rewritten indent, content column) per open list level.
+    stack: list[tuple[int, int, int]] = []
 
     def flush_list() -> None:
         nonlocal list_open, list_needs_rewrite, stack
@@ -1366,12 +1379,13 @@ def normalize_markdown_list_indentation(content: str) -> str:
         item = _LIST_ITEM.match(line)
         if item is not None:
             item_indent = _indent_width(item.group("indent"))
+            content_indent = _list_content_indent(line, item)
             if not list_open:
                 if item_indent >= _MD_NEST_INDENT:
                     result.append(raw)
                     continue
                 list_open = True
-                stack = [(item_indent, 0)]
+                stack = [(item_indent, 0, content_indent)]
                 new_indent = 0
             else:
                 while stack:
@@ -1382,14 +1396,14 @@ def normalize_markdown_list_indentation(content: str) -> str:
                         break
                     stack.pop()
                 if not stack:
-                    stack = [(item_indent, 0)]
+                    stack = [(item_indent, 0, content_indent)]
                     new_indent = 0
                 elif item_indent >= stack[-1][0] + _MD_NEST_STEP:
                     new_indent = stack[-1][1] + _MD_NEST_INDENT
-                    stack.append((item_indent, new_indent))
+                    stack.append((item_indent, new_indent, content_indent))
                 else:
                     new_indent = stack[-1][1]
-                    stack[-1] = (item_indent, new_indent)
+                    stack[-1] = (item_indent, new_indent, content_indent)
             if item_indent % _MD_NEST_INDENT != 0:
                 list_needs_rewrite = True
             rewritten = (
@@ -1402,13 +1416,15 @@ def normalize_markdown_list_indentation(content: str) -> str:
 
         indent, _ = _leading_indent(line)
         if list_open and indent > 0:
-            orig_item, new_item = stack[-1]
+            orig_item, new_item, content_indent = stack[-1]
             if indent >= orig_item:
-                shifted = indent + (new_item - orig_item)
+                # Keep the distance to the item text column, not to the
+                # marker: Python-Markdown always starts the item text
+                # tab_length (4) columns past the item, whatever the marker.
+                depth = max(indent - content_indent, 0)
+                shifted = new_item + _MD_NEST_INDENT + depth
                 rewritten = (
-                    raw
-                    if shifted == indent
-                    else _rewrite_indent(line, max(shifted, 0), ending)
+                    raw if shifted == indent else _rewrite_indent(line, shifted, ending)
                 )
                 emit_list_line(raw, rewritten)
                 continue

@@ -2411,6 +2411,48 @@ def test_two_space_nested_lists_match_four_space(
     )
 
 
+def test_two_space_nested_item_keeps_indented_code_block(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    """Indented code under a 2-space nested item stays code (issue #2117)."""
+    storage = _storage(
+        preprocessor_with_confluence,
+        "- a\n  - b\n\n        x = 1\n        y = <b>2</b>\n",
+    )
+    assert storage == (
+        "<ul><li><p>a</p><ul><li><p>b</p>"
+        '<ac:structured-macro ac:name="code" ac:schema-version="1">'
+        '<ac:parameter ac:name="language">none</ac:parameter>'
+        "<ac:plain-text-body><![CDATA[x = 1\ny = <b>2</b>]]>"
+        "</ac:plain-text-body></ac:structured-macro>"
+        "</li></ul></li></ul>"
+    )
+    assert "<strong>" not in storage
+
+
+def test_two_space_nested_ordered_item_keeps_indented_code_block(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    storage = _storage(
+        preprocessor_with_confluence,
+        "1. step\n   1. sub\n\n          $ make install\n",
+    )
+    assert "<![CDATA[$ make install]]>" in storage
+    assert "<p>$ make install</p>" not in storage
+
+
+def test_two_space_nested_item_paragraph_continuation_survives(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    storage = _storage(
+        preprocessor_with_confluence,
+        "- a\n  - b\n    more about b\n",
+    )
+    assert storage == (
+        "<ul><li><p>a</p><ul><li><p>b more about b</p></li></ul></li></ul>"
+    )
+
+
 def test_two_space_nested_unordered_list_structure(
     preprocessor_with_confluence: ConfluencePreprocessor,
 ) -> None:
