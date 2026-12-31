@@ -398,6 +398,14 @@ class IssuesMixin(
 
                 comments = response["comments"]
 
+                # A comment list longer than one page comes back cut off, so
+                # the newest comments are on a page this request never read.
+                total = response.get("total")
+                if isinstance(total, int) and total > len(comments):
+                    comments = self._read_newest_comments(
+                        issue_key, comments, total, comment_limit
+                    )
+
                 # Jira returns comments oldest-first; keep the newest comments.
                 if comment_limit is not None:
                     comments = comments[-comment_limit:]
@@ -407,6 +415,53 @@ class IssuesMixin(
                 logger.warning(f"Error getting comments for {issue_key}: {str(e)}")
                 return []
         return []
+
+    def _read_newest_comments(
+        self,
+        issue_key: str,
+        first_page: list[dict],
+        total: int,
+        comment_limit: int | None,
+    ) -> list[dict]:
+        """Read the comments of an issue that does not fit on one page.
+
+        Pages are requested until the last comment is read, oldest first. With
+        a limit the reading starts at the first comment the caller can still
+        see, so a long discussion costs one request more than its newest
+        comments need.
+
+        Args:
+            issue_key: The issue key
+            first_page: The comments of the first page, already read
+            total: The number of comments the issue has
+            comment_limit: Maximum number of comments to include, or None
+
+        Returns:
+            List of comments, oldest first
+        """
+        url = f"{self.jira.resource_url('issue')}/{path_segment(issue_key)}/comment"
+        if comment_limit is None:
+            comments = list(first_page)
+            start = len(first_page)
+        else:
+            comments = []
+            start = max(0, total - comment_limit)
+
+        while start < total:
+            page = self.jira.get(url, params={"startAt": start, "maxResults": 100})
+            if not isinstance(page, dict):
+                msg = f"Unexpected return value type from `jira.get`: {type(page)}"
+                logger.error(msg)
+                raise TypeError(msg)
+
+            values = page.get("comments") or []
+            if not values:
+                break
+
+            comments.extend(values)
+            start += len(values)
+
+        return comments
 
     def _drop_out_of_scope_epic_link(self, fields: dict[str, Any]) -> None:
         """Remove an Epic Link value that points outside JIRA_PROJECTS_FILTER.

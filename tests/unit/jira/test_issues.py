@@ -149,6 +149,45 @@ class TestIssuesMixin:
             "Newest comment",
         ]
 
+    def test_get_issue_reads_newest_comments_from_later_pages(
+        self, issues_mixin: IssuesMixin, make_issue_data: Any
+    ) -> None:
+        """Comments past the first page are read, not cut off."""
+        comments = [
+            {
+                "id": str(number),
+                "body": f"Comment {number}",
+                "author": {"displayName": "John Doe"},
+                "created": "2023-01-01T00:00:00.000+0000",
+                "updated": "2023-01-01T00:00:00.000+0000",
+            }
+            for number in range(1, 104)
+        ]
+        issues_mixin.jira.issue_get_comments.return_value = {
+            "comments": comments[:100],
+            "total": len(comments),
+        }
+        issues_mixin.jira.resource_url.return_value = (
+            "https://example.atlassian.net/rest/api/2/issue"
+        )
+        issues_mixin.jira.get.return_value = {
+            "comments": comments[95:],
+            "total": len(comments),
+        }
+        issues_mixin.jira.get_issue.return_value = make_issue_data(
+            comment={"comments": []}
+        )
+
+        issue = issues_mixin.get_issue("TEST-123", comment_limit=8)
+
+        issues_mixin.jira.get.assert_called_once_with(
+            "https://example.atlassian.net/rest/api/2/issue/TEST-123/comment",
+            params={"startAt": 95, "maxResults": 100},
+        )
+        assert [comment.id for comment in issue.comments] == [
+            str(number) for number in range(96, 104)
+        ]
+
     def test_get_issue_with_rendered_fields_expand(
         self, issues_mixin: IssuesMixin, make_issue_data: Any
     ) -> None:
