@@ -1044,7 +1044,7 @@ class JiraPreprocessor(BasePreprocessor):
         )
 
         # Inserted text
-        output = re.sub(r"\+([^+]*)\+", r"<ins>\1</ins>", output)
+        output = re.sub(r"(?<!\w)\+([^+]*)\+(?!\w)", r"<ins>\1</ins>", output)
 
         # Superscript
         output = re.sub(r"\^([^^]*)\^", r"<sup>\1</sup>", output)
