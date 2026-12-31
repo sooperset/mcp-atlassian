@@ -1013,6 +1013,15 @@ class JiraPreprocessor(BasePreprocessor):
             "WIKIURL",
         )
 
+        # Markdown link targets, e.g. from smart links, keep their URL as written.
+        output = _extract_blocks(
+            output,
+            r"(?<=\]\()https?://[^\s)]+(?=\))",
+            lambda m: m[0],
+            urls,
+            "WIKIURL",
+        )
+
         # Block quotes
         output = re.sub(r"^bq\.(.*?)$", r"> \1\n", output, flags=re.MULTILINE)
 
@@ -1043,8 +1052,9 @@ class JiraPreprocessor(BasePreprocessor):
             output,
         )
 
-        # Inserted text
-        output = re.sub(r"\+([^+]*)\+", r"<ins>\1</ins>", output)
+        # Inserted text: Jira only reads +text+ as inserted text on word boundaries, so
+        # the + of a shortcut such as Ctrl+F, or Cmd+F is left alone.
+        output = re.sub(r"(?<!\w)\+([^+]*)\+(?!\w)", r"<ins>\1</ins>", output)
 
         # Superscript
         output = re.sub(r"\^([^^]*)\^", r"<sup>\1</sup>", output)
