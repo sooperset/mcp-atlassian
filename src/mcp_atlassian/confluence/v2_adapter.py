@@ -895,6 +895,10 @@ class ConfluenceV2Adapter:
         if "subtype" in v2_response:
             v1_compatible["subtype"] = v2_response["subtype"]
 
+        # v1 lists all ancestors instead, which v2 only returns on another endpoint.
+        if parent_id := v2_response.get("parentId"):
+            v1_compatible["parentId"] = str(parent_id)
+
         return v1_compatible
 
     def create_footer_comment(

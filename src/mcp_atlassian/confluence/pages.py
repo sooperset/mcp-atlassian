@@ -265,7 +265,10 @@ class PagesMixin(ConfluenceClient):
                 logger.debug(f"Using v1 API on Server/DC to get page '{page_id}'")
                 page = self.confluence.get_page_by_id(
                     page_id=path_segment(page_id),
-                    expand="body.storage,version,space,children.attachment,history",
+                    expand=(
+                        "body.storage,version,space,children.attachment,history,"
+                        "ancestors"
+                    ),
                 )
 
             # Check if API returned an error string
@@ -641,7 +644,7 @@ class PagesMixin(ConfluenceClient):
                 page = adapter.get_page_by_title(space_key, title)
             else:
                 page = self.confluence.get_page_by_title(
-                    space_key, title, expand="body.storage,version"
+                    space_key, title, expand="body.storage,version,ancestors"
                 )
             if isinstance(page, dict) and isinstance(page.get("results"), list):
                 page = page["results"][0] if page["results"] else None

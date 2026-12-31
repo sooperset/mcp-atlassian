@@ -92,6 +92,7 @@ class ConfluencePage(ApiModel, TimestampMixin):
     updated: str = EMPTY_STRING
     author: ConfluenceUser | None = None
     version: ConfluenceVersion | None = None
+    parent_id: str | None = None
     ancestors: list[dict[str, Any]] = Field(default_factory=list)
     children: dict[str, Any] = Field(default_factory=dict)
     attachments: list[ConfluenceAttachment] = Field(default_factory=list)
@@ -235,6 +236,13 @@ class ConfluencePage(ApiModel, TimestampMixin):
                 # Server format: {base_url}/pages/viewpage.action?pageId={page_id}
                 url = f"{base_url}/pages/viewpage.action?pageId={url_id}"
 
+        # Cloud names the parent directly. Server/DC lists ancestors from the top
+        # of the space down, so the last one is the parent.
+        ancestors = data.get("ancestors") or []
+        parent_id = data.get("parentId") or (
+            ancestors[-1].get("id") if ancestors else None
+        )
+
         # Extract emoji and page_width from kwargs if provided
         emoji = kwargs.get("emoji")
         page_width = kwargs.get("page_width")
@@ -252,7 +260,8 @@ class ConfluencePage(ApiModel, TimestampMixin):
             updated=updated,
             author=author,
             version=version,
-            ancestors=data.get("ancestors", []),
+            parent_id=str(parent_id) if parent_id else None,
+            ancestors=ancestors,
             children=data.get("children", {}),
             attachments=attachments,
             url=url,
@@ -301,13 +310,10 @@ class ConfluencePage(ApiModel, TimestampMixin):
         if self.content and self.content_format:
             result["content"] = {"value": self.content, "format": self.content_format}
 
-        # Add ancestors if there are any
-        if self.ancestors:
-            result["ancestors"] = [
-                {"id": a.get("id"), "title": a.get("title")}
-                for a in self.ancestors
-                if "id" in a
-            ]
+        # Add only the direct parent, not all ancestors, to keep the output small.
+        # A page at the top of a space has none.
+        if self.parent_id:
+            result["parent_id"] = self.parent_id
 
         # Add emoji if available
         if self.emoji:

@@ -41,7 +41,7 @@ class TestPagesMixin:
         # Assert
         pages_mixin.confluence.get_page_by_id.assert_called_once_with(
             page_id=page_id,
-            expand="body.storage,version,space,children.attachment,history",
+            expand="body.storage,version,space,children.attachment,history,ancestors",
         )
 
         # Verify result structure
@@ -69,6 +69,38 @@ class TestPagesMixin:
         assert len(result.attachments) == 2
         assert result.attachments[0].id is not None
         assert result.attachments[1].id is not None
+
+    @pytest.mark.parametrize("lookup", ["id", "title"])
+    def test_server_page_includes_its_parent(self, pages_mixin, lookup):
+        """Server/DC only sends the ancestors that a request asks for (#1131)."""
+        page = {
+            "id": "333",
+            "title": "Child",
+            "space": {"key": "PROJ"},
+            "body": {"storage": {"value": "<p>Text</p>"}},
+            "version": {"number": 1},
+        }
+        ancestors = [
+            {"id": "111", "title": "Grandparent"},
+            {"id": "222", "title": "Parent"},
+        ]
+
+        def respond(*args, expand, **kwargs):
+            if "ancestors" in expand.split(","):
+                return {**page, "ancestors": ancestors}
+            return page
+
+        pages_mixin.confluence.get_page_by_id.side_effect = respond
+        pages_mixin.confluence.get_page_by_title.side_effect = respond
+
+        if lookup == "id":
+            result = pages_mixin.get_page_content("333")
+        else:
+            result = pages_mixin.get_page_by_title("PROJ", "Child")
+
+        simplified = result.to_simplified_dict()
+        assert simplified["parent_id"] == "222"
+        assert "ancestors" not in simplified
 
     def test_get_page_ancestors(self, pages_mixin):
         """Test getting page ancestors (parent pages)."""
@@ -265,7 +297,7 @@ class TestPagesMixin:
 
         # Verify API calls
         pages_mixin.confluence.get_page_by_title.assert_called_once_with(
-            space_key, title, expand="body.storage,version"
+            space_key, title, expand="body.storage,version,ancestors"
         )
 
         # Verify result
@@ -286,7 +318,7 @@ class TestPagesMixin:
         def get_page_by_title_v5(space_key, title, **kwargs):
             assert space_key == "DEMO"
             assert title == "Example Page"
-            assert kwargs == {"expand": "body.storage,version"}
+            assert kwargs == {"expand": "body.storage,version,ancestors"}
             return {"results": [page]}
 
         pages_mixin.confluence.get_page_by_title.side_effect = get_page_by_title_v5
@@ -336,7 +368,7 @@ class TestPagesMixin:
         # Assert
         assert result is None
         pages_mixin.confluence.get_page_by_title.assert_called_once_with(
-            "NONEXISTENT", "Page Title", expand="body.storage,version"
+            "NONEXISTENT", "Page Title", expand="body.storage,version,ancestors"
         )
 
     def test_get_page_by_title_page_not_found(self, pages_mixin):
@@ -350,7 +382,7 @@ class TestPagesMixin:
         # Assert
         assert result is None
         pages_mixin.confluence.get_page_by_title.assert_called_once_with(
-            "PROJ", "Nonexistent Page", expand="body.storage,version"
+            "PROJ", "Nonexistent Page", expand="body.storage,version,ancestors"
         )
 
     def test_get_page_by_title_error_handling(self, pages_mixin):
@@ -1356,7 +1388,7 @@ class TestPagesMixin:
         # Verify the API call
         pages_mixin.confluence.get_page_by_id.assert_called_once_with(
             page_id=page_id,
-            expand="body.storage,version,space,children.attachment,history",
+            expand="body.storage,version,space,children.attachment,history,ancestors",
         )
 
         # Verify the result
