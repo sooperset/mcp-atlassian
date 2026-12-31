@@ -18,3 +18,16 @@ def test_escaped_emphasis(wiki: JiraPreprocessor, literal: str) -> None:
 
 def test_even_backslashes_allow_emphasis(wiki: JiraPreprocessor) -> None:
     assert wiki.markdown_to_jira(r"\\*word*") == r"\\_word_"
+
+
+def test_bare_url_underscores_are_not_escaped(wiki: JiraPreprocessor) -> None:
+    url = "https://www.linkedin.com/jobs/view/4269042500/?eBP=NON_CHARGEABLE_CHANNEL&ref_id=x"
+    assert wiki.markdown_to_jira(f"Two underscores in one bare URL: {url}") == (
+        f"Two underscores in one bare URL: {url}"
+    )
+
+
+def test_bare_url_keeps_sentence_punctuation_outside(wiki: JiraPreprocessor) -> None:
+    url = "https://example.com/a_b_c"
+    assert wiki.markdown_to_jira(f"See {url}.") == f"See {url}."
+    assert wiki.markdown_to_jira(f"See ({url})") == f"See ({url})"

@@ -378,6 +378,34 @@ def _protect_markdown_autolinks(text: str, store: Callable[[str], str]) -> str:
     return _scan_sub(text, "<", convert)
 
 
+_BARE_URL = re.compile(r"https?://[^\s<>]+")
+
+
+def _protect_bare_urls(text: str, store: Callable[[str], str]) -> str:
+    """Store bare ``http(s)://`` URLs so escaping leaves them as written.
+
+    A URL that ends a sentence keeps its punctuation outside the stored part,
+    and a closing bracket that has no opening one inside the URL is not part
+    of it either.
+    """
+
+    def convert(match: re.Match[str]) -> str:
+        url = match.group(0)
+        tail = ""
+        while url and (
+            url[-1] in ".,;:!?'\""
+            or (url[-1] == ")" and url.count(")") > url.count("("))
+            or (url[-1] == "]" and url.count("]") > url.count("["))
+        ):
+            tail = url[-1] + tail
+            url = url[:-1]
+        if not url.startswith("http"):
+            return match.group(0)
+        return store(url) + tail
+
+    return _BARE_URL.sub(convert, text)
+
+
 def _sub_html_tag(text: str, tag: str, delimiter: str) -> str:
     r"""``re.sub(rf"<{tag}>(.*?)<\/{tag}>", ...)`` in linear time."""
     opener, closer = f"<{tag}>", f"</{tag}>"
@@ -1232,6 +1260,7 @@ class JiraPreprocessor(BasePreprocessor):
 
         output = _protect_markdown_link_targets(output, store_markdown_url_target)
         output = _protect_markdown_autolinks(output, store_markdown_url_target)
+        output = _protect_bare_urls(output, store_markdown_url_target)
 
         # Bold and italic - skip lines starting with
         # asterisks+space (Jira list syntax, issue #786)
