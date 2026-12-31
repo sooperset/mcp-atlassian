@@ -133,8 +133,9 @@ ATLASSIAN_OAUTH_CLOUD_ID=replace-with-site-cloud-id
 For Data Center, use the instance URL and its scopes and omit
 `ATLASSIAN_OAUTH_CLOUD_ID`. The proxy takes its upstream URL from
 `ATLASSIAN_OAUTH_INSTANCE_URL`, then `JIRA_URL`, then `CONFLUENCE_URL`.
-Missing the instance URL, client ID, secret or redirect URI leaves the proxy
-disabled and logs a warning.
+If the instance URL, client ID, secret or redirect URI is missing, the server
+refuses to start and names what is missing, rather than starting without
+authentication.
 
 For this setup, forward `/mcp`, `/.well-known/oauth-protected-resource/mcp`,
 `/.well-known/oauth-authorization-server`, `/register`, `/authorize`,

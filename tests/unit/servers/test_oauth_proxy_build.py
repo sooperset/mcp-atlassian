@@ -85,6 +85,40 @@ def test_build_auth_provider_disabled_when_flag_false(monkeypatch):
     assert provider is None
 
 
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "instance URL",
+        "ATLASSIAN_OAUTH_CLIENT_ID",
+        "ATLASSIAN_OAUTH_CLIENT_SECRET",
+        "ATLASSIAN_OAUTH_REDIRECT_URI",
+    ],
+)
+def test_build_auth_provider_refuses_incomplete_config(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    """An enabled proxy that cannot be built must not leave the server open."""
+    for name in (
+        "ATLASSIAN_OAUTH_INSTANCE_URL",
+        "CONFLUENCE_URL",
+        "JIRA_OAUTH_CLIENT_ID",
+        "CONFLUENCE_OAUTH_CLIENT_ID",
+        "JIRA_OAUTH_CLIENT_SECRET",
+        "CONFLUENCE_OAUTH_CLIENT_SECRET",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("JIRA_URL", "https://jira.example.com")
+    _set_required_oauth_env(monkeypatch, redirect_uri="http://localhost:3000/callback")
+    monkeypatch.delenv(
+        "JIRA_URL" if missing == "instance URL" else missing, raising=False
+    )
+
+    with pytest.raises(ValueError, match="ATLASSIAN_OAUTH_PROXY_ENABLE") as excinfo:
+        _build_auth_provider()
+
+    assert missing in str(excinfo.value)
+
+
 def test_build_auth_provider_falls_back_to_jira_url(monkeypatch):
     monkeypatch.delenv("ATLASSIAN_OAUTH_INSTANCE_URL", raising=False)
     monkeypatch.delenv("CONFLUENCE_URL", raising=False)

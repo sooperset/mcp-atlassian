@@ -226,7 +226,7 @@ Use the shared scope setting for the proxy.
 
 | Variable | Value |
 | --- | --- |
-| `ATLASSIAN_OAUTH_PROXY_ENABLE` | Set `true` to enable the proxy. Default is `false`. |
+| `ATLASSIAN_OAUTH_PROXY_ENABLE` | Set `true` to enable the proxy. Default is `false`. With `true`, startup fails if the instance URL, app ID, secret or redirect URI is missing. |
 | `ATLASSIAN_OAUTH_INSTANCE_URL` | Atlassian site for the proxy. Falls back to the Jira URL, then the Confluence URL. |
 | `PUBLIC_BASE_URL` | Public URL of this MCP server, including any path prefix. Defaults to the directory of the absolute callback URL. |
 | `ATLASSIAN_OAUTH_ALLOWED_CLIENT_REDIRECT_URIS` | Comma-separated callback patterns. Defaults allow localhost, 127.0.0.1 and the two ChatGPT connector callbacks. |
