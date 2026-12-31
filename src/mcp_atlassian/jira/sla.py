@@ -76,15 +76,19 @@ class SLAMixin(JiraClient, MetricsOperationsProto):
         if working_hours_only is None:
             working_hours_only = sla_config.working_hours_only
 
-        # Get raw dates from the metrics mixin
+        # Date-only metrics should not depend on reading every changelog page.
+        needs_history = include_raw_dates or any(
+            metric in metrics
+            for metric in ("time_in_status", "resolution_time", "first_response_time")
+        )
         issue_dates = self.get_issue_dates(
             issue_key=issue_key,
             include_created=True,
             include_updated=True,
             include_due_date=True,
             include_resolution_date=True,
-            include_status_changes=True,
-            include_status_summary=True,
+            include_status_changes=needs_history,
+            include_status_summary="time_in_status" in metrics,
         )
 
         # Calculate requested metrics

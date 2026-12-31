@@ -201,6 +201,8 @@ class TestSLAMixin:
         assert result.issue_key == "TEST-123"
         assert result.metrics.cycle_time is not None
         assert result.metrics.lead_time is not None
+        assert not sla_mixin.get_issue_dates.call_args.kwargs["include_status_changes"]
+        assert not sla_mixin.get_issue_dates.call_args.kwargs["include_status_summary"]
 
     def test_cycle_time_calculation(
         self, sla_mixin: SLAMixin, mock_issue_dates: IssueDatesResponse
