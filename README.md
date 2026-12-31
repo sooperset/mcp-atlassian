@@ -97,6 +97,21 @@ The agent always has the permissions of the account that owns the token. See [Co
 - [Common workflows](https://mcp-atlassian.soomiles.com/docs/guides/common-workflows)
 - For language models: [`llms.txt`](https://mcp-atlassian.soomiles.com/llms.txt), [`llms-full.txt`](https://mcp-atlassian.soomiles.com/llms-full.txt)
 
+## Sponsors
+
+<p>
+  <a href="https://neon.com">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://neon.com/badges/open-source/sponsored-by-neon-dark.svg">
+      <img src="https://neon.com/badges/open-source/sponsored-by-neon-light.svg" alt="Sponsored by Neon" height="32">
+    </picture>
+  </a>
+</p>
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_f984e3c16d1db2bb26e74af6815ac633>)
+
 ## Contributing
 
 [CONTRIBUTING.md](CONTRIBUTING.md) explains the development setup, and [RELEASING.md](RELEASING.md) the release steps. Report security problems as described in [SECURITY.md](SECURITY.md).
