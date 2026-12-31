@@ -56,6 +56,8 @@ def test_is_truncated_requires_exact_true_marker(value, expected):
         (TruncatedList([1], certain=False), False),
         (TruncatedList([1], certain=True), True),
         (SimpleNamespace(truncated=True, certain=True), True),
+        (SimpleNamespace(truncated=True, certain="yes"), False),
+        (SimpleNamespace(truncated=True, certain=1), False),
     ],
 )
 def test_more_certainly_exist_requires_truncated_and_certain(value, expected):
@@ -99,11 +101,19 @@ def test_merge_truncation_keeps_certainty_when_any_part_is_certain():
     assert more_certainly_exist(merged)
 
 
+def test_merge_truncation_ignores_dict_markers():
+    items = ["a"]
+
+    merged = merge_truncation(items, {"truncated": True, "certain": True})
+
+    assert merged is items
+    assert not is_truncated(merged)
+
+
 def test_merge_truncation_accepts_non_list_parts():
     parts = [
         None,
         "unrelated",
-        {"truncated": True, "certain": True},  # dict keys are not attribute markers
         SimpleNamespace(truncated=True, certain=True),
         TruncatedList([2], certain=False),
     ]
