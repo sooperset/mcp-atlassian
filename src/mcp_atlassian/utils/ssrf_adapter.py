@@ -42,33 +42,17 @@ from urllib3.exceptions import (
 from urllib3.poolmanager import PoolManager
 
 from .http import current_call_budget, resolve_address
-from .urls import _check_ip_address, _get_domain_allowlist, _hostname_matches_allowlist
-
-_DEFAULT_PORTS = {"http": 80, "https": 443}
-
-Origin = tuple[str, str, int]
-
-
-def url_origin(url: object) -> Origin | None:
-    """Return ``(scheme, host, effective port)`` for an http(s) URL, or None.
-
-    The host is lower-cased and a missing port becomes the scheme's default,
-    so ``https://Jira.example.com`` and ``https://jira.example.com:443`` are
-    the same origin while ``http://jira.example.com`` and
-    ``https://jira.example.com:8443`` are not.
-    """
-    if not isinstance(url, str):
-        return None
-    try:
-        parsed = urlparse(url.strip())
-        port = parsed.port
-    except ValueError:
-        return None
-    scheme = parsed.scheme.lower()
-    hostname = (parsed.hostname or "").lower()
-    if scheme not in _DEFAULT_PORTS or not hostname:
-        return None
-    return scheme, hostname, port if port is not None else _DEFAULT_PORTS[scheme]
+from .urls import (
+    Origin as Origin,
+)
+from .urls import (
+    _check_ip_address,
+    _get_domain_allowlist,
+    _hostname_matches_allowlist,
+)
+from .urls import (
+    url_origin as url_origin,
+)
 
 
 def _configured_service_urls() -> list[str]:
