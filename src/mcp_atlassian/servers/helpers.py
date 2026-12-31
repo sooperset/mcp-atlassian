@@ -51,7 +51,7 @@ def resolve_transition(
         The matching transition ID as a string.
 
     Raises:
-        ValueError: If no transition matches, including the available options.
+        ValueError: If the name is ambiguous or no transition matches.
     """
     transition_list = list(transitions)
 
@@ -61,6 +61,7 @@ def resolve_transition(
             return str(transition_id)
 
     requested_name = name_or_id.casefold()
+    matching_ids: set[str] = set()
     for transition in transition_list:
         transition_name = transition.get("name")
         transition_id = transition.get("id")
@@ -69,7 +70,16 @@ def resolve_transition(
             and isinstance(transition_name, str)
             and transition_name.casefold() == requested_name
         ):
-            return str(transition_id)
+            matching_ids.add(str(transition_id))
+
+    if len(matching_ids) == 1:
+        return matching_ids.pop()
+    if matching_ids:
+        ids = ", ".join(sorted(matching_ids))
+        error_message = (
+            f"Transition '{name_or_id}' is ambiguous. Use a transition ID: {ids}"
+        )
+        raise ValueError(error_message)
 
     available_options = [
         f"{transition.get('name', '')} ({transition.get('id', '')})"

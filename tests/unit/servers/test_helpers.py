@@ -55,7 +55,8 @@ def test_resolve_transition_by_name(
 
 
 def test_resolve_transition_by_id(transitions: list[dict[str, str]]) -> None:
-    """Resolve a transition using its exact ID."""
+    """An exact ID wins even if another transition uses it as a name."""
+    transitions.insert(0, {"id": "31", "name": "11"})
     assert resolve_transition(transitions, "11") == "11"
 
 
@@ -64,6 +65,22 @@ def test_resolve_transition_name_is_case_insensitive(
 ) -> None:
     """Transition names are matched without regard to case."""
     assert resolve_transition(transitions, "done") == "21"
+
+
+def test_resolve_transition_rejects_ambiguous_names_in_either_order() -> None:
+    """The order of Jira's response must not decide which action to take."""
+    actions = [{"id": "21", "name": "Done"}, {"id": "31", "name": "DONE"}]
+    for options in (actions, reversed(actions)):
+        with pytest.raises(ValueError, match=r"ambiguous.*ID.*21.*31"):
+            resolve_transition(options, "Done")
+
+    assert resolve_transition(actions, "31") == "31"
+
+
+def test_resolve_transition_repeated_id_is_unambiguous() -> None:
+    """Two entries for the same action still identify one transition."""
+    action = {"id": "21", "name": "Done"}
+    assert resolve_transition([action, action], "done") == "21"
 
 
 def test_resolve_transition_not_found_lists_available_options(
