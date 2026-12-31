@@ -90,8 +90,8 @@ class TestFormatConversionIntegration:
             },
         }
 
-        # Need to mock issue_get_comments as well
-        jira_fetcher_with_real_preprocessor.jira.issue_get_comments.return_value = {
+        # Need to mock the comments request as well
+        jira_fetcher_with_real_preprocessor.jira.get.return_value = {
             "comments": [
                 {
                     "id": "10001",

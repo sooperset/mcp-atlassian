@@ -379,34 +379,63 @@ class IssuesMixin(
         self, issue_key: str, comment_limit: int | None
     ) -> list[dict]:
         """
-        Get comments for an issue if needed.
+        Get the newest comments of an issue if needed.
 
         Args:
             issue_key: The issue key
             comment_limit: Maximum number of comments to include
 
         Returns:
-            List of comments
+            List of comments, oldest first
         """
         if comment_limit is None or comment_limit > 0:
             try:
-                response = self.jira.issue_get_comments(path_segment(issue_key))
-                if not isinstance(response, dict):
-                    msg = f"Unexpected return value type from `jira.issue_get_comments`: {type(response)}"
-                    logger.error(msg)
-                    raise TypeError(msg)
-
-                comments = response["comments"]
-
-                # Jira returns comments oldest-first; keep the newest comments.
-                if comment_limit is not None:
-                    comments = comments[-comment_limit:]
-
-                return comments
+                return self._fetch_newest_comments(issue_key, comment_limit)
             except Exception as e:
                 logger.warning(f"Error getting comments for {issue_key}: {str(e)}")
                 return []
         return []
+
+    def _fetch_newest_comments(
+        self, issue_key: str, comment_limit: int | None
+    ) -> list[dict]:
+        """
+        Fetch the newest comments of an issue, page by page.
+
+        Jira returns the oldest comments first and only one page of them (100 on
+        Cloud, 50 by default on Server/Data Center). So ask for the newest first.
+
+        Args:
+            issue_key: The issue key
+            comment_limit: Maximum number of comments to fetch, None for all
+
+        Returns:
+            List of comments, oldest first
+        """
+        url = self.jira.resource_url(f"issue/{path_segment(issue_key)}/comment")
+        comments: list[dict] = []
+        while comment_limit is None or len(comments) < comment_limit:
+            page_size = 100
+            if comment_limit is not None:
+                page_size = min(page_size, comment_limit - len(comments))
+            response = self.jira.get(
+                url,
+                params={
+                    "orderBy": "-created",
+                    "startAt": len(comments),
+                    "maxResults": page_size,
+                },
+            )
+            if not isinstance(response, dict):
+                msg = f"Unexpected return value type from `{url}`: {type(response)}"
+                logger.error(msg)
+                raise TypeError(msg)
+
+            page = response["comments"]
+            comments.extend(page)
+            if not page or len(comments) >= response.get("total", 0):
+                break
+        return comments[::-1]
 
     def _drop_out_of_scope_epic_link(self, fields: dict[str, Any]) -> None:
         """Remove an Epic Link value that points outside JIRA_PROJECTS_FILTER.
