@@ -356,6 +356,12 @@ class TestJiraChangelog:
         json_str = json.dumps(simplified)
         assert "2024-01-15" in json_str
 
+    def test_created_at_epoch_zero(self) -> None:
+        changelog = JiraChangelog.from_api_response({"id": "100", "created": 0})
+
+        assert changelog.created == datetime(1970, 1, 1, tzinfo=timezone.utc)
+        assert changelog.to_simplified_dict()["created"] == "1970-01-01T00:00:00+00:00"
+
     def test_from_api_response_with_changelog(self):
         """Test JiraChangelog.from_api_response handles dates correctly."""
         data = {

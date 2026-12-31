@@ -25,7 +25,8 @@ def parse_date(date_str: str | int | None) -> datetime | None:
         Returns None for timestamps out of Python datetime range (year 1-9999).
     """
 
-    if not date_str:
+    # Zero milliseconds is the Unix epoch. Keep False distinct from integer 0.
+    if not date_str and type(date_str) is not int:
         return None
     if isinstance(date_str, int) or date_str.isdigit():
         try:

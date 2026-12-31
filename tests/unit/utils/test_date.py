@@ -26,6 +26,18 @@ def test_parse_date_epoch_as_int():
     assert str(parse_date(1612156800000)) == "2021-02-01 05:20:00+00:00"
 
 
+@pytest.mark.parametrize("timestamp", [0, "0"])
+def test_parse_date_epoch_zero(timestamp: int | str) -> None:
+    result = parse_date(timestamp)
+    assert result is not None
+    assert result.isoformat() == "1970-01-01T00:00:00+00:00"
+
+
+@pytest.mark.parametrize("value", [None, "", False])
+def test_parse_date_missing_value(value: str | int | None) -> None:
+    assert parse_date(value) is None
+
+
 def test_parse_date_iso8601():
     """Test that parse_date returns the correct date for ISO 8601."""
     assert str(parse_date("2021-01-01T00:00:00Z")) == "2021-01-01 00:00:00+00:00"
