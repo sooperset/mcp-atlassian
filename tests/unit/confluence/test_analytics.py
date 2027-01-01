@@ -26,6 +26,9 @@ class TestAnalyticsMixin:
         mixin = MagicMock(spec=AnalyticsMixin)
         mixin.config = mock_config
         mixin.confluence = MagicMock()
+        # A mock URL would put its id, a memory address, into the request URL,
+        # where tests look for page ids.
+        mixin.confluence.url = "https://test.atlassian.net/wiki"
         mixin._v2_adapter = MagicMock()
         mixin._v1_rest_base_url = lambda: mixin.confluence.url
 
