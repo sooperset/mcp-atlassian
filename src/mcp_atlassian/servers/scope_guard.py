@@ -176,6 +176,7 @@ JIRA_SCOPE_POLICY = ScopePolicy(
             "visibility",
             "public",
             "action",
+            "media",
             "time_spent",
             "started",
             "original_estimate",
