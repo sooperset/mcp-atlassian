@@ -998,11 +998,11 @@ def _output_scope_result(projects_filter: str | None) -> dict:
     )
     raw = _output_scope_issue()
     fake = MagicMock(
-        spec_set=["get_issue", "issue_get_comments", "get_all_fields", "issue"]
+        spec_set=["get_issue", "get", "resource_url", "get_all_fields", "issue"]
     )
     fake.get_issue.return_value = raw
     fake.issue.return_value = raw
-    fake.issue_get_comments.return_value = raw["fields"]["comment"]
+    fake.get.return_value = raw["fields"]["comment"]
     fake.get_all_fields.return_value = _OUTPUT_FIELD_META
     fetcher.jira = fake
     issue = fetcher.get_issue(
@@ -1252,11 +1252,11 @@ def test_rendered_links_are_judged_as_jira_issue_links_only() -> None:
         )
     )
     fake = MagicMock(
-        spec_set=["get_issue", "issue_get_comments", "get_all_fields", "issue"]
+        spec_set=["get_issue", "get", "resource_url", "get_all_fields", "issue"]
     )
     fake.get_issue.return_value = raw
     fake.issue.return_value = raw
-    fake.issue_get_comments.return_value = raw["fields"]["comment"]
+    fake.get.return_value = raw["fields"]["comment"]
     fake.get_all_fields.return_value = meta
     fetcher.jira = fake
 
@@ -1372,11 +1372,11 @@ def _kinds_fetcher(raw: dict) -> JiraFetcher:
         )
     )
     fake = MagicMock(
-        spec_set=["get_issue", "issue_get_comments", "get_all_fields", "issue"]
+        spec_set=["get_issue", "get", "resource_url", "get_all_fields", "issue"]
     )
     fake.get_issue.return_value = raw
     fake.issue.return_value = raw
-    fake.issue_get_comments.return_value = {"comments": []}
+    fake.get.return_value = {"comments": []}
     fake.get_all_fields.return_value = [
         *_OUTPUT_FIELD_META,
         {

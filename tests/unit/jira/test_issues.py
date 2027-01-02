@@ -83,7 +83,7 @@ class TestIssuesMixin:
         )
 
         issues_mixin.jira.get_issue.return_value = issue_data
-        issues_mixin.jira.issue_get_comments.return_value = comments_data
+        issues_mixin.jira.get.return_value = comments_data
 
         issue = issues_mixin.get_issue(
             "TEST-123",
@@ -98,56 +98,45 @@ class TestIssuesMixin:
             properties=None,
             update_history=True,
         )
-        issues_mixin.jira.issue_get_comments.assert_called_once_with("TEST-123")
+        issues_mixin.jira.get.assert_called_once()
 
         # Verify the comments were added to the issue
         assert hasattr(issue, "comments")
         assert len(issue.comments) == 1
         assert issue.comments[0].body == "This is a comment"
 
-    def test_get_issue_with_comment_limit_returns_newest_comments(
-        self, issues_mixin: IssuesMixin, make_issue_data: Any
+    @pytest.mark.parametrize(
+        ("comment_limit", "count", "requests"),
+        [(2, 2, 1), (150, 150, 2), ("all", 250, 3)],
+    )
+    def test_get_issue_returns_newest_comments_of_long_issue(
+        self,
+        issues_mixin: IssuesMixin,
+        make_issue_data: Any,
+        comment_limit: int | str,
+        count: int,
+        requests: int,
     ) -> None:
-        """Test that comment_limit keeps the newest comments from Jira."""
-        comments_data = {
-            "comments": [
-                {
-                    "id": "1",
-                    "body": "Oldest comment",
-                    "author": {"displayName": "John Doe"},
-                    "created": "2023-01-01T00:00:00.000+0000",
-                    "updated": "2023-01-01T00:00:00.000+0000",
-                },
-                {
-                    "id": "2",
-                    "body": "Middle comment",
-                    "author": {"displayName": "Jane Doe"},
-                    "created": "2023-01-02T00:00:00.000+0000",
-                    "updated": "2023-01-02T00:00:00.000+0000",
-                },
-                {
-                    "id": "3",
-                    "body": "Newest comment",
-                    "author": {"displayName": "Bob Doe"},
-                    "created": "2023-01-03T00:00:00.000+0000",
-                    "updated": "2023-01-03T00:00:00.000+0000",
-                },
-            ]
-        }
+        """Test that the newest comments are returned when Jira pages them."""
+        ids = [str(number) for number in range(1, 251)]
 
-        issue_data = make_issue_data(comment={"comments": []})
+        def get_page(url: str, params: dict[str, Any]) -> dict[str, Any]:
+            """Return at most 100 comments, like Jira Cloud."""
+            ordered = ids[::-1] if params.get("orderBy") == "-created" else ids
+            start = params.get("startAt", 0)
+            page = ordered[start : start + min(params.get("maxResults", 100), 100)]
+            comments = [{"id": id_, "body": f"Comment {id_}"} for id_ in page]
+            return {"startAt": start, "total": len(ids), "comments": comments}
 
-        issues_mixin.jira.get_issue.return_value = issue_data
-        issues_mixin.jira.issue_get_comments.return_value = comments_data
+        issues_mixin.jira.get_issue.return_value = make_issue_data(
+            comment={"comments": []}
+        )
+        issues_mixin.jira.get.side_effect = get_page
 
-        issue = issues_mixin.get_issue("TEST-123", comment_limit=2)
+        issue = issues_mixin.get_issue("TEST-123", comment_limit=comment_limit)
 
-        issues_mixin.jira.issue_get_comments.assert_called_once_with("TEST-123")
-        assert [comment.id for comment in issue.comments] == ["2", "3"]
-        assert [comment.body for comment in issue.comments] == [
-            "Middle comment",
-            "Newest comment",
-        ]
+        assert [comment.id for comment in issue.comments] == ids[-count:]
+        assert issues_mixin.jira.get.call_count == requests
 
     def test_get_issue_with_rendered_fields_expand(
         self, issues_mixin: IssuesMixin, make_issue_data: Any
@@ -174,7 +163,10 @@ class TestIssuesMixin:
         }
 
         issues_mixin.jira.get_issue.return_value = issue_data
-        issues_mixin.jira.issue_get_comments.return_value = comments_data
+        issues_mixin.jira.get.return_value = {
+            "comments": comments_data["comments"][1:],
+            "total": 2,
+        }
 
         issue = issues_mixin.get_issue(
             "TEST-123", expand="renderedFields", comment_limit=1
@@ -218,7 +210,7 @@ class TestIssuesMixin:
         }
 
         issues_mixin.jira.get_issue.return_value = issue_data
-        issues_mixin.jira.issue_get_comments.return_value = comments_data
+        issues_mixin.jira.get.return_value = comments_data
 
         issue = issues_mixin.get_issue("TEST-123", comment_limit=10)
 
@@ -226,7 +218,7 @@ class TestIssuesMixin:
         fields_param = call_args[1]["fields"]
         assert "comment" in fields_param
 
-        issues_mixin.jira.issue_get_comments.assert_called_once_with("TEST-123")
+        issues_mixin.jira.get.assert_called_once()
         assert hasattr(issue, "comments")
         assert len(issue.comments) == 1
         assert issue.comments[0].body == "Auto-fetched comment"
@@ -257,7 +249,7 @@ class TestIssuesMixin:
         assert fields_param == ",".join(sorted(DEFAULT_READ_JIRA_FIELDS))
         assert "comment" not in fields_param
 
-        issues_mixin.jira.issue_get_comments.assert_not_called()
+        issues_mixin.jira.get.assert_not_called()
 
     def test_get_issue_with_epic_info(self, issues_mixin: IssuesMixin, make_issue_data):
         """Test retrieving issue with epic information."""
@@ -355,7 +347,7 @@ class TestIssuesMixin:
 
         issues_mixin.jira.get_issue.return_value = make_issue_data()
 
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         # Call create_issue
         issue = issues_mixin.create_issue(
@@ -417,7 +409,7 @@ class TestIssuesMixin:
 
         issues_mixin.jira.get_issue.return_value = make_issue_data()
 
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         # Call create_issue with components=None
         issue = issues_mixin.create_issue(
@@ -452,7 +444,7 @@ class TestIssuesMixin:
             components=[{"name": "UI"}]
         )
 
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         # Call create_issue with a single component
         issue = issues_mixin.create_issue(
@@ -485,7 +477,7 @@ class TestIssuesMixin:
         """Components can be names or {"id"} / {"name"} objects (#1796)."""
         issues_mixin.jira.create_issue.return_value = {"id": "1", "key": "TEST-1"}
         issues_mixin.jira.get_issue.return_value = make_issue_data()
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         issues_mixin.create_issue(
             project_key="TEST",
@@ -512,7 +504,7 @@ class TestIssuesMixin:
             components=[{"name": "UI"}, {"name": "API"}]
         )
 
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         # Call create_issue with multiple components
         issue = issues_mixin.create_issue(
@@ -551,7 +543,7 @@ class TestIssuesMixin:
             components=[{"name": "Valid"}, {"name": "Backend"}]
         )
 
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         # Call create_issue with components list containing invalid entries
         issue = issues_mixin.create_issue(
@@ -590,7 +582,7 @@ class TestIssuesMixin:
             components=[{"name": "Explicit"}]
         )
 
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         # Direct test for the precedence handling logic
         # Create fields dict with components already set by explicit parameter
@@ -768,7 +760,7 @@ class TestIssuesMixin:
         issue_dict = make_issue_data(summary="Updated Summary", status="In Progress")
         # Simulate atlassian-python-api returning a JSON string instead of dict
         issues_mixin.jira.get_issue.return_value = json.dumps(issue_dict)
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         document = issues_mixin.update_issue(
             issue_key="TEST-123", fields={"summary": "Updated Summary"}
@@ -786,7 +778,6 @@ class TestIssuesMixin:
         issues_mixin.jira.get_issue.return_value = "<html>WAF login page</html>"
         issues_mixin.jira.get.return_value = issue_dict
         issues_mixin.jira.resource_url.return_value = "/rest/api/2/issue/TEST-123"
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
 
         document = issues_mixin.update_issue(
             issue_key="TEST-123", fields={"summary": "Refetched"}
@@ -801,7 +792,7 @@ class TestIssuesMixin:
             summary="Updated Summary", status="In Progress"
         )
 
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         # Call the method
         document = issues_mixin.update_issue(
@@ -994,7 +985,7 @@ class TestIssuesMixin:
         issues_mixin.jira.get_issue.return_value = make_issue_data(
             summary="Updated Summary"
         )
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         issues_mixin.update_issue(
             issue_key="TEST-123",
@@ -1051,7 +1042,7 @@ class TestIssuesMixin:
         issues_mixin.jira.get_issue.return_value = make_issue_data(
             summary="Updated Summary"
         )
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         issues_mixin.update_issue(
             issue_key="TEST-123", fields={"summary": "Updated Summary"}
@@ -1161,7 +1152,7 @@ class TestIssuesMixin:
         issues_mixin.jira.get_issue.return_value = make_issue_data(
             description="This is a test"
         )
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
         issues_mixin._get_account_id = MagicMock()
 
         issues_mixin.update_issue(
@@ -1181,7 +1172,7 @@ class TestIssuesMixin:
         issues_mixin.jira.get_issue.return_value = make_issue_data(
             description="This is a test"
         )
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
         issues_mixin._get_account_id = MagicMock()
 
         issues_mixin.update_issue(
@@ -1202,7 +1193,7 @@ class TestIssuesMixin:
         issues_mixin.jira.get_issue.return_value = make_issue_data(
             description="This is a test"
         )
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
         issues_mixin._get_account_id = MagicMock(side_effect=ValueError("not found"))
 
         with pytest.raises(ValueError, match="Could not update assignee"):
@@ -1217,7 +1208,7 @@ class TestIssuesMixin:
         issues_mixin.jira.get_issue.return_value = make_issue_data(
             description="This is a test"
         )
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
         issues_mixin._get_account_id = MagicMock()
 
         document = issues_mixin.update_issue(issue_key="TEST-123", assignee=None)
@@ -1244,7 +1235,7 @@ class TestIssuesMixin:
         issues_mixin.jira.get_issue.return_value = make_issue_data(
             description="This is a test"
         )
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
         issues_mixin._get_account_id = MagicMock(return_value="account-123")
 
         document = issues_mixin.assign_issue(
@@ -1264,7 +1255,7 @@ class TestIssuesMixin:
         issues_mixin.jira.get_issue.return_value = make_issue_data(
             description="This is a test"
         )
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
         issues_mixin._get_account_id = MagicMock()
 
         document = issues_mixin.assign_issue(issue_key="TEST-123", assignee=None)
@@ -1280,7 +1271,7 @@ class TestIssuesMixin:
         issues_mixin.jira.get_issue.return_value = make_issue_data(
             description="This is a test"
         )
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
         issues_mixin._get_account_id = MagicMock()
 
         document = issues_mixin.assign_issue(issue_key="TEST-123", assignee="")
@@ -1296,7 +1287,7 @@ class TestIssuesMixin:
         issues_mixin.jira.get_issue.return_value = make_issue_data(
             description="This is a test"
         )
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
         issues_mixin._get_account_id = MagicMock()
 
         document = issues_mixin.assign_issue(
@@ -1318,7 +1309,7 @@ class TestIssuesMixin:
         issues_mixin.jira.get_issue.return_value = make_issue_data(
             description="This is a test"
         )
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
         issues_mixin._get_account_id = MagicMock()
 
         document = issues_mixin.assign_issue(
@@ -1392,7 +1383,7 @@ class TestIssuesMixin:
             },
         }
         issues_mixin.jira.get_issue.return_value = issue_data
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
         issues_mixin._generate_field_map = MagicMock(  # type: ignore[assignment]
             return_value={"components": "components"}
         )
@@ -1426,7 +1417,7 @@ class TestIssuesMixin:
             },
         }
         issues_mixin.jira.get_issue.return_value = issue_data
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
         issues_mixin._generate_field_map = MagicMock(  # type: ignore[assignment]
             return_value={"components": "components"}
         )
@@ -1458,7 +1449,7 @@ class TestIssuesMixin:
             },
         }
         issues_mixin.jira.get_issue.return_value = issue_data
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
         issues_mixin._generate_field_map = MagicMock(  # type: ignore[assignment]
             return_value={"components": "components"}
         )
@@ -1487,7 +1478,7 @@ class TestIssuesMixin:
             },
         }
         issues_mixin.jira.get_issue.return_value = issue_data
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         issues_mixin.update_issue(issue_key="TEST-123", priority=None)
 
@@ -1510,7 +1501,7 @@ class TestIssuesMixin:
             },
         }
         issues_mixin.jira.get_issue.return_value = issue_data
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         issues_mixin.update_issue(issue_key="TEST-123", parent="EPIC-1")
 
@@ -1531,7 +1522,7 @@ class TestIssuesMixin:
             },
         }
         issues_mixin.jira.get_issue.return_value = issue_data
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         issues_mixin.update_issue(issue_key="TEST-123", parent={"key": "EPIC-2"})
 
@@ -1559,7 +1550,7 @@ class TestIssuesMixin:
             },
         }
         issues_mixin.jira.get_issue.return_value = issue_data
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         if input_style == "keyword":
             document = issues_mixin.update_issue(
@@ -1592,7 +1583,7 @@ class TestIssuesMixin:
             },
         }
         issues_mixin.jira.get_issue.return_value = issue_data
-        issues_mixin.jira.issue_get_comments.return_value = {"comments": []}
+        issues_mixin.jira.get.return_value = {"comments": []}
 
         with pytest.raises(ValueError, match="supported only on Jira Cloud"):
             issues_mixin.update_issue(issue_key="TEST-123", parent=parent_value)
@@ -3477,7 +3468,7 @@ class TestIssuesMixin:
         self, issues_mixin: IssuesMixin
     ):
         """Test invalid comment responses produce an empty comment list."""
-        issues_mixin.jira.issue_get_comments.return_value = []
+        issues_mixin.jira.get.return_value = []
 
         result = issues_mixin._get_issue_comments_if_needed("TEST-123", 10)
 
@@ -3490,7 +3481,7 @@ class TestIssuesMixin:
         result = issues_mixin._get_issue_comments_if_needed("TEST-123", 0)
 
         assert result == []
-        issues_mixin.jira.issue_get_comments.assert_not_called()
+        issues_mixin.jira.get.assert_not_called()
 
 
 class TestMoveIssue:

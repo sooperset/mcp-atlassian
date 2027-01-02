@@ -33,6 +33,9 @@ def test_cloud_comment_mention_survives_an_edit(jira_fetcher: JiraFetcher) -> No
     api.issue_get_comments.side_effect = lambda key: {
         "comments": [{"id": "9", "body": "See [~accountid:77:a-b]."}]
     }
+    api.get.return_value = {
+        "comments": [{"id": "9", "body": "See [~accountid:77:a-b]."}]
+    }
     api.user.return_value = {"displayName": "Lee_A_B"}
 
     issue = jira_fetcher.get_issue("OPS-7", fields="comment")
@@ -61,6 +64,7 @@ def test_cloud_adf_comment_keeps_code_mentions_and_visibility(
         "fields": {"comment": {}},
     }
     api.issue_get_comments.return_value = {"comments": [record]}
+    api.get.return_value = {"comments": [record]}
     jira_fetcher._post_api3 = Mock(return_value=record)
     jira_fetcher._put_api3 = Mock(return_value=record)
     issue = jira_fetcher.get_issue("OPS-7", fields="comment")
@@ -2104,6 +2108,7 @@ def test_stored_audience_in_issue_and_comment_results(
         "fields": {"comment": {}},
     }
     jira_fetcher.jira.issue_get_comments.return_value = {"comments": [record]}
+    jira_fetcher.jira.get.return_value = {"comments": [record]}
     if cloud:
         jira_fetcher._post_api3 = Mock(return_value=record)
         jira_fetcher._put_api3 = Mock(return_value=record)
