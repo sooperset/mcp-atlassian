@@ -571,16 +571,10 @@ class JiraChangelog(ApiModel, TimestampMixin):
                 item = JiraChangelogItem.from_api_response(item_data)
                 items.append(item)
 
-        # Process created date
-        created: datetime | None = None
-        created_data = data.get("created")
-        if created_data:
-            created = parse_date(created_data)
-
         return cls(
             id=changelog_id,
             author=author,
-            created=created,
+            created=parse_date(data.get("created")),
             items=items,
         )
 
