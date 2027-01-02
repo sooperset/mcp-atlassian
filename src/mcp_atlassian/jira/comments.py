@@ -38,7 +38,7 @@ from typing import Any
 from requests.exceptions import HTTPError
 
 from ..models.jira.adf import merge_adf_with_preserved_media
-from ..models.jira.comment import adf_comment_body, parse_comment_visibility
+from ..models.jira.comment import parse_comment_visibility
 from ..utils import parse_date
 from ..utils.urls import path_segment
 from .client import JiraClient
@@ -135,13 +135,6 @@ class CommentsMixin(JiraClient):
             raise ValueError(msg)
         return issue_key
 
-    def _comment_body(self, body: Any) -> str:
-        """Keep inline code in ADF comments out of the wiki converter."""
-        if not isinstance(body, dict):
-            return self._clean_text(body or "")
-
-        return adf_comment_body(body)
-
     def get_issue_comments(
         self, issue_key: str, limit: int = 50
     ) -> list[dict[str, Any]]:
@@ -176,7 +169,7 @@ class CommentsMixin(JiraClient):
                 processed_comment = {
                     "id": comment.get("id"),
                     "body": (
-                        adf_comment_body(body)
+                        self._body_to_markdown(body)
                         if isinstance(body, dict)
                         else clean_comment(body or "")
                     ),
@@ -561,7 +554,7 @@ class CommentsMixin(JiraClient):
 
             created_comment = {
                 "id": result.get("id"),
-                "body": self._comment_body(result.get("body")),
+                "body": self._body_to_markdown(result.get("body")),
                 "created": str(parse_date(result.get("created"))),
                 "author": result.get("author", {}).get("displayName", "Unknown"),
             }
@@ -777,7 +770,7 @@ class CommentsMixin(JiraClient):
 
             edited_comment = {
                 "id": result.get("id"),
-                "body": self._comment_body(result.get("body")),
+                "body": self._body_to_markdown(result.get("body")),
                 "updated": str(parse_date(result.get("updated"))),
                 "author": result.get("author", {}).get("displayName", "Unknown"),
             }
