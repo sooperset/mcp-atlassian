@@ -676,6 +676,13 @@ _GROWTH_CASES = {
     "md_paragraphs": ("conf_write", "'a\\n\\n' * k", 21800),
     "jira_fence_runs": ("jira_read", "'```' * k", 10500),
     "jira_unclosed_fences": ("jira_read", "'x```\\n' * k", 6500),
+    # A bare URL closed by a long run of unbalanced brackets: recounting the
+    # whole URL for every bracket trimmed was quadratic.
+    "jira_write_bare_url_closing_brackets": (
+        "jira_write",
+        "'http://a' + ')' * k",
+        20000,
+    ),
     "adf_open_brackets": ("adf_write", "'[' * k", 32768),
     "adf_open_display_mentions": ("adf_write", "'@[' * k", 16384),
     "adf_open_link_targets": ("adf_write", "'[a](' * k", 8192),

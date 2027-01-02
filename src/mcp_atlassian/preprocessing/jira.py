@@ -379,29 +379,47 @@ def _protect_markdown_autolinks(text: str, store: Callable[[str], str]) -> str:
 
 
 _BARE_URL = re.compile(r"https?://[^\s<>]+")
+# Sentence punctuation and Markdown emphasis markers that may trail a URL.
+_URL_TAIL_CHARS = ".,;:!?'\"*_"
 
 
 def _protect_bare_urls(text: str, store: Callable[[str], str]) -> str:
     """Store bare ``http(s)://`` URLs so escaping leaves them as written.
 
     A URL that ends a sentence keeps its punctuation outside the stored part,
-    and a closing bracket that has no opening one inside the URL is not part
-    of it either.
+    a closing bracket that has no opening one inside the URL is not part of
+    it either, and emphasis markers around a URL stay outside it so the
+    emphasis pass still converts them as it does without the protection.
     """
 
     def convert(match: re.Match[str]) -> str:
         url = match.group(0)
-        tail = ""
-        while url and (
-            url[-1] in ".,;:!?'\""
-            or (url[-1] == ")" and url.count(")") > url.count("("))
-            or (url[-1] == "]" and url.count("]") > url.count("["))
-        ):
-            tail = url[-1] + tail
-            url = url[:-1]
+        rest = ""
+        # A Markdown link label ends at "]("; the already stored target that
+        # follows is not part of the URL.
+        label_end = url.find("](")
+        if label_end != -1:
+            url, rest = url[:label_end], url[label_end:]
+        # Counted once and kept up to date as trailing brackets come off, so
+        # a long run of closing brackets is trimmed in linear time.
+        parens = url.count("(") - url.count(")")
+        brackets = url.count("[") - url.count("]")
+        end = len(url)
+        while end:
+            last = url[end - 1]
+            if last in _URL_TAIL_CHARS:
+                pass
+            elif last == ")" and parens < 0:
+                parens += 1
+            elif last == "]" and brackets < 0:
+                brackets += 1
+            else:
+                break
+            end -= 1
+        url, tail = url[:end], url[end:]
         if not url.startswith("http"):
             return match.group(0)
-        return store(url) + tail
+        return store(url) + tail + rest
 
     return _BARE_URL.sub(convert, text)
 

@@ -31,3 +31,31 @@ def test_bare_url_keeps_sentence_punctuation_outside(wiki: JiraPreprocessor) -> 
     url = "https://example.com/a_b_c"
     assert wiki.markdown_to_jira(f"See {url}.") == f"See {url}."
     assert wiki.markdown_to_jira(f"See ({url})") == f"See ({url})"
+
+
+@pytest.mark.parametrize(
+    ("markdown", "jira"),
+    [
+        ("**https://x.test/a**", "*https://x.test/a*"),
+        ("*https://x.test/a*", "_https://x.test/a_"),
+        ("__https://x.test/a__", "*https://x.test/a*"),
+        ("_https://x.test/a_", "_https://x.test/a_"),
+        ("***https://x.test/a***", "*https://x.test/a*"),
+        ("**_https://x.test/a_**", "*_https://x.test/a_*"),
+        ("**https://x.test/a_b**", "*https://x.test/a_b*"),
+        ("**https://x.test/a.**", "*https://x.test/a.*"),
+        ("**https://x.test/a**, ok", "*https://x.test/a*, ok"),
+        (
+            "**https://x.test/a** and *https://x.test/b*",
+            "*https://x.test/a* and _https://x.test/b_",
+        ),
+        (
+            "[**https://x.test/a**](https://x.test/b)",
+            "[*https://x.test/a*|https://x.test/b]",
+        ),
+    ],
+)
+def test_bare_url_keeps_emphasis(
+    wiki: JiraPreprocessor, markdown: str, jira: str
+) -> None:
+    assert wiki.markdown_to_jira(markdown) == jira
