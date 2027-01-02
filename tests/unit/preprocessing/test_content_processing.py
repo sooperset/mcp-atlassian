@@ -1166,6 +1166,110 @@ def test_separate_rowspans_keep_intervening_values_in_place() -> None:
     assert markdown.splitlines()[-1] == "|  | E |  | F |"
 
 
+def test_rowspan_padding_capped_for_large_colspan_in_narrow_table() -> None:
+    source = (
+        '<table><tr><td rowspan="0" colspan="1000">a</td></tr>'
+        + "<tr></tr>" * 1000
+        + "</table>"
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    lines = markdown.splitlines()
+    assert lines[-1] == "|  |"
+    assert len(markdown) < 20_000
+
+
+def test_rowspan_padding_capped_for_staircase_rows() -> None:
+    rows = "".join(f'<tr><td rowspan="0">{i}</td></tr>' for i in range(100))
+    source = f"<table>{rows}</table>"
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    lines = markdown.splitlines()
+    assert lines[-2:] == ["|  | 98 |", "|  | 99 |"]
+    assert len(markdown) < len(source)
+
+
+def test_rowspan_padding_uses_widest_row_across_row_groups() -> None:
+    source = (
+        "<table><thead><tr><th>A</th><th>B</th><th>C</th></tr></thead>"
+        '<tbody><tr><td>x</td><td rowspan="0" colspan="2">y</td></tr>'
+        "<tr></tr><tr><td>z</td></tr></tbody></table>"
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert markdown.splitlines()[-2:] == ["|  |  |  |", "| z |  |  |"]
+
+
+def test_rowspan_colspan_alignment_in_ordinary_table() -> None:
+    source = (
+        '<table><tr><th colspan="2">H</th><th>X</th></tr>'
+        '<tr><td rowspan="2" colspan="2">a</td><td>b</td></tr>'
+        "<tr><td>c</td></tr></table>"
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert markdown.splitlines()[-1] == "|  |  | c |"
+
+
+def test_rowspan_colspan_keep_columns_aligned() -> None:
+    source = (
+        "<table>"
+        '<tr><th colspan="3">Group</th><th>Value</th></tr>'
+        '<tr><td rowspan="2" colspan="3">g</td><td>v1</td></tr>'
+        "<tr><td>v2</td></tr>"
+        "</table>"
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert markdown.splitlines()[-1] == "|  |  |  | v2 |"
+
+
+def test_rowspan_padding_ignores_wider_nested_table() -> None:
+    inner = "<table><tr>" + "<td>x</td>" * 5 + "</tr></table>"
+    source = (
+        f'<table><tr><td rowspan="0" colspan="100">{inner}</td></tr><tr></tr></table>'
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert markdown.splitlines()[-1] == "|  |"
+
+
+@pytest.mark.parametrize("colspan", [5, 50])
+def test_rowspan_colspan_keeps_later_cells_aligned_for_wider_spans(
+    colspan: int,
+) -> None:
+    source = (
+        "<table>"
+        f'<tr><th colspan="{colspan}">Group</th><th>Value</th></tr>'
+        f'<tr><td rowspan="2" colspan="{colspan}">g</td><td>v1</td></tr>'
+        "<tr><td>v2</td></tr>"
+        "</table>"
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert markdown.splitlines()[-1] == "|" + "  |" * colspan + " v2 |"
+
+
+@pytest.mark.parametrize(
+    "first_row",
+    [
+        '<tr><td rowspan="0" colspan="1000">a</td></tr>',
+        '<tr><td rowspan="0" colspan="1000">a</td><td>b</td></tr>',
+    ],
+)
+def test_rowspan_padding_capped_for_large_colspan_with_body_cells(
+    first_row: str,
+) -> None:
+    source = f"<table>{first_row}" + "<tr><td>x</td></tr>" * 1000 + "</table>"
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert len(markdown) < 30_000
+
+
+def test_rowspan_trailing_padding_uses_colspan_grid_width() -> None:
+    source = (
+        "<table>"
+        '<tr><th colspan="3">Group</th><th>Value</th></tr>'
+        '<tr><td colspan="3">g1</td><td rowspan="2">v</td></tr>'
+        '<tr><td colspan="3">g2</td></tr>'
+        "</table>"
+    )
+    _, markdown = ConfluencePreprocessor("").process_html_content(source)
+    assert markdown.splitlines()[-1] == "| g2 | | |  |"
+
+
 class TestTaskLists:
     """Tests for GFM task list → ac:task-list conversion."""
 
