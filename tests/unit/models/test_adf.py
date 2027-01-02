@@ -754,6 +754,24 @@ class TestMarkdownToAdf:
         lang = cb.get("attrs", {}).get("language", "")
         assert lang == "" or lang is None or "language" not in cb.get("attrs", {})
 
+    @pytest.mark.parametrize(
+        ("opener", "body", "closer"),
+        [
+            ("````markdown", "```python\nprint('hi')\n```", "````"),
+            ("```markdown", "```python\nprint('hi')", "```` \t"),
+        ],
+    )
+    def test_code_block_keeps_literal_fences(
+        self, opener: str, body: str, closer: str
+    ) -> None:
+        result = markdown_to_adf(f"{opener}\n{body}\n{closer}\nAfter")
+        block, after = result["content"]
+        assert block["type"] == "codeBlock"
+        assert block["attrs"]["language"] == "markdown"
+        assert block["content"] == [{"type": "text", "text": body}]
+        assert after["type"] == "paragraph"
+        assert after["content"][0]["text"] == "After"
+
     # -- Lists --------------------------------------------------------------
 
     def test_bullet_list(self):
