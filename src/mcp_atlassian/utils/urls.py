@@ -202,11 +202,15 @@ def _embedded_ipv4(addr: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
     return None
 
 
-# Cloud metadata services outside the link-local range.
+# Cloud metadata and platform services outside the link-local range.
 _METADATA_ADDRESSES = frozenset(
     {
         ipaddress.ip_address("fd00:ec2::254"),  # AWS IMDS over IPv6
+        ipaddress.ip_address("fd00:ec2::23"),  # AWS EKS Pod Identity Agent
+        ipaddress.ip_address("fd20:ce::254"),  # Google Cloud metadata over IPv6
+        ipaddress.ip_address("fd00:42::42"),  # Scaleway metadata over IPv6
         ipaddress.ip_address("100.100.100.200"),  # Alibaba Cloud metadata
+        ipaddress.ip_address("168.63.129.16"),  # Azure WireServer (a public address)
     }
 )
 
@@ -237,6 +241,8 @@ def _is_blocked_ip(
         # ipaddress reports some multicast ranges (e.g. 224.0.0.1, ff0e::1)
         # as global; a guarded request never has a multicast destination.
         return True
+    if addr in _METADATA_ADDRESSES:
+        return True
     if addr.is_global:
         return False
     if not allow_private:
@@ -246,7 +252,6 @@ def _is_blocked_ip(
         or addr.is_link_local
         or addr.is_unspecified
         or addr.is_multicast
-        or addr in _METADATA_ADDRESSES
     )
 
 

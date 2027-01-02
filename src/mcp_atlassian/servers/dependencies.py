@@ -40,6 +40,7 @@ from mcp_atlassian.utils.proxy import get_proxy_settings_from_env
 from mcp_atlassian.utils.ssrf_adapter import (
     is_operator_trusted_url,
     is_trusted_for_origins,
+    redact_url_userinfo,
     url_origin,
 )
 from mcp_atlassian.utils.urls import validate_url_for_ssrf
@@ -699,7 +700,8 @@ def _create_and_validate(
             exc_info=True,
         )
         raise ValueError(
-            f"Invalid {auth_desc} {spec.name} token or configuration: {e}"
+            f"Invalid {auth_desc} {spec.name} token or configuration: "
+            f"{redact_url_userinfo(str(e))}"
         ) from e
 
 

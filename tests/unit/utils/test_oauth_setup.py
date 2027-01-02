@@ -3,7 +3,7 @@
 import io
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -301,12 +301,15 @@ class TestOAuthFlow:
                 result = run_oauth_flow(args)
 
                 assert result is True
-                mock_start_server.assert_called_once_with(8080)
+                assert mock_start_server.call_args_list == [
+                    call(8080),
+                    call(8080, "::1"),
+                ]
                 mocks["browser"].assert_called_once()
                 mock_config.exchange_code_for_tokens.assert_called_once_with(
                     "test-auth-code"
                 )
-                mock_httpd.shutdown.assert_called_once()
+                assert mock_httpd.shutdown.call_count == 2
 
     def test_run_oauth_flow_success_external_redirect(self):
         """Test successful OAuth flow with external redirect URI."""
@@ -434,7 +437,7 @@ class TestOAuthFlow:
 
                 result = run_oauth_flow(args)
                 assert result == expected_result
-                mock_httpd.shutdown.assert_called_once()
+                assert mock_httpd.shutdown.call_count == 2
 
 
 class TestInteractiveSetup(BaseAuthTest):

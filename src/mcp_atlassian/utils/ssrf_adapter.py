@@ -187,6 +187,11 @@ def redact_url_text(text: str) -> str:
     return _PATH_WITH_QUERY.sub(r"\1", text)
 
 
+def redact_url_userinfo(text: str) -> str:
+    """Remove the user info of every URL in free text, and keep the rest."""
+    return _URL_USERINFO.sub(r"\1", text)
+
+
 class _RedactUrlsFilter(logging.Filter):
     """Rewrite a log record's message with :func:`redact_url_text`.
 
@@ -447,10 +452,17 @@ class SsrfPinningAdapter(HTTPAdapter):
         adapter's validating pool.
         """
         url = request.url or ""
+        origin = url_origin(url)
         if self._credential_origins and not (
-            url_origin(url) in self._credential_origins
-            or _hostname_matches_allowlist(
-                (urlparse(url).hostname or "").lower(), _get_domain_allowlist() or []
+            origin is not None
+            and (
+                origin in self._credential_origins
+                or (
+                    origin[0] == "https"
+                    and _hostname_matches_allowlist(
+                        origin[1], _get_domain_allowlist() or []
+                    )
+                )
             )
         ):
             # Off-host request (absolute attachment link, redirect hop): send it
@@ -460,7 +472,7 @@ class SsrfPinningAdapter(HTTPAdapter):
             cert = None
         if proxies and not is_operator_trusted_url(url, self._trusted_origins):
             proxies = {}
-        if verify is False and url_origin(url) not in self._credential_origins:
+        if verify is False and origin not in self._credential_origins:
             # *_SSL_VERIFY=false is for this session's own service origin
             # (exact scheme, host and port). Other service URLs, other hosts
             # under MCP_ALLOWED_URL_DOMAINS, redirect hops and absolute links
@@ -594,9 +606,9 @@ def bind_credentials_to_host(
     such as a CDN) go out without ``Authorization``, ``Cookie``, the client
     certificate or the named custom headers. ``requests`` itself drops only
     ``Authorization`` on a cross-host redirect, and nothing on an initial
-    request to another host. Hosts under ``MCP_ALLOWED_URL_DOMAINS`` (a domain
-    and its subdomains) count as the service, so an operator can allow a known
-    alternate base URL.
+    request to another host. ``https`` hosts under ``MCP_ALLOWED_URL_DOMAINS`` (a
+    domain and its subdomains) count as the service, so an operator can allow a
+    known alternate base URL.
 
     Args:
         session: Session whose SSRF pinning adapters carry the credentials.

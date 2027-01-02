@@ -57,6 +57,7 @@ def test_session_refresh_without_rotation(
                 "refresh_token": "original",
             },
             timeout=(5, 20),
+            allow_redirects=False,
         )
 
 
