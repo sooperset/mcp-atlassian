@@ -674,6 +674,11 @@ _GROWTH_CASES = {
         256 * 256,
     ),
     "md_paragraphs": ("conf_write", "'a\\n\\n' * k", 21800),
+    "md_removed_elements": (
+        "conf_write",
+        "'<div>' + '<i>a</i><line-number></line-number>b' * k + '</div>'",
+        5000,
+    ),
     "jira_fence_runs": ("jira_read", "'```' * k", 10500),
     "jira_unclosed_fences": ("jira_read", "'x```\\n' * k", 6500),
     "adf_open_brackets": ("adf_write", "'[' * k", 32768),
@@ -802,19 +807,12 @@ def test_conversion_time_grows_linearly(
 
 def _stock_markdown_to_html(content: str) -> str:
     """``markdown_to_html`` with Python-Markdown's own ``getText``."""
-    import importlib.util
-
     from mcp_atlassian.preprocessing import confluence
 
-    spec = importlib.util.find_spec("md2conf.markdown")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    converter = confluence._MarkdownConverter()
     if confluence._MAGIC_LINK_RE is not None:
-        module._CONVERTER.inlinePatterns[
-            "magic-link"
-        ].compiled_re = confluence._MAGIC_LINK_RE
-    return str(module.markdown_to_html(content))
+        converter.inlinePatterns["magic-link"].compiled_re = confluence._MAGIC_LINK_RE
+    return str(converter.markdown_to_html(content))
 
 
 _LINK_TOKENS = [
@@ -1020,15 +1018,9 @@ def test_hooks_need_the_parameter_kinds_they_were_written_for() -> None:
 
 def _converter_hooks() -> dict[str, bool]:
     """Install the hooks on a fresh md2conf converter; report which took."""
-    import importlib.util
-
     from mcp_atlassian.preprocessing import confluence
 
-    spec = importlib.util.find_spec("md2conf.markdown")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    converter = module._CONVERTER
+    converter = confluence._MarkdownConverter()
     work = confluence._TextWork()
     confluence._use_linear_link_scans(converter, work)
     confluence._linear_fence_reassembly(converter)

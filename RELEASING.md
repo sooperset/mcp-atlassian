@@ -63,8 +63,6 @@ and review date. Revisit these assumptions when changing dependencies.
 - PyPAC passes `cache_dir=None` to tldextract. Its disk cache returns before
   acquiring a filelock. The Python 3.10 dev resolver also requires filelock
   below 4 through virtualenv, even though dev packages are excluded at audit.
-- The server uses md2conf for conversion. The orjson findings have no known
-  fixes. Check again before using md2conf's publishing API.
 - HTML conversion does not accept CSS selectors from callers.
 
 ## Reproduce a smoke failure

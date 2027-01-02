@@ -2,7 +2,6 @@
 
 import functools
 import html
-import importlib.util
 import inspect
 import logging
 import re
@@ -16,7 +15,6 @@ from typing import Any
 from urllib.parse import urlparse
 
 import markdown  # type: ignore[import-untyped]
-import md2conf.converter as md2conf_converter
 from bs4 import BeautifulSoup, NavigableString, Tag
 from markdown import (  # type: ignore[import-untyped]
     blockprocessors,
@@ -28,12 +26,17 @@ from md2conf.converter import (
     ConfluenceStorageFormatConverter,
     ConfluenceUserCollection,
     ConverterOptions,
+    ElementAction,
     attachment_name,
     elements_from_strings,
     elements_to_string,
+    heading_id_text,
 )
-from md2conf.csf import ParseError
+from md2conf.csf import AC_ATTR, ParseError
+from md2conf.markdown import PythonMarkdownHTMLConverter
 from md2conf.metadata import ConfluenceSiteMetadata
+from md2conf.slug import title_to_common_slug
+from md2conf.xml import element_to_text
 from pymdownx import magiclink  # type: ignore[import-untyped]
 
 from .base import BasePreprocessor
@@ -72,7 +75,7 @@ _MAGIC_LINK_RE = _linear_magic_link_re()
 def _has_parameters(function: Any, names: list[str]) -> bool:
     """Whether ``function`` takes exactly these positional parameters.
 
-    The hooks below replace Python-Markdown, pymdown-extensions and md2conf
+    The hooks below replace Python-Markdown and pymdown-extensions
     internals; each checks the shape it was written for and is not installed
     when an installed version differs.
     """
@@ -1042,72 +1045,48 @@ def _bound_inline_pass(converter: Any, work: _TextWork) -> None:
     inline._InlineProcessor__handleInline = handle_bounded
 
 
-def _linear_visit(self: Any, node: Any) -> None:
-    """``NodeVisitor.visit`` of md2conf, stepping from child to child.
+class _StorageFormatConverter(ConfluenceStorageFormatConverter):
+    """Preserve existing heading targets and avoid sibling scans on removal."""
 
-    md2conf reads and writes ``node[index]`` for every child, and lxml finds
-    a child by index by walking the siblings from the first one, so a
-    paragraph of many links or a page of many paragraphs took time in the
-    square of their number (40000 paragraphs, 120 KB: half a minute). This
-    visits the same children in the same order with the same actions. A
-    transform changes its element and the element's own children, never the
-    element's siblings, so the next child is known before the transform.
-    """
-    recurse, remove = _ELEMENT_ACTION.RECURSE, _ELEMENT_ACTION.REMOVE
-    count = len(node)
-    source = node[0] if count else None
-    index = 0
-    while index < count and source is not None:
-        following = source.getnext()
-        target = self.transform(source)
-        if target is recurse:
-            self.visit(source)
-            index += 1
-        elif target is remove:
-            # md2conf's remove_element, without its search for the index
-            if source.tail:
-                previous = source.getprevious()
-                if previous is not None:
-                    previous.tail = (previous.tail or "") + source.tail
-                else:
-                    node.text = (node.text or "") + source.tail
-            node.remove(source)
-            count -= 1
-        else:
-            target.tail = source.tail
-            source.tail = None
-            node.replace(source, target)
-            index += 1
-        source = following
+    def transform(self, child: Any) -> Any:
+        if self.options.heading_anchors and child.tag in (
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+        ):
+            # md2conf 0.6.7 changed generated IDs, but links can still use the
+            # previous spelling. Leave explicit {#id} targets alone.
+            suffix = child[-1].tail if len(child) else child.text
+            explicit, _ = heading_id_text(suffix or "")
+            title = element_to_text(child)
+            result = super().transform(child)
+            if explicit is None:
+                parameter = child.find(
+                    f"./{AC_ATTR('structured-macro')}[@{AC_ATTR('name')}='anchor']"
+                    f"/{AC_ATTR('parameter')}"
+                )
+                if parameter is not None:
+                    parameter.text = title_to_common_slug(title)
+            return result
 
-
-_ELEMENT_ACTION = getattr(md2conf_converter, "ElementAction", None)
-_NODE_VISITOR = getattr(md2conf_converter, "NodeVisitor", None)
+        result = super().transform(child)
+        # Move the tail before md2conf removes the node. Otherwise its
+        # parent.index(child) walks the siblings for each removed element.
+        if result is ElementAction.REMOVE and child.tail:
+            previous = child.getprevious()
+            if previous is not None:
+                previous.tail = (previous.tail or "") + child.tail
+            else:
+                parent = child.getparent()
+                parent.text = (parent.text or "") + child.tail
+            child.tail = None
+        return result
 
 
-def _storage_converter_class() -> type[ConfluenceStorageFormatConverter]:
-    """Return md2conf's converter with ``_linear_visit``, when it fits.
-
-    Returns md2conf's own class when the installed version visits in some
-    other way than the ``NodeVisitor.visit`` that ``_linear_visit`` follows.
-    """
-    actions = getattr(_ELEMENT_ACTION, "__members__", {})
-    if (
-        _NODE_VISITOR is None
-        or getattr(ConfluenceStorageFormatConverter, "visit", None)
-        is not getattr(_NODE_VISITOR, "visit", None)
-        or set(actions) != {"RECURSE", "REMOVE"}
-        or not _has_parameters(getattr(_NODE_VISITOR, "visit", None), ["self", "node"])
-    ):
-        return ConfluenceStorageFormatConverter
-    return type(
-        "_StorageFormatConverter",
-        (ConfluenceStorageFormatConverter,),
-        {"visit": _linear_visit},
-    )
-
-
-_STORAGE_CONVERTER = _storage_converter_class()
+_STORAGE_CONVERTER = _StorageFormatConverter
 
 # One HTML attribute: a name, then optionally a double-quoted, single-quoted
 # or unquoted value. Values may not contain ``<``.
@@ -1188,34 +1167,48 @@ def _self_close_void_tags(html_content: str) -> str:
         position = end
 
 
-def markdown_to_html(content: str) -> str:
-    """Convert Markdown like ``md2conf.converter.markdown_to_html``.
+class _MarkdownConverter(PythonMarkdownHTMLConverter):
+    """md2conf's converter without ``pymdownx.betterem``.
 
-    md2conf keeps one module-level Markdown converter that every call resets
-    and reuses: calls from two worker threads at once mixed their documents,
-    and a conversion that failed inside it left state behind that broke
-    every later one. Each call here runs a private copy of the
-    ``md2conf.markdown`` module, so it gets a converter of its own, built
-    with the settings of whichever md2conf version is installed.
+    md2conf 0.6.7 added that extension. It leaves ``**Note:**text`` as
+    literal asterisks, and it moves ``*`` and ``_`` into the delimiter
+    processor that ``_bound_delimiter_search`` meters. Before
+    Python-Markdown 3.11 a paragraph of under 1 KiB with bold words and an
+    unpaired ``~`` then ran out of work and lost all its formatting.
+    Without the extension, emphasis parses as it did with md2conf 0.6.3.
     """
-    spec = importlib.util.find_spec("md2conf.markdown")
-    if spec is None or spec.loader is None:
-        raise RuntimeError("md2conf.markdown is not importable")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+
+    def registerExtensions(  # noqa: N802
+        self, extensions: list[Any], configs: dict[str, Any]
+    ) -> "_MarkdownConverter":
+        kept = [name for name in extensions if name != "pymdownx.betterem"]
+        super().registerExtensions(kept, configs)
+        return self
+
+
+def markdown_to_html(content: str) -> str:
+    """Convert Markdown like ``md2conf.markdown.markdown_to_html``.
+
+    That function reuses one module-level converter: calls from two worker
+    threads at once mixed their documents, and a conversion that failed
+    inside it left state behind that broke every later one. Each call here
+    builds its own ``_MarkdownConverter``, so the hooks and their work
+    counters belong to one document only.
+    """
+    converter = _MarkdownConverter()
     if _MAGIC_LINK_RE is not None:
-        module._CONVERTER.inlinePatterns["magic-link"].compiled_re = _MAGIC_LINK_RE
+        converter.inlinePatterns["magic-link"].compiled_re = _MAGIC_LINK_RE
     work = _TextWork()
-    _use_linear_link_scans(module._CONVERTER, work)
-    _bound_delimiter_search(module._CONVERTER, work)
-    _end_footnote_scans(module._CONVERTER)
-    _linear_block_retests(module._CONVERTER)
-    _linear_parse_blocks(module._CONVERTER)
-    _limit_nesting(module._CONVERTER)
-    _linear_start_tags(module._CONVERTER)
-    _linear_fence_reassembly(module._CONVERTER)
-    _bound_inline_pass(module._CONVERTER, work)
-    return str(module.markdown_to_html(content))
+    _use_linear_link_scans(converter, work)
+    _bound_delimiter_search(converter, work)
+    _end_footnote_scans(converter)
+    _linear_block_retests(converter)
+    _linear_parse_blocks(converter)
+    _limit_nesting(converter)
+    _linear_start_tags(converter)
+    _linear_fence_reassembly(converter)
+    _bound_inline_pass(converter, work)
+    return str(converter.markdown_to_html(content))
 
 
 #: Python-Markdown, which md2conf builds the converter with, nests a list
