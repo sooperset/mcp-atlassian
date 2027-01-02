@@ -151,6 +151,16 @@ def test_roadmap_macro_fallback_on_non_object_source():
     assert _convert(macro) == "[roadmap macro]"
 
 
+def test_deeply_nested_roadmap_source_falls_back():
+    """json.loads raises RecursionError on deep nesting; keep the page readable."""
+    macro = (
+        '<ac:structured-macro ac:name="roadmap">'
+        f'<ac:parameter ac:name="source">{"[" * 100_000}</ac:parameter>'
+        "</ac:structured-macro>"
+    )
+    assert _convert(f"<p>a</p>{macro}<p>b</p>") == "a\n\n[roadmap macro]\n\nb"
+
+
 def test_roadmap_macro_html_output_unmodified():
     """HTML output keeps the original storage-format macro intact."""
     preprocessor = BasePreprocessor(base_url="https://confluence.example.com")

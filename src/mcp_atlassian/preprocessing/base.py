@@ -1039,7 +1039,7 @@ class BasePreprocessor:
                 data = json.loads(
                     urllib.parse.unquote(source.get_text() if source else "")
                 )
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if not isinstance(data, dict):
                 continue
