@@ -217,7 +217,9 @@ class _MarkdownConverter(MarkdownConverter):
         if not text:
             return "\n"
         start_attr = parent.get("start")
-        if start_attr and str(start_attr).isnumeric():
+        # CommonMark allows nine digits; a longer number would indent every
+        # line of the item by its own length.
+        if start_attr and re.fullmatch(r"[0-9]{1,9}", str(start_attr)):
             start = int(str(start_attr))
         else:
             start = 1
@@ -247,7 +249,8 @@ class _MarkdownConverter(MarkdownConverter):
 
     def convert_tr(self, el: Tag, text: str, parent_tags: set[str]) -> str:
         parent = el.parent
-        cells = el.find_all(["td", "th"])
+        # Cells of a table nested in this row are not columns of this row.
+        cells = el.find_all(["td", "th"], recursive=False)
         is_first_row = el.find_previous_sibling() is None
         is_headrow = all(cell.name == "th" for cell in cells) or (
             parent is not None
@@ -264,7 +267,7 @@ class _MarkdownConverter(MarkdownConverter):
         )
         overline = ""
         underline = ""
-        full_colspan = sum(self._column_width(cell) for cell in cells)
+        full_colspan = min(1000, sum(self._column_width(cell) for cell in cells))
         if (
             is_headrow or (is_head_row_missing and self.options["table_infer_header"])
         ) and is_first_row:

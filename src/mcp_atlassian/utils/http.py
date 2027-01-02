@@ -28,6 +28,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Generic, Protocol, TypeVar
+from urllib.parse import urlsplit, urlunsplit
 
 from requests import Session
 from requests.adapters import BaseAdapter, HTTPAdapter
@@ -1266,6 +1267,11 @@ def _track_pool_connections(pool: Any) -> Any:
     return pool
 
 
+def _without_userinfo(url: str) -> str:
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+
+
 def _wrap_adapter_default_timeout(adapter: BaseAdapter, timeout: float) -> None:
     if getattr(adapter, _DEFAULT_TIMEOUT_ATTR, False):
         return
@@ -1278,6 +1284,11 @@ def _wrap_adapter_default_timeout(adapter: BaseAdapter, timeout: float) -> None:
         if kwargs.get("timeout") is None:
             kwargs["timeout"] = timeout
         response = original_send(*args, **kwargs)
+        # ``raise_for_status`` quotes the response URL in its error text. The
+        # request has already turned user info in it into a header.
+        url = getattr(response, "url", None)
+        if isinstance(url, str) and "@" in url:
+            response.url = _without_userinfo(url)
         # A streamed final response is a download its caller reads and
         # limits; redirect bodies are read by requests and stay limited.
         if kwargs.get("stream") and not getattr(response, "is_redirect", False):

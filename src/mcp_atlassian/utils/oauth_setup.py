@@ -8,10 +8,12 @@ This module helps with the OAuth 2.0 (3LO) authorization flow for Atlassian Clou
 4. Saves the tokens securely for later use by MCP Atlassian
 """
 
+import errno
 import http.server
 import logging
 import os
 import secrets
+import socket
 import socketserver
 import sys
 import threading
@@ -38,6 +40,7 @@ expected_state: str | None = None
 # Interface the local callback server binds to. The browser reaches it through
 # the loopback redirect URI, so it must never listen on external interfaces.
 CALLBACK_BIND_HOST = "127.0.0.1"
+CALLBACK_BIND_HOST_IPV6 = "::1"
 
 
 def _state_matches(received: str | None) -> bool:
@@ -197,6 +200,32 @@ class CallbackHandler(http.server.BaseHTTPRequestHandler):
         return
 
 
+class _IPv6CallbackServer(socketserver.TCPServer):
+    address_family = socket.AF_INET6
+
+
+def _start_callback_servers(hostname: str, port: int) -> list[socketserver.TCPServer]:
+    """Listen on every loopback address the redirect host can resolve to.
+
+    Browsers may try ``::1`` first for ``localhost``. If only 127.0.0.1 were
+    held, another local account could listen there and receive the code.
+
+    Raises:
+        OSError: If one of the addresses is already in use.
+    """
+    servers = [start_callback_server(port)]
+    if hostname == "localhost":
+        try:
+            servers.append(start_callback_server(port, CALLBACK_BIND_HOST_IPV6))
+        except OSError as e:
+            if e.errno not in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+                servers[0].shutdown()
+                servers[0].server_close()
+                raise
+            # No IPv6 loopback on this machine, so nobody else can hold it.
+    return servers
+
+
 def start_callback_server(
     port: int, host: str = CALLBACK_BIND_HOST
 ) -> socketserver.TCPServer:
@@ -210,7 +239,8 @@ def start_callback_server(
         The running server.
     """
     handler = CallbackHandler
-    httpd = socketserver.TCPServer((host, port), handler)
+    server = _IPv6CallbackServer if ":" in host else socketserver.TCPServer
+    httpd = server((host, port), handler)
     server_thread = threading.Thread(target=httpd.serve_forever)
     server_thread.daemon = True
     server_thread.start()
@@ -278,12 +308,12 @@ def run_oauth_flow(args: OAuthSetupArgs) -> bool:
 
     # Start local callback server if using localhost
     hostname, port = parse_redirect_uri(args.redirect_uri)
-    httpd = None
+    servers: list[socketserver.TCPServer] = []
 
     if hostname in ["localhost", "127.0.0.1"]:
         logger.info(f"Starting local callback server on port {port}")
         try:
-            httpd = start_callback_server(port)
+            servers = _start_callback_servers(hostname, port)
         except OSError as e:
             logger.error(f"Failed to start callback server: {e}")
             logger.error(f"Make sure port {port} is available and not in use")
@@ -303,14 +333,14 @@ def run_oauth_flow(args: OAuthSetupArgs) -> bool:
 
     # Wait for the callback
     if not wait_for_callback():
-        if httpd:
+        for httpd in servers:
             httpd.shutdown()
         return False
 
     # Verify state to prevent CSRF attacks
     if authorization_state != state:
         logger.error("State mismatch! Possible CSRF attack.")
-        if httpd:
+        for httpd in servers:
             httpd.shutdown()
         return False
 
@@ -410,12 +440,12 @@ def run_oauth_flow(args: OAuthSetupArgs) -> bool:
         else:
             logger.error("Failed to obtain cloud ID!")
 
-        if httpd:
+        for httpd in servers:
             httpd.shutdown()
         return True
     else:
         logger.error("Failed to exchange authorization code for tokens")
-        if httpd:
+        for httpd in servers:
             httpd.shutdown()
         return False
 

@@ -101,18 +101,19 @@ def sanitize_jql_reserved_words(jql: str | None) -> str | None:
     # Use regex alternation so the engine consumes quoted strings before
     # attempting to match project patterns. This prevents modifying content
     # inside string literals and correctly handles quoted values within
-    # IN (...) clauses.
+    # IN (...) clauses. A quote or list that is never closed matches to the end
+    # of the text, so no later position scans the same text again.
     _pattern = re.compile(
         # group 1: double-quoted string — consume and skip
-        r"""("(?:[^"\\]|\\.)*")"""
+        r"""("(?:[^"\\]|\\.)*(?:"|\\?\Z))"""
         # group 2: single-quoted string — consume and skip
-        r"|('(?:[^'\\]|\\.)*')"
+        r"|('(?:[^'\\]|\\.)*(?:'|\\?\Z))"
         # groups 3,4: project =/!= VALUE
         r"|((?<![\w.-])project\s*(?:!=|=)\s*)(\w+(?:-\w+)*)"
-        # groups 5,6: project [NOT] IN (...)
+        # groups 5,6,7: project [NOT] IN (...)
         r"|((?<![\w.-])project\s+(?:NOT\s+)?IN\s*\()"
-        r"""((?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^)"'])*)\)""",
-        re.IGNORECASE,
+        r"""((?:"(?:[^"\\]|\\.)*(?:"|\\?\Z)|'(?:[^'\\]|\\.)*(?:'|\\?\Z)|[^)"'])*)(\)|\Z)""",
+        re.IGNORECASE | re.DOTALL,
     )
 
     def _replacer(m: re.Match[str]) -> str:
@@ -120,6 +121,8 @@ def sanitize_jql_reserved_words(jql: str | None) -> str | None:
             return m.group(0)
         if m.group(3):  # project = VALUE
             return m.group(3) + _quote_if_reserved(m.group(4))
+        if m.group(5) and not m.group(7):  # unclosed list: leave it to Jira
+            return m.group(0)
         if m.group(5):  # project [NOT] IN (...)
             return m.group(5) + _quote_in_list_values(m.group(6)) + ")"
         return m.group(0)  # pragma: no cover

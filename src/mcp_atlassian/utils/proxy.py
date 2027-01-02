@@ -24,7 +24,7 @@ except ImportError:  # pragma: no cover - exercised without the wpad extra
 
 from .env import is_env_truthy
 from .logging import log_config_param
-from .ssrf_adapter import _refuse_dot_segments
+from .ssrf_adapter import _refuse_dot_segments, redact_url_text
 
 DEFAULT_PROXY_WPAD_URL = "http://wpad/wpad.dat"
 PAC_ALLOWED_CONTENT_TYPES = (
@@ -98,7 +98,7 @@ def _load_pac_file(
         allowed_content_types=list(PAC_ALLOWED_CONTENT_TYPES),
     )
     if pac is None:
-        msg = f"Unable to fetch PAC file from {pac_url}"
+        msg = f"Unable to fetch PAC file from {redact_url_text(pac_url)}"
         raise ValueError(msg)
     return pac
 
@@ -203,13 +203,16 @@ def apply_proxy_configuration(
         )
         _validate_pac_for_target_url(pac=pac, target_url=target_url)
     except MalformedPacError as e:
-        msg = f"{service_name} PAC file at {pac_url} is malformed: {e}"
+        detail = redact_url_text(f"at {pac_url} is malformed: {e}")
+        msg = f"{service_name} PAC file {detail}"
         raise ValueError(msg) from e
     except ValueError as e:
-        msg = f"{service_name} WPAD/PAC configuration failed for {pac_url}: {e}"
+        detail = redact_url_text(f"{pac_url}: {e}")
+        msg = f"{service_name} WPAD/PAC configuration failed for {detail}"
         raise ValueError(msg) from e
     except Exception as e:  # pragma: no cover - defensive wrapper around pypac
-        msg = f"{service_name} WPAD/PAC configuration failed for {pac_url}: {e}"
+        detail = redact_url_text(f"{pac_url}: {e}")
+        msg = f"{service_name} WPAD/PAC configuration failed for {detail}"
         raise ValueError(msg) from e
 
     pac_session = _NoProxyAwarePACSession(pac=pac, no_proxy=config.no_proxy)

@@ -71,6 +71,25 @@ def _issue_reference(value: object) -> object:
 
 
 _REFERENCE_VERBS = ("set", "add", "edit")
+_PARENT_LINK_TYPE = "com.atlassian.jpo:jpo-custom-field-parent"
+_SPRINT_TYPE = "com.pyxis.greenhopper.jira:gh-sprint"
+
+
+def _custom_field_values(
+    fields: dict[str, Any], update: dict[str, Any]
+) -> Iterator[tuple[str, Any]]:
+    """Yield every custom field value a payload writes, by field ID."""
+    for name, value in fields.items():
+        if name.startswith("customfield_") and value is not None:
+            yield name, value
+    for name, operations in update.items():
+        if not name.startswith("customfield_"):
+            continue
+        for op in operations if isinstance(operations, list) else [operations]:
+            if isinstance(op, dict):
+                for verb in _REFERENCE_VERBS:
+                    if op.get(verb) is not None:
+                        yield name, op[verb]
 
 
 _BOARD_PROJECT_PAGES = 20
@@ -182,10 +201,19 @@ _CF_RE = re.compile(r"cf\[(\d+)\]", re.IGNORECASE)
 _JQL_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", " ": " "}
 
 
+def _jql_unescape(jql: str, i: int) -> tuple[str, int]:
+    """Return the character the JQL escape at ``i`` stands for, and its end."""
+    nxt = jql[i + 1]
+    if nxt == "u" and re.fullmatch(r"[0-9A-Fa-f]{4}", jql[i + 2 : i + 6]):
+        return chr(int(jql[i + 2 : i + 6], 16)), i + 6
+    return _JQL_ESCAPES.get(nxt, nxt), i + 2
+
+
 def _jql_tokens(jql: str) -> list[tuple[str, str]]:
     """Split JQL into ("str"|"word"|"op"|"punct", text) tokens, in one pass.
 
-    Quoted strings are unescaped as JQL does (``\\"``, ``\\uXXXX``, ...).
+    Quoted strings and bare words are unescaped as JQL does (``\\"``,
+    ``\\uXXXX``, ...), so a check sees the value Jira will see.
     """
     tokens: list[tuple[str, str]] = []
     i, n = 0, len(jql)
@@ -198,15 +226,8 @@ def _jql_tokens(jql: str) -> list[tuple[str, str]]:
             buf: list[str] = []
             while j < n and jql[j] != c:
                 if jql[j] == "\\" and j + 1 < n:
-                    nxt = jql[j + 1]
-                    if nxt == "u" and re.fullmatch(
-                        r"[0-9A-Fa-f]{4}", jql[j + 2 : j + 6]
-                    ):
-                        buf.append(chr(int(jql[j + 2 : j + 6], 16)))
-                        j += 6
-                        continue
-                    buf.append(_JQL_ESCAPES.get(nxt, nxt))
-                    j += 2
+                    char, j = _jql_unescape(jql, j)
+                    buf.append(char)
                     continue
                 buf.append(jql[j])
                 j += 1
@@ -223,14 +244,20 @@ def _jql_tokens(jql: str) -> list[tuple[str, str]]:
             i = j
         else:
             j = i
+            buf = []
             while (
                 j < n
                 and not jql[j].isspace()
                 and jql[j] not in "(),\"'"
                 and jql[j] not in _JQL_OPERATOR_CHARS
             ):
+                if jql[j] == "\\" and j + 1 < n:
+                    char, j = _jql_unescape(jql, j)
+                    buf.append(char)
+                    continue
+                buf.append(jql[j])
                 j += 1
-            tokens.append(("word", jql[i:j]))
+            tokens.append(("word", "".join(buf)))
             i = j
     return tokens
 
@@ -515,6 +542,9 @@ class ScopeMixin(JiraClient):
         ``fields.project`` and a ``project`` operation name the project the
         issue belongs to, so that project must be allowed as well.
 
+        A Parent Link or Sprint custom field is found by its type in the field
+        metadata and checked like ``parent`` and ``jira_add_issues_to_sprint``.
+
         Args:
             fields: The ``fields`` payload sent to Jira.
             update: The ``update`` payload sent to Jira, if any.
@@ -552,9 +582,33 @@ class ScopeMixin(JiraClient):
                             for side in ("inwardIssue", "outwardIssue")
                             if side in value
                         )
+        for name, value in _custom_field_values(fields, update):
+            if name == epic_link:  # checked above
+                continue
+            custom_type = self._custom_field_type(name)
+            if custom_type == _PARENT_LINK_TYPE:
+                refs.append(_issue_reference(value))
+            elif custom_type == _SPRINT_TYPE:
+                for item in value if isinstance(value, list) else [value]:
+                    sprint = item.get("id") if isinstance(item, dict) else item
+                    if sprint is not None and sprint != "":
+                        self.ensure_sprint_allowed(sprint)
         for ref in refs:
             if ref is not None:
                 self.ensure_issue_allowed(ref)
+
+    def _custom_field_type(self, field_id: str) -> str | None:
+        """Return the app type of a custom field, such as the Sprint type.
+
+        Raises when the field metadata cannot be read: the field could be a
+        reference, so the write is refused rather than sent unchecked.
+        """
+        fields = self.get_fields(raise_errors=True)  # type: ignore[attr-defined]
+        for field in fields:
+            if isinstance(field, dict) and field.get("id") == field_id:
+                custom = (field.get("schema") or {}).get("custom")
+                return custom if isinstance(custom, str) else None
+        return None
 
     def _ensure_project_value_allowed(self, value: object) -> None:
         """Check a ``project`` field value given as a key, ID or dict.

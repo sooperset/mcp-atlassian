@@ -14,6 +14,7 @@ from requests.exceptions import HTTPError
 
 from mcp_atlassian.exceptions import MCPAtlassianAuthenticationError
 from mcp_atlassian.utils.http import ResponseTooLargeError
+from mcp_atlassian.utils.ssrf_adapter import redact_url_userinfo
 from mcp_atlassian.utils.toolsets import TOOLSET_TAG_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -174,7 +175,7 @@ def handle_tool_errors(func: F) -> F:
         except ToolError:
             raise
         except Exception as e:
-            detail = _format_exception_detail(e)
+            detail = redact_url_userinfo(_format_exception_detail(e))
             logger.error(f"Error in tool '{tool_name}': {detail}", exc_info=True)
             message = f"Error calling tool '{tool_name}': {detail}"
             raise ToolError(message) from e

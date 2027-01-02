@@ -31,6 +31,36 @@ logger = logging.getLogger("mcp-atlassian.oauth")
 _TOKEN_ERROR_FIELD_MAX_LENGTH = 200
 
 
+def _post_token_request(url: str, payload: dict[str, Any]) -> requests.Response:
+    """POST to a token endpoint without following redirects.
+
+    The body carries the client secret and the code or refresh token, and the
+    answer is trusted as the new token. A redirect would hand both to whatever
+    address the response names, past the checks the API sessions make.
+
+    Args:
+        url: The configured token endpoint.
+        payload: The form fields to send.
+
+    Returns:
+        The token endpoint's own response.
+
+    Raises:
+        ValueError: If the endpoint answers with a redirect.
+    """
+    response = requests.post(
+        url, data=payload, timeout=HTTP_TIMEOUT, allow_redirects=False
+    )
+    if response.status_code in range(300, 400):
+        msg = (
+            f"The OAuth token endpoint answered with a redirect "
+            f"({response.status_code}), which is not followed. Set the service URL "
+            "to the address the instance is served from."
+        )
+        raise ValueError(msg)
+    return response
+
+
 def _describe_token_error(response: requests.Response) -> str:
     """Summarize a failed token endpoint response without logging its body.
 
@@ -296,7 +326,7 @@ class OAuthConfig:
             logger.info(f"Exchanging authorization code for tokens at {token_endpoint}")
             logger.debug("Sending token exchange request")
 
-            response = requests.post(token_endpoint, data=payload, timeout=HTTP_TIMEOUT)
+            response = _post_token_request(token_endpoint, payload)
 
             # Log more details about the response
             logger.debug(f"Token exchange response status: {response.status_code}")
@@ -443,7 +473,7 @@ class OAuthConfig:
             }
 
             logger.debug(f"Refreshing access token at {self.token_url}...")
-            response = requests.post(self.token_url, data=payload, timeout=HTTP_TIMEOUT)
+            response = _post_token_request(self.token_url, payload)
             response.raise_for_status()
 
             # Parse the response
