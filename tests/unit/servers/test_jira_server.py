@@ -3282,6 +3282,33 @@ async def test_transition_issue_still_accepts_numeric_id(
 
 
 @pytest.mark.anyio
+async def test_ambiguous_transition_does_not_change_issue(
+    jira_client, mock_jira_fetcher
+):
+    """Both write tools should let the caller retry with an explicit ID."""
+    mock_jira_fetcher.get_available_transitions.return_value = [
+        {"id": "31", "name": "Done"},
+        {"id": "41", "name": "Done"},
+    ]
+    mock_jira_fetcher.transition_issue.return_value = None
+
+    with pytest.raises(ToolError, match=r"ambiguous.*31.*41"):
+        await jira_client.call_tool(
+            "jira_transition_issue",
+            {"issue_key": "TEST-123", "transition_id": "Done"},
+        )
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {"issue_key": "TEST-123", "transition": "Done"},
+    )
+    result = json.loads(response.content[0].text)
+    assert result["operations_performed"] == []
+    assert "ambiguous" in result["operations_failed"][0]
+    mock_jira_fetcher.transition_issue.assert_not_called()
+
+
+@pytest.mark.anyio
 async def test_transition_issue_unknown_name_raises_with_options(
     jira_client, mock_jira_fetcher
 ):
