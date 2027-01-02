@@ -81,6 +81,54 @@ jobs:
           enable-cache: false
       - run: uv run --frozen python scripts/smoke_release.py
 
+  wheel:
+    name: Fresh install from wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          version: '0.13.10'
+          enable-cache: false
+      # Resolve runtime dependencies as uvx does, independently of uv.lock.
+      - name: Discover a Jira tool through the installed command
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP"
+          uv venv --python 3.12 server
+          uv pip install --python server/bin/python dist/*.whl
+          server/bin/python -I - <<'PY'
+          import asyncio
+
+          from fastmcp import Client
+          from fastmcp.client.transports import StdioTransport
+
+          async def check():
+              transport = StdioTransport(
+                  command="server/bin/mcp-atlassian",
+                  args=[],
+                  env={
+                      "JIRA_URL": "http://127.0.0.1",
+                      "JIRA_PERSONAL_TOKEN": "fixture",
+                      "ENABLED_TOOLS": "jira_get_issue",
+                      "FASTMCP_CHECK_FOR_UPDATES": "off",
+                  },
+              )
+              async with asyncio.timeout(30), Client(transport) as client:
+                  names = [tool.name for tool in await client.list_tools()]
+                  print("Discovered tools", names)
+                  assert names == ["jira_get_issue"], names
+
+          asyncio.run(check())
+          PY
+
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 20

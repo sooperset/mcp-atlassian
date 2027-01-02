@@ -17,9 +17,8 @@ def _jobs(workflow: str) -> dict[str, Any]:
 
 
 def test_publishers_require_the_same_gate() -> None:
-    assert {"main-ci", "unit", "smoke", "docker", "audit"} <= _jobs(
-        "release-gate"
-    ).keys()
+    required = {"main-ci", "unit", "smoke", "wheel", "docker", "audit"}
+    assert required <= _jobs("release-gate").keys()
     for workflow, job in (
         ("publish", "pypi-publish"),
         ("docker-publish", "build-and-push"),

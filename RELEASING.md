@@ -38,6 +38,9 @@ checked commit using its own publishing permissions. Pull requests to
   classifiers, entry points, versions, expected source files and forbidden
   filenames. On tags it also compares the package version with the tag.
   It installs the wheel with locked runtime dependencies in a fresh environment.
+- `wheel` installs the wheel without the lockfile or development dependencies.
+  It uses FastMCP to check that the installed command advertises only
+  `jira_get_issue` when that tool is selected. No Jira instance is needed.
 - `docker` builds a local image with a test version, checks that the entry
   point reports it and verifies read-only tool discovery over stdio with
   container networking disabled.
