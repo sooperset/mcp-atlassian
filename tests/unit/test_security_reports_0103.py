@@ -1,6 +1,7 @@
 """Regression tests for privately reported boundary gaps."""
 
 import contextlib
+import errno
 import http.server
 import ipaddress
 import socket
@@ -137,6 +138,7 @@ def test_jql_bare_words_are_unescaped(jql: str, word: str) -> None:
         'project in ("' * 20000,
         "'\\" * 40000,
     ],
+    ids=["double-quote", "list", "quoted-list", "single-quote"],
 )
 def test_unterminated_jql_is_returned_unchanged_in_linear_time(jql: str) -> None:
     start = time.perf_counter()
@@ -246,8 +248,9 @@ def test_localhost_callback_also_holds_the_ipv6_loopback() -> None:
         squatter = socket.create_server(("::1", port), family=socket.AF_INET6)
     except OSError:
         pytest.skip("no IPv6 loopback")
-    with squatter, pytest.raises(OSError, match="in use"):
+    with squatter, pytest.raises(OSError) as error:
         oauth_setup._start_callback_servers("localhost", port)
+    assert error.value.errno == errno.EADDRINUSE
     servers = oauth_setup._start_callback_servers("localhost", port)
     try:
         assert [s.server_address[0] for s in servers] == ["127.0.0.1", "::1"]
@@ -259,7 +262,7 @@ def test_localhost_callback_also_holds_the_ipv6_loopback() -> None:
 
 def test_callback_works_without_ipv6() -> None:
     first = MagicMock()
-    error = OSError(99, "no address")
+    error = OSError(errno.EADDRNOTAVAIL, "no address")
     with patch.object(oauth_setup, "start_callback_server", side_effect=[first, error]):
         assert oauth_setup._start_callback_servers("localhost", 1) == [first]
 
