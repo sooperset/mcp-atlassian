@@ -1,6 +1,7 @@
 """Tests for the Jira Metrics mixin."""
 
 from datetime import datetime, timezone
+from unittest.mock import call
 
 import pytest
 
@@ -101,6 +102,7 @@ class TestMetricsMixin:
                 "status": {"name": "In Progress"},
             },
             "changelog": {
+                "total": 1 if metrics_mixin.config.is_cloud else 2,
                 "histories": [
                     {
                         "id": "1001",
@@ -124,8 +126,75 @@ class TestMetricsMixin:
         assert isinstance(result, IssueDatesResponse)
         assert result.issue_key == "TEST-123"
         assert result.current_status == "In Progress"
-        assert len(result.status_changes) >= 1
         # Should have the transition from Open to In Progress
+        assert len(result.status_changes) >= 1
+        metrics_mixin.jira.get_issue_changelog.assert_not_called()
+
+    def test_cloud_status_times_use_the_full_changelog(
+        self, metrics_mixin: MetricsMixin
+    ) -> None:
+        metrics_mixin.config.url = "https://example.atlassian.net"
+        started = {
+            "created": "2023-01-01T01:00:00.000+0000",
+            "items": [
+                {"field": "status", "fromString": "Open", "toString": "In Progress"}
+            ],
+        }
+        finished = {
+            "created": "2023-01-01T03:00:00.000+0000",
+            "items": [
+                {"field": "status", "fromString": "In Progress", "toString": "Done"}
+            ],
+        }
+        metrics_mixin.jira.get_issue.return_value = {
+            "fields": {"created": "2023-01-01T00:00:00.000+0000"},
+            "changelog": {"total": 2, "histories": [finished]},
+        }
+        metrics_mixin.jira.get_issue_changelog.side_effect = [
+            {"startAt": 0, "values": [started], "isLast": False},
+            {"startAt": 1, "values": [finished], "isLast": True},
+        ]
+
+        result = metrics_mixin.get_issue_dates("TEST-123")
+
+        assert [change.status for change in result.status_changes] == [
+            "Open",
+            "In Progress",
+            "Done",
+        ]
+        assert {s.status: s.total_duration_minutes for s in result.status_summary} == {
+            "Open": 60,
+            "In Progress": 120,
+            "Done": 0,
+        }
+        assert metrics_mixin.jira.get_issue_changelog.call_args_list == [
+            call("TEST-123", start=0, limit=2),
+            call("TEST-123", start=1, limit=1),
+        ]
+
+    @pytest.mark.parametrize(
+        "second_page",
+        [
+            {"startAt": 1, "values": []},
+            {"startAt": 0, "values": [{"id": "1"}]},
+            {"values": [{"id": "1"}]},
+            {"startAt": 1, "values": [None]},
+        ],
+    )
+    def test_cloud_incomplete_history_does_not_produce_status_times(
+        self, metrics_mixin: MetricsMixin, second_page: dict
+    ) -> None:
+        metrics_mixin.config.url = "https://example.atlassian.net"
+        metrics_mixin.jira.get_issue.return_value = {
+            "changelog": {"total": 2, "histories": []},
+        }
+        metrics_mixin.jira.get_issue_changelog.side_effect = [
+            {"startAt": 0, "values": [{"id": "1"}]},
+            second_page,
+        ]
+
+        with pytest.raises(ValueError, match="changelog"):
+            metrics_mixin.get_issue_dates("TEST-123", include_status_changes=False)
 
     def test_get_issue_dates_excludes_optional_fields(
         self, metrics_mixin: MetricsMixin

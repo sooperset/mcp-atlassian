@@ -14,7 +14,7 @@ from ..models.jira.metrics import (
 )
 from ..utils import parse_date
 from ..utils.urls import path_segment
-from .client import JiraClient
+from .client import MAX_PAGED_REQUESTS, JiraClient
 from .protocols import IssueOperationsProto
 
 logger = logging.getLogger("mcp-jira")
@@ -119,6 +119,13 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
                 changelog_data = issue.get("changelog", {})
                 if changelog_data:
                     histories = changelog_data.get("histories", [])
+                    total = changelog_data.get("total")
+                    if (
+                        self.config.is_cloud
+                        and isinstance(total, int)
+                        and total > len(histories)
+                    ):
+                        histories = self._cloud_issue_histories(issue_key, total)
                     changelogs = [JiraChangelog.from_api_response(h) for h in histories]
 
                     # The summary is built from the transitions, so parse them
@@ -203,6 +210,36 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
             success_count=len(issues),
             error_count=len(errors),
             errors=errors,
+        )
+
+    def _cloud_issue_histories(
+        self, issue_key: str, total: int
+    ) -> list[dict[str, Any]]:
+        # expand=changelog returns the newest entries. Read from the oldest
+        # so the first transition really starts at the issue's initial status.
+        histories: list[dict[str, Any]] = []
+        for _ in range(MAX_PAGED_REQUESTS):
+            start = len(histories)
+            page = self.jira.get_issue_changelog(
+                path_segment(issue_key), start=start, limit=min(100, total - start)
+            )
+            if not isinstance(page, dict) or page.get("startAt", 0) != start:
+                break
+            values = page.get("values")
+            if (
+                not isinstance(values, list)
+                or not values
+                or not all(isinstance(h, dict) for h in values)
+            ):
+                break
+            histories.extend(values)
+            if len(histories) >= total:
+                return histories[:total]
+            if page.get("isLast") is True:
+                break
+
+        raise ValueError(
+            f"Incomplete changelog for {issue_key}: read {len(histories)} of {total} entries"
         )
 
     def _parse_changelog_to_status_changes(
