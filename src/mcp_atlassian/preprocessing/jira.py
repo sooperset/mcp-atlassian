@@ -1016,7 +1016,7 @@ class JiraPreprocessor(BasePreprocessor):
         # Markdown link targets, e.g. from smart links, keep their URL as written.
         output = _extract_blocks(
             output,
-            r"(?<=\]\()https?://[^\s)]+(?=\))",
+            r"(?<=\]\()https?://[^\s()]+(?=\))",
             lambda m: m[0],
             urls,
             "WIKIURL",
