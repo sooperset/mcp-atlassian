@@ -720,19 +720,22 @@ class IssuesMixin(
                     "Provide issue_type like 'Task', 'Story', or 'Bug'."
                 )
 
-            # Handle Epic and Subtask issue type names across different languages
-            actual_issue_id = None
-            if self._is_epic_issue_type(issue_type) and issue_type.lower() == "epic":
+            # An all-digit issue type is the type id; anything else is a name.
+            # Epic and Subtask names are mapped to the localized type id.
+            issuetype: dict[str, str] = {"name": issue_type}
+            if issue_type.isascii() and issue_type.isdigit():
+                issuetype = {"id": issue_type}
+            elif self._is_epic_issue_type(issue_type) and issue_type.lower() == "epic":
                 # If the user provided "Epic" but we need to find the localized name
                 epic_type_id = self._find_epic_issue_type_id(project_key)
                 if epic_type_id:
-                    actual_issue_id = epic_type_id
+                    issuetype = {"id": epic_type_id, "name": issue_type}
                     logger.info(f"Using localized Epic issue type id: {epic_type_id}")
             elif self._normalize_issue_type_name(issue_type) == "subtask":
                 # If the user provided "Subtask" but we need to find the localized name
                 subtask_type_id = self._find_subtask_issue_type_id(project_key)
                 if subtask_type_id:
-                    actual_issue_id = subtask_type_id
+                    issuetype = {"id": subtask_type_id, "name": issue_type}
                     logger.info(
                         f"Using localized Subtask issue type id: {subtask_type_id}"
                     )
@@ -741,9 +744,7 @@ class IssuesMixin(
             fields: dict[str, Any] = {
                 "project": {"key": project_key},
                 "summary": summary,
-                "issuetype": {"name": issue_type}
-                if actual_issue_id is None
-                else {"id": actual_issue_id, "name": issue_type},
+                "issuetype": issuetype,
             }
 
             # Add description if provided (convert from Markdown to Jira format)
@@ -950,13 +951,14 @@ class IssuesMixin(
 
     def _find_subtask_issue_type_id(self, project_key: str) -> str | None:
         """
-        Find the best matching subtask issue type id for a project.
+        Find the sub-task issue type id for a project, if it is unambiguous.
 
         Args:
             project_key: The project key
 
         Returns:
-            The best matching subtask issue type id if found, None otherwise
+            The id of a sub-task type named like "Sub-task", else the id of the
+            only sub-task type of the project, else None
         """
         try:
             issue_types = self.get_project_issue_types(project_key)
@@ -971,10 +973,10 @@ class IssuesMixin(
                 ):
                     return issue_type.get("id")
 
-            # Final fallback: first available subtask-capable issue type.
-            for issue_type in issue_types:
-                if issue_type.get("subtask", False):
-                    return issue_type.get("id")
+            # Several sub-task types: do not guess, Jira gets the name as is.
+            subtask_types = [t for t in issue_types if t.get("subtask", False)]
+            if len(subtask_types) == 1:
+                return subtask_types[0].get("id")
             return None
         except Exception as e:
             logger.warning(f"Could not get issue types for project {project_key}: {e}")
