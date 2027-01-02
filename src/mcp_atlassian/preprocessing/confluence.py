@@ -1,5 +1,6 @@
 """Confluence-specific text preprocessing module."""
 
+import bisect
 import functools
 import html
 import importlib.util
@@ -1260,6 +1261,23 @@ def _leading_indent(line: str) -> tuple[int, int]:
     return _indent_width(line[:index]), index
 
 
+def _content_column(line: str, item: re.Match[str]) -> int:
+    """Column where a list item's content starts, as CommonMark counts it.
+
+    That is the marker plus the spaces after it, or the marker plus one
+    space when the item is empty or followed by five or more spaces (the
+    rest is then indented code).
+    """
+    column = _indent_width(item.group("indent")) + len(item.group("marker"))
+    rest = line[item.end("marker") :]
+    if not rest.strip():
+        return column + 1
+    start = column
+    for char in rest[: len(rest) - len(rest.lstrip(" \t"))]:
+        column += _MD_TAB_WIDTH - (column % _MD_TAB_WIDTH) if char == "\t" else 1
+    return start + 1 if column - start > _MD_NEST_INDENT else column
+
+
 def _fence_open(line: str, *, list_open: bool) -> tuple[str, int] | None:
     """Return the fence character and length when ``line`` opens a fence."""
     match = _FENCE_LINE.match(line)
@@ -1311,13 +1329,20 @@ def normalize_markdown_list_indentation(content: str) -> str:
     result: list[str] = []
     fence_char: str | None = None
     fence_len = 0
+    fence_shift = 0
+    # Content column of the item holding the open fence, or -1 outside lists.
+    fence_content = -1
 
     list_original: list[str] = []
     list_rewritten: list[str] = []
     list_open = False
     list_needs_rewrite = False
-    # (original indent, rewritten indent) of each open list level.
-    stack: list[tuple[int, int]] = []
+    # (original indent, rewritten indent, original content column) of each
+    # open list level. The rewritten content column is always the rewritten
+    # indent plus 4, which is where Python-Markdown expects item content.
+    stack: list[tuple[int, int, int]] = []
+    after_blank = False
+    in_item_code = False
 
     def flush_list() -> None:
         nonlocal list_open, list_needs_rewrite, stack
@@ -1333,25 +1358,97 @@ def normalize_markdown_list_indentation(content: str) -> str:
         list_original.append(original)
         list_rewritten.append(rewritten)
 
+    def find_owner(indent: int) -> int | None:
+        """Index of the deepest open item whose content ``indent`` reaches.
+
+        Item indents increase down the stack and content starts 2 to 14
+        columns after the indent, so a binary search leaves few to check.
+        """
+        deepest = bisect.bisect_right(stack, indent - 2, key=lambda lv: lv[0])
+        return next(
+            (i for i in range(deepest - 1, -1, -1) if indent >= stack[i][2]), None
+        )
+
+    def shift_line(raw: str, line: str, ending: str, shift: int) -> str:
+        """Move a non-blank line right by ``shift`` columns."""
+        if not shift or not line.strip():
+            return raw
+        return _rewrite_indent(line, _leading_indent(line)[0] + shift, ending)
+
+    def emit_in_item(raw: str, line: str, ending: str, indent: int, owner: int) -> None:
+        """Keep the line's offset from its item's content column.
+
+        Python-Markdown expects item content 4 columns past the rewritten
+        item indent, so a paragraph or indented code block there stays in
+        that item instead of dropping to its parent.
+        """
+        _, new_item, orig_content = stack[owner]
+        shifted = indent - orig_content + new_item + _MD_NEST_INDENT
+        emit_list_line(
+            raw, raw if shifted == indent else _rewrite_indent(line, shifted, ending)
+        )
+
     for raw in lines:
         line, ending = _split_line_ending(raw)
+        follows_blank, after_blank = after_blank, not line.strip()
 
+        if (
+            fence_char is not None
+            and line.strip()
+            and _leading_indent(line)[0] < fence_content
+        ):
+            # Leaving the item ends its fence even without a closing line.
+            fence_char = None
         if fence_char is not None:
             if list_open:
-                emit_list_line(raw, raw)
+                emit_list_line(raw, shift_line(raw, line, ending, fence_shift))
             else:
                 result.append(raw)
-            if _fence_close(line, fence_char, fence_len):
+            # In an item, a delimiter 4 or more columns past the content is
+            # code text, not the closing fence.
+            if _fence_close(line, fence_char, fence_len) and (
+                fence_content < 0
+                or _leading_indent(line)[0] - fence_content < _MD_NEST_INDENT
+            ):
                 fence_char = None
                 fence_len = 0
             continue
 
+        indent, _ = _leading_indent(line)
+        owner = find_owner(indent) if list_open and line.strip() else None
+        if line.strip():
+            # Indented code in an item starts after a blank line and runs on
+            # through blank lines. Its lines are text, never list items or
+            # fences, even when they look like them.
+            if (
+                owner is not None
+                and indent >= stack[owner][2] + _MD_NEST_INDENT
+                and (follows_blank or in_item_code)
+            ):
+                in_item_code = True
+                del stack[owner + 1 :]
+                emit_in_item(raw, line, ending, indent, owner)
+                continue
+            if in_item_code and list_open:
+                # Python-Markdown ends indented code only at a blank line.
+                list_rewritten.append(ending or "\n")
+                follows_blank = True
+            in_item_code = False
+
         opened = _fence_open(line, list_open=list_open)
         if opened is not None:
             fence_char, fence_len = opened
-            if list_open:
-                emit_list_line(raw, raw)
+            # A fence left of every open item's content closes the list.
+            if owner is not None:
+                # The fence moves with its item's content column; its lines
+                # keep their indentation relative to the opening fence.
+                del stack[owner + 1 :]
+                _, new_item, orig_content = stack[owner]
+                fence_shift = new_item + _MD_NEST_INDENT - orig_content
+                fence_content = orig_content
+                emit_list_line(raw, shift_line(raw, line, ending, fence_shift))
             else:
+                fence_shift, fence_content = 0, -1
                 flush_list()
                 result.append(raw)
             continue
@@ -1366,12 +1463,13 @@ def normalize_markdown_list_indentation(content: str) -> str:
         item = _LIST_ITEM.match(line)
         if item is not None:
             item_indent = _indent_width(item.group("indent"))
+            content_col = _content_column(line, item)
             if not list_open:
                 if item_indent >= _MD_NEST_INDENT:
                     result.append(raw)
                     continue
                 list_open = True
-                stack = [(item_indent, 0)]
+                stack = [(item_indent, 0, content_col)]
                 new_indent = 0
             else:
                 while stack:
@@ -1382,16 +1480,22 @@ def normalize_markdown_list_indentation(content: str) -> str:
                         break
                     stack.pop()
                 if not stack:
-                    stack = [(item_indent, 0)]
+                    stack = [(item_indent, 0, content_col)]
                     new_indent = 0
                 elif item_indent >= stack[-1][0] + _MD_NEST_STEP:
                     new_indent = stack[-1][1] + _MD_NEST_INDENT
-                    stack.append((item_indent, new_indent))
+                    stack.append((item_indent, new_indent, content_col))
                 else:
                     new_indent = stack[-1][1]
-                    stack[-1] = (item_indent, new_indent)
+                    stack[-1] = (item_indent, new_indent, content_col)
             if item_indent % _MD_NEST_INDENT != 0:
                 list_needs_rewrite = True
+            # An item can start with a fence: ``- ~~~python``.
+            opened = _fence_open(line[item.end("marker") :].lstrip(), list_open=True)
+            if opened is not None:
+                fence_char, fence_len = opened
+                fence_shift = new_indent + _MD_NEST_INDENT - content_col
+                fence_content = content_col
             rewritten = (
                 raw
                 if new_indent == item_indent
@@ -1400,20 +1504,17 @@ def normalize_markdown_list_indentation(content: str) -> str:
             emit_list_line(raw, rewritten)
             continue
 
-        indent, _ = _leading_indent(line)
         if list_open and indent > 0:
-            orig_item, new_item = stack[-1]
-            if indent >= orig_item:
-                shifted = indent + (new_item - orig_item)
-                rewritten = (
-                    raw
-                    if shifted == indent
-                    else _rewrite_indent(line, max(shifted, 0), ending)
-                )
-                emit_list_line(raw, rewritten)
+            if owner is not None:
+                if follows_blank:
+                    # After a blank line this content closes the deeper items.
+                    # Without one it is a lazy continuation and they stay open.
+                    del stack[owner + 1 :]
+                emit_in_item(raw, line, ending, indent, owner)
                 continue
-            emit_list_line(raw, raw)
-            continue
+            if not follows_blank:
+                emit_list_line(raw, raw)
+                continue
 
         flush_list()
         result.append(raw)

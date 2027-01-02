@@ -2398,6 +2398,72 @@ def _storage(preprocessor: ConfluencePreprocessor, markdown: str) -> str:
         ("- a\n   - b\n      - c\n", "- a\n    - b\n        - c\n"),
         ("* a\n  * b\n", "* a\n    * b\n"),
         ("+ a\n  + b\n", "+ a\n    + b\n"),
+        # Content under a nested item keeps its place relative to the item's
+        # content column, so it stays in that item (issue #2117).
+        ("- a\n  - b\n\n        code\n", "- a\n    - b\n\n            code\n"),
+        ("- a\n  - b\n\n    para\n", "- a\n    - b\n\n        para\n"),
+        ("- a\n  - b\n\n  para\n", "- a\n    - b\n\n    para\n"),
+        (
+            "- a\n  - b\n    - c\n\n          code\n",
+            "- a\n    - b\n        - c\n\n                code\n",
+        ),
+        ("1. a\n   - b\n\n         code\n", "1. a\n    - b\n\n            code\n"),
+        ("- a\n   - b\n\n     para\n", "- a\n    - b\n\n        para\n"),
+        ("- a\n  - b\n\n\tpara\n", "- a\n    - b\n\n        para\n"),
+        (
+            "- a\n  - b\n\n    p1\n\n    p2\n- c\n",
+            "- a\n    - b\n\n        p1\n\n        p2\n- c\n",
+        ),
+        (
+            "- a\n  - b\n\n  parent\n\n      code\n",
+            "- a\n    - b\n\n    parent\n\n        code\n",
+        ),
+        (
+            "- a\n  - b\n  lazy\n    - c\n\n          code\n",
+            "- a\n    - b\n    lazy\n        - c\n\n                code\n",
+        ),
+        # Indented code is text even where a line looks like a list item or a
+        # fence, and a paragraph outside every item closes the list.
+        (
+            "- a\n  - b\n\n        first\n        - second\n        third\n",
+            "- a\n    - b\n\n            first\n            - second\n            third\n",
+        ),
+        (
+            "- a\n  - b\n\n        one\n\n        - two\n",
+            "- a\n    - b\n\n            one\n\n            - two\n",
+        ),
+        (
+            "- a\n  - b\n\n        ```\n        x\n",
+            "- a\n    - b\n\n            ```\n            x\n",
+        ),
+        (
+            "- a\n  - b\n- c\n\n para\n\n    code\n",
+            "- a\n    - b\n- c\n\n para\n\n    code\n",
+        ),
+        (
+            "- a\n  - b\n- c\n\n```\nx\n```\n\n    code\n",
+            "- a\n    - b\n- c\n\n```\nx\n```\n\n    code\n",
+        ),
+        (
+            "- a\n  - b\n\n    ~~~\n    sample\n    ~~~\n\n    **text**\n",
+            "- a\n    - b\n\n        ~~~\n        sample\n        ~~~\n\n        **text**\n",
+        ),
+        (
+            "- a\n  - b\n\n        code\n  - c\n",
+            "- a\n    - b\n\n            code\n\n    - c\n",
+        ),
+        (
+            "- a\n  - ~~~python\n    print(1)\n    ~~~\n- next\n",
+            "- a\n    - ~~~python\n        print(1)\n        ~~~\n- next\n",
+        ),
+        (
+            "- a\n  - b\n    ~~~\n    sample\n- next\n\noutside\n",
+            "- a\n    - b\n        ~~~\n        sample\n- next\n\noutside\n",
+        ),
+        (
+            "- a\n  - b\n\n        code\n  parent\n\n    para\n",
+            "- a\n    - b\n\n            code\n\n    parent\n\n      para\n",
+        ),
     ],
 )
 def test_two_space_nested_lists_match_four_space(
@@ -2409,6 +2475,35 @@ def test_two_space_nested_lists_match_four_space(
     assert _storage(preprocessor_with_confluence, two_space) == _storage(
         preprocessor_with_confluence, four_space
     )
+
+
+def test_indented_code_under_two_space_nested_item_stays_code(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    """Issue #2117: the code block stayed a paragraph and its HTML rendered."""
+    storage = _storage(
+        preprocessor_with_confluence,
+        "- a\n  - b\n\n        x = 1\n        y = <b>2</b>\n",
+    )
+    assert storage == (
+        "<ul><li><p>a</p><ul><li><p>b</p>"
+        '<ac:structured-macro ac:name="code" ac:schema-version="1">'
+        '<ac:parameter ac:name="language">none</ac:parameter>'
+        "<ac:plain-text-body><![CDATA[x = 1\ny = <b>2</b>]]>"
+        "</ac:plain-text-body></ac:structured-macro></li></ul></li></ul>"
+    )
+
+
+def test_fence_in_nested_item_keeps_code_text(
+    preprocessor_with_confluence: ConfluencePreprocessor,
+) -> None:
+    """A delimiter indented 4 past the item's content is code, not the close."""
+    storage = _storage(
+        preprocessor_with_confluence,
+        "- a\n  - b\n    ~~~\n        ~~~\n    - x\n    ~~~\n",
+    )
+    assert "<![CDATA[    ~~~\n- x]]>" in storage
+    assert storage.startswith("<ul><li><p>a</p><ul><li><p>b</p>")
 
 
 def test_two_space_nested_unordered_list_structure(
