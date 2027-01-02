@@ -2,6 +2,8 @@
 Tests for the ConfluencePage Pydantic model.
 """
 
+import pytest
+
 from mcp_atlassian.models import (
     ConfluencePage,
 )
@@ -162,6 +164,28 @@ class TestConfluencePage:
         assert simplified["version"] == 3
         assert "version_author" not in simplified
         assert "version_date" not in simplified
+
+    @pytest.mark.parametrize(
+        ("data", "expected"),
+        [
+            pytest.param({"parentId": "8"}, "8", id="cloud"),
+            pytest.param(
+                {"ancestors": [{"id": "7"}, {"id": "8"}]}, "8", id="server-last"
+            ),
+            pytest.param({"parentId": None}, None, id="cloud-top-level"),
+            pytest.param({"ancestors": []}, None, id="server-top-level"),
+            pytest.param({}, None, id="not-requested"),
+        ],
+    )
+    def test_parent_id_in_simplified_dict(self, data, expected):
+        """Test that the direct parent is included, and omitted when there is none."""
+        page = ConfluencePage.from_api_response({"id": "9", "title": "Page", **data})
+
+        simplified = page.to_simplified_dict()
+
+        assert page.parent_id == expected
+        assert simplified.get("parent_id") == expected
+        assert ("parent_id" in simplified) == (expected is not None)
 
     def test_subtype_is_preserved_in_simplified_dict(self):
         """Test that Cloud page subtypes survive model conversion."""

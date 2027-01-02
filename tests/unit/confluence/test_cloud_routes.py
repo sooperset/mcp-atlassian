@@ -181,6 +181,39 @@ def test_cloud_routes(
     } <= set(seen)
 
 
+@pytest.mark.parametrize("parent_id", ["8", None])
+def test_cloud_page_includes_its_parent(auth: Auth, parent_id: str | None) -> None:
+    """Cloud sends the parent with the page. A top-level page has none (#1131)."""
+    fetcher = client(auth, SITE)
+    space = {"id": "5", "key": "DOC", "name": "Documents"}
+    page = {
+        "id": "1",
+        "title": "Title",
+        "spaceId": "5",
+        "parentId": parent_id,
+        "version": {"number": 1},
+        "body": {"storage": {"value": "<p>Text</p>"}},
+    }
+    replies = {
+        "spaces": {"results": [space]},
+        "spaces/5": space,
+        "pages": {"results": [page]},
+        "pages/1": page,
+    }
+
+    def get(url: str, **kwargs: Any) -> MagicMock:
+        path = url.split("/api/v2/")[1]
+        return MagicMock(json=lambda: replies.get(path, {"results": []}))
+
+    with patch.object(fetcher.confluence._session, "get", side_effect=get):
+        by_id = fetcher.get_page_content("1", convert_to_markdown=False)
+        by_title = fetcher.get_page_by_title("DOC", "Title", convert_to_markdown=False)
+
+    assert by_title is not None
+    for result in (by_id, by_title):
+        assert result.to_simplified_dict().get("parent_id") == parent_id
+
+
 def test_scoped_token_v2_without_site_url() -> None:
     """The v2 adapter needs only the Cloud ID, and no link names the gateway."""
     fetcher = client("scoped", "")
