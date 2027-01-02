@@ -3,6 +3,7 @@
 import base64
 import json
 import logging
+import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 
@@ -11,6 +12,7 @@ import requests
 from click.testing import CliRunner
 
 from mcp_atlassian import main
+from mcp_atlassian.utils.credential_command import CredentialCommandResolver
 
 USERS = {"good-token": {"displayName": "Ada", "name": "ada", "key": "ada"}}
 
@@ -198,3 +200,74 @@ def test_url_without_a_scheme_is_named(check):
     assert result.exit_code == 1
     assert "for jira.example.invalid: " in result.output
     assert "https://" in result.output
+
+
+def _token_command(token: str) -> str:
+    return f'"{sys.executable}" -c "print(\'{token}\')"'
+
+
+def test_token_command_is_run_before_signing_in(check, site, monkeypatch):
+    """The server runs *_TOKEN_COMMAND on first use, so --check must too."""
+    monkeypatch.setattr(
+        "mcp_atlassian.check.get_resolver", lambda: CredentialCommandResolver()
+    )
+    result = check(
+        JIRA_URL=site, JIRA_PERSONAL_TOKEN_COMMAND=_token_command("good-token")
+    )
+    assert result.exit_code == 0, result.output
+    assert f"Jira: OK, connected to {site} as Ada" in result.output
+
+
+def test_failing_token_command_is_reported(check, site, monkeypatch):
+    monkeypatch.setattr(
+        "mcp_atlassian.check.get_resolver", lambda: CredentialCommandResolver()
+    )
+    result = check(
+        JIRA_URL=site,
+        JIRA_PERSONAL_TOKEN_COMMAND=f'"{sys.executable}" -c "raise SystemExit(3)"',
+    )
+    assert result.exit_code == 1
+    assert "JIRA_PERSONAL_TOKEN_COMMAND" in result.output
+    assert "exit code 3" in result.output
+
+
+def test_failing_lower_priority_command_does_not_hide_a_working_token(
+    check, site, monkeypatch
+):
+    """With a static PAT the server never runs the API-token command."""
+    monkeypatch.setattr(
+        "mcp_atlassian.check.get_resolver", lambda: CredentialCommandResolver()
+    )
+    result = check(
+        JIRA_URL=site,
+        JIRA_PERSONAL_TOKEN="good-token",
+        JIRA_USERNAME="ada",
+        JIRA_API_TOKEN_COMMAND=f'"{sys.executable}" -c "raise SystemExit(3)"',
+    )
+    assert result.exit_code == 0, result.output
+    assert "Jira: OK" in result.output
+
+
+def test_failing_outranking_command_falls_back_like_the_server(
+    check, site, monkeypatch
+):
+    """A failing PAT command falls back to the Basic credentials that loaded."""
+    monkeypatch.setattr(
+        "mcp_atlassian.check.get_resolver", lambda: CredentialCommandResolver()
+    )
+    seen: list[str] = []
+    original = _Site.do_GET
+
+    def do_get(self):
+        seen.append(self.headers.get("Authorization", ""))
+        original(self)
+
+    monkeypatch.setattr(_Site, "do_GET", do_get)
+    result = check(
+        JIRA_URL=site,
+        JIRA_USERNAME="ada",
+        JIRA_API_TOKEN="basic-secret",
+        JIRA_PERSONAL_TOKEN_COMMAND=f'"{sys.executable}" -c "raise SystemExit(3)"',
+    )
+    assert seen and all(h.startswith("Basic ") for h in seen)
+    assert "JIRA_PERSONAL_TOKEN_COMMAND" not in result.output

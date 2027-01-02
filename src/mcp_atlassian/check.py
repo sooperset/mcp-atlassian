@@ -7,20 +7,58 @@ from typing import Any
 import click
 import requests
 
+from mcp_atlassian.utils.credential_command import (
+    deferred_pat_outranks,
+    get_resolver,
+)
 from mcp_atlassian.utils.env import get_cloud_id_from_env
 from mcp_atlassian.utils.ssrf_adapter import redact_url_text
 
 
-def _jira_user() -> dict[str, Any]:
-    from mcp_atlassian.jira import JiraFetcher
+def _config(service: str, config_class: Any) -> Any:
+    """Pick the credentials the server would use, running *_COMMAND helpers.
 
-    return JiraFetcher().jira.myself()
+    Mirrors ``main_lifespan`` and ``get_*_fetcher``: a deferred command runs only
+    when nothing loaded eagerly or when its personal token outranks what did,
+    and a failing command falls back to the eagerly loaded configuration.
+    """
+    resolver = get_resolver()
+    deferred = resolver.has_deferred_credentials(service)
+    loaded = None
+    try:
+        config = config_class.from_env()
+        if config.is_auth_configured():
+            loaded = config
+    except ValueError:
+        if not deferred:
+            raise
+    if deferred and (
+        loaded is None
+        or deferred_pat_outranks(
+            service, is_cloud=loaded.is_cloud, auth_type=loaded.auth_type
+        )
+    ):
+        try:
+            resolver.resolve(service)
+        except ValueError:
+            if loaded is None:
+                raise
+        else:
+            return config_class.from_env()
+    return loaded if loaded is not None else config_class.from_env()
+
+
+def _jira_user() -> dict[str, Any]:
+    from mcp_atlassian.jira import JiraConfig, JiraFetcher
+
+    return JiraFetcher(config=_config("jira", JiraConfig)).jira.myself()
 
 
 def _confluence_user() -> dict[str, Any]:
-    from mcp_atlassian.confluence import ConfluenceFetcher
+    from mcp_atlassian.confluence import ConfluenceConfig, ConfluenceFetcher
 
-    return ConfluenceFetcher().get_current_user_info()
+    config = _config("confluence", ConfluenceConfig)
+    return ConfluenceFetcher(config=config).get_current_user_info()
 
 
 def _describe(error: BaseException) -> str:
