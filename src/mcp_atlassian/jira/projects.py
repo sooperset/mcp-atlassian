@@ -13,6 +13,11 @@ from .utils import quote_jql_string_literal
 
 logger = logging.getLogger("mcp-jira")
 
+# Hard stop on pagination loops that otherwise trust a remote-reported
+# total/isLast to know when to stop — a misbehaving or malicious server could
+# otherwise keep a loop (and its growing result list) running indefinitely.
+MAX_PAGINATION_PAGES = 50
+
 
 class ProjectsMixin(JiraClient, SearchOperationsProto):
     """Mixin for Jira project operations.
@@ -326,8 +331,16 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             issue_types: list[dict[str, Any]] = []
             start_at = 0
             page_size = 50
+            pages = 0
 
             while True:
+                if pages >= MAX_PAGINATION_PAGES:
+                    logger.warning(
+                        f"Stopping issue-type pagination for project "
+                        f"{project_key} at {MAX_PAGINATION_PAGES} pages"
+                    )
+                    break
+                pages += 1
                 meta = self.jira.issue_createmeta_issuetypes(
                     project=path_segment(project_key),
                     start=start_at,
@@ -396,8 +409,17 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             fields: list[dict[str, Any]] = []
             start_at = 0
             page_size = 50
+            pages = 0
 
             while True:
+                if pages >= MAX_PAGINATION_PAGES:
+                    logger.warning(
+                        f"Stopping create-fields pagination for "
+                        f"{project_key}/{issue_type_id} at "
+                        f"{MAX_PAGINATION_PAGES} pages"
+                    )
+                    break
+                pages += 1
                 meta = self.jira.issue_createmeta_fieldtypes(
                     project=path_segment(project_key),
                     issue_type_id=path_segment(issue_type_id),
@@ -471,7 +493,16 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
                 if not it_id:
                     continue
                 start_at = 0
+                pages = 0
                 while True:
+                    if pages >= MAX_PAGINATION_PAGES:
+                        logger.warning(
+                            f"Stopping fields pagination for "
+                            f"{project_key}/{it_id} at "
+                            f"{MAX_PAGINATION_PAGES} pages"
+                        )
+                        break
+                    pages += 1
                     meta = self.jira.issue_createmeta_fieldtypes(
                         project=path_segment(project_key),
                         issue_type_id=path_segment(it_id),
