@@ -38,6 +38,12 @@ spec:
           {{- toYaml .Values.securityContext | nindent 12 }}
         image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
         imagePullPolicy: {{ .Values.image.pullPolicy }}
+        {{- if eq .Values.transport "stdio" }}
+        # The stdio server exits on EOF, so keep stdin open to stop it from
+        # restarting in a loop. Clients start their own server process with
+        # `kubectl exec -i` (see NOTES.txt).
+        stdin: true
+        {{- end }}
         {{- if ne .Values.transport "stdio" }}
         ports:
         - name: http
@@ -317,7 +323,7 @@ spec:
         - name: READ_ONLY_MODE
           value: "true"
         {{- end }}
-        {{- if .Values.config.loggingStdout }}
+        {{- if and .Values.config.loggingStdout (ne .Values.transport "stdio") }}
         - name: MCP_LOGGING_STDOUT
           value: "true"
         {{- end }}

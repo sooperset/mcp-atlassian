@@ -12,11 +12,14 @@ Transport: {{ .Values.transport }}
 The server is running in stdio mode. This mode is typically used for direct
 integration with MCP clients that communicate via standard input/output.
 
-To connect to the pod:
+Connect an MCP client by starting a fresh server process in the pod for it
+(it inherits the pod's environment; the flags match the main process):
 
-  kubectl exec -it -n {{ .Release.Namespace }} \
-    $(kubectl get pods -n {{ .Release.Namespace }} -l "app.kubernetes.io/name={{ include "mcp-atlassian.name" . }},app.kubernetes.io/instance={{ .Release.Name }}" -o jsonpath="{.items[0].metadata.name}") \
-    -- /bin/sh
+  kubectl exec -i -n {{ .Release.Namespace }} deploy/{{ include "mcp-atlassian.fullname" . }} -c {{ .Chart.Name }} -- mcp-atlassian{{ if .Values.config.verbose }} -v{{ end }}{{ if .Values.config.veryVerbose }} -vv{{ end }}{{ with .Values.config.enabledTools }} --enabled-tools {{ . | quote }}{{ end }}
+
+Each client gets its own session. Use `kubectl exec`, not `kubectl attach`:
+attaching connects to the pod's main process, which keeps one session across
+clients.
 
 Note: No HTTP endpoints or health checks are available in stdio mode.
 
