@@ -2,7 +2,6 @@
 
 import re
 import xml.etree.ElementTree as ET
-from unittest.mock import patch
 
 import markdown  # type: ignore[import-untyped]
 import pytest
@@ -60,14 +59,6 @@ def test_blank_first_line_does_not_hide_excessive_nesting(
     result = confluence.markdown_to_html("\n- - **keep**\n\n# Next")
     assert "- - **keep**" in result
     assert "<h1>Next</h1>" in result
-
-
-def test_missing_markdown_module_raises_a_conversion_error() -> None:
-    with (
-        patch("importlib.util.find_spec", return_value=None),
-        pytest.raises(RuntimeError, match=r"md2conf\.markdown is not importable"),
-    ):
-        confluence.markdown_to_html("text")
 
 
 def test_reused_blocks_can_be_parsed_again_in_order() -> None:

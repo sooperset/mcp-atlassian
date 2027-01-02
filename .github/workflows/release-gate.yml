@@ -161,9 +161,6 @@ jobs:
             filelock==3.32.7 GHSA-v72p-9mx4-gh3c 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
             filelock==3.32.7 GHSA-vggp-mrgc-7g8j 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
             filelock==3.32.7 GHSA-x3f4-g3q6-f985 4.3.0  # PyPAC disables the tldextract disk cache, bypassing FileLock.
-            orjson==3.11.9 PYSEC-2026-4403 none  # No fix. Conversion does not decode JSON keys with orjson.
-            orjson==3.11.9 PYSEC-2026-4405 none  # No fix. Conversion passes no released memoryviews to orjson.
-            orjson==3.11.9 PYSEC-2026-4406 none  # No fix. Conversion does not use the md2conf API payload serializer.
             soupsieve==2.10 GHSA-6655-6qjp-jx7x 3.0.2  # Server HTML conversion does not compile caller CSS selectors.
             soupsieve==2.10 GHSA-7g44-g9rc-x53w 3.0.2  # Server HTML conversion accepts no CSS pseudo-class expressions.
             soupsieve==2.10 GHSA-mmhr-3c5m-f64f 4.0.0  # Server HTML conversion does not run CSS descendant selectors.

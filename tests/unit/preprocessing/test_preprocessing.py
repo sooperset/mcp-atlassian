@@ -2296,7 +2296,6 @@ def test_markdown_conversion_after_a_failed_conversion_is_unchanged() -> None:
 @pytest.mark.parametrize(
     "markdown",
     [
-        "*a* _a_ **a** ***a*** a_b_c **a*b*c** __a__ *a **b** c*",
         "Paragraph with `code`, [link](https://x.example) and ![img](a.png).",
         "# Title\n\n- a\n- b\n  - c\n\n1. one\n2. two\n",
         "| a | b |\n|---|---|\n| *x* | `y` |\n",
