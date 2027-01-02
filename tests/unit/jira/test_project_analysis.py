@@ -436,3 +436,72 @@ class TestProjectAnalysisMixin:
         result = mixin._fetch_project_issues_with_links("key in ()", 200)
         assert len(result) == 80
         assert mixin.search_issues.call_count == 1
+
+    def test_cross_deps_ignores_same_project_links_case_insensitively(self, mixin):
+        """Lowercase project_key must ignore same-project links."""
+        issues = [
+            _issue(
+                "PROJ-1",
+                [
+                    _make_link(outward_key="PROJ-2", link_type_name="Blocks"),
+                    _make_link(inward_key="PROJ-3", link_type_name="Relates"),
+                    _make_link(outward_key="EXT-1", link_type_name="Blocks"),
+                ],
+            ),
+        ]
+        mixin.search_issues = MagicMock(return_value=_search_result(issues))
+
+        result = mixin.get_cross_project_dependencies("proj")
+
+        assert result["total_cross_project_links"] == 1
+        assert list(result["by_project"].keys()) == ["EXT"]
+
+    def test_epic_hierarchy_ignores_same_project_parents_case_insensitively(
+        self, mixin
+    ):
+        """Lowercase project_key must ignore same-project parents."""
+        epics = [
+            _epic(
+                "PROJ-10",
+                [
+                    _make_link(inward_key="PROJ-1", link_type_name="Split from"),
+                    _make_link(
+                        outward_key="PROJ-2",
+                        link_type_name="Parent",
+                        outward_label="is child of",
+                    ),
+                ],
+            ),
+            _epic(
+                "PROJ-20",
+                [_make_link(inward_key="INIT-1", link_type_name="Split from")],
+            ),
+        ]
+        parent_issue = JiraIssue(
+            key="INIT-1",
+            summary="Initiative A",
+            status=JiraStatus(name="Open"),
+        )
+
+        def fake_search(jql, fields=None, start=0, limit=50, **kw):
+            if "issuetype = Epic" in jql:
+                return _search_result(epics)
+            return _search_result([parent_issue])
+
+        mixin.search_issues = MagicMock(side_effect=fake_search)
+
+        result = mixin.get_project_epic_hierarchy("proj")
+
+        assert len(result["groups"]) == 2
+        linked = next(g for g in result["groups"] if g["parent"] is not None)
+        unlinked = next(g for g in result["groups"] if g["parent"] is None)
+        assert linked["parent"]["key"] == "INIT-1"
+        assert [e["key"] for e in linked["epics"]] == ["PROJ-20"]
+        assert [e["key"] for e in unlinked["epics"]] == ["PROJ-10"]
+        assert (
+            mixin._detect_parent_key(
+                {"key": "PROJ-10", "parent": {"key": "PROJ-1"}, "issuelinks": []},
+                "proj",
+            )
+            is None
+        )
