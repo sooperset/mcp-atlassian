@@ -7,6 +7,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import markdown as python_markdown  # type: ignore[import-untyped]
 import pytest
 from markdown.treeprocessors import Treeprocessor  # type: ignore[import-untyped]
 
@@ -24,17 +25,18 @@ def preprocessor() -> confluence.ConfluencePreprocessor:
         ("**Note:**text", "<p><strong>Note:</strong>text</p>"),
         ("**100%**sure", "<p><strong>100%</strong>sure</p>"),
         ("**注意：**内容", "<p><strong>注意：</strong>内容</p>"),
-        (
-            "*a* _a_ **a** ***a*** a_b_c **a*b*c** __a__ *a **b** c*",
-            "<p><em>a</em> <em>a</em> <strong>a</strong> "
-            "<strong><em>a</em></strong> a_b_c <strong>a<em>b</em>c</strong> "
-            "<strong>a</strong> <em>a <strong>b</strong> c</em></p>",
-        ),
         ("***all***", "<p><strong><em>all</em></strong></p>"),
     ],
 )
 def test_emphasis_parses_as_before_md2conf_067(markdown: str, expected: str) -> None:
     assert confluence.markdown_to_html(markdown) == expected
+
+
+def test_mixed_emphasis_matches_python_markdown() -> None:
+    # Nested emphasis is rendered differently across supported
+    # Python-Markdown versions.
+    source = "*a* _a_ **a** ***a*** a_b_c **a*b*c** __a__ *a **b** c*"
+    assert confluence.markdown_to_html(source) == python_markdown.markdown(source)
 
 
 def test_bold_words_beside_an_unpaired_tilde_keep_their_formatting() -> None:
