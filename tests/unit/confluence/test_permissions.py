@@ -7,6 +7,7 @@ from requests.exceptions import HTTPError
 
 from mcp_atlassian.confluence.config import ConfluenceConfig
 from mcp_atlassian.confluence.permissions import PermissionsMixin
+from mcp_atlassian.utils.oauth import BYOAccessTokenOAuthConfig
 
 
 class TestPermissionsMixin:
@@ -15,25 +16,12 @@ class TestPermissionsMixin:
     @pytest.fixture
     def permissions_mixin(self):
         """Create a PermissionsMixin instance with mocked dependencies."""
-        mixin = MagicMock(spec=PermissionsMixin)
+        mixin = PermissionsMixin.__new__(PermissionsMixin)
         mixin.confluence = MagicMock()
         mixin.confluence.url = "https://company.atlassian.net/wiki"
         mixin.config = ConfluenceConfig(
             url="https://company.atlassian.net",
             auth_type="basic",
-        )
-
-        mixin._require_cloud_permissions_api = lambda *args, **kwargs: (
-            PermissionsMixin._require_cloud_permissions_api(mixin, *args, **kwargs)
-        )
-        mixin._permissions_rest_base_url = lambda *args, **kwargs: (
-            PermissionsMixin._permissions_rest_base_url(mixin, *args, **kwargs)
-        )
-        mixin.check_content_permissions = lambda *args, **kwargs: (
-            PermissionsMixin.check_content_permissions(mixin, *args, **kwargs)
-        )
-        mixin.get_space_permissions = lambda *args, **kwargs: (
-            PermissionsMixin.get_space_permissions(mixin, *args, **kwargs)
         )
         return mixin
 
@@ -247,4 +235,105 @@ class TestPermissionsMixin:
 
         assert permissions_mixin._permissions_rest_base_url() == (
             "https://api.atlassian.com/ex/confluence/cloud-id/wiki"
+        )
+
+    @pytest.mark.parametrize(
+        ("config", "confluence_url", "expected_url"),
+        [
+            (
+                ConfluenceConfig(
+                    url="",
+                    auth_type="oauth",
+                    oauth_config=BYOAccessTokenOAuthConfig(
+                        cloud_id="cloud-id", access_token="token"
+                    ),
+                ),
+                "https://api.atlassian.com/ex/confluence/cloud-id",
+                "https://api.atlassian.com/ex/confluence/cloud-id/wiki/rest/api/content/123456/permission/check",
+            ),
+            (
+                ConfluenceConfig(
+                    url="",
+                    auth_type="oauth",
+                    oauth_config=BYOAccessTokenOAuthConfig(
+                        cloud_id="cloud-id", access_token="token"
+                    ),
+                ),
+                "https://api.atlassian.com/ex/confluence/cloud-id/wiki",
+                "https://api.atlassian.com/ex/confluence/cloud-id/wiki/rest/api/content/123456/permission/check",
+            ),
+            (
+                ConfluenceConfig(
+                    url="",
+                    auth_type="basic",
+                    cloud_id="cloud-id",
+                ),
+                "https://api.atlassian.com/ex/confluence/cloud-id/wiki",
+                "https://api.atlassian.com/ex/confluence/cloud-id/wiki/rest/api/content/123456/permission/check",
+            ),
+            (
+                ConfluenceConfig(
+                    url="https://company.atlassian.net/wiki",
+                    auth_type="basic",
+                ),
+                "https://company.atlassian.net/wiki",
+                "https://company.atlassian.net/wiki/rest/api/content/123456/permission/check",
+            ),
+        ],
+    )
+    def test_check_content_permissions_uses_v1_rest_base_url_for_cloud_modes(
+        self,
+        permissions_mixin,
+        config: ConfluenceConfig,
+        confluence_url: str,
+        expected_url: str,
+    ) -> None:
+        """Cloud v1 content permission checks always target /wiki/rest/api."""
+        permissions_mixin.config = config
+        permissions_mixin.confluence.url = confluence_url
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"hasPermission": True}
+        mock_response.raise_for_status = MagicMock()
+        permissions_mixin.confluence._session.post.return_value = mock_response
+
+        result = permissions_mixin.check_content_permissions(
+            content_id="123456",
+            user_identifier="accountid123",
+            operation="read",
+        )
+
+        assert result == {"hasPermission": True}
+        permissions_mixin.confluence._session.post.assert_called_once_with(
+            expected_url,
+            json={
+                "operation": "read",
+                "subject": {"type": "user", "identifier": "accountid123"},
+            },
+        )
+
+    def test_get_space_permissions_omits_wiki_prefix_for_cloud_oauth(
+        self, permissions_mixin
+    ) -> None:
+        """Cloud OAuth v2 space permission checks keep the gateway URL without /wiki."""
+        permissions_mixin.config = ConfluenceConfig(
+            url="",
+            auth_type="oauth",
+            oauth_config=BYOAccessTokenOAuthConfig(
+                cloud_id="cloud-id", access_token="token"
+            ),
+        )
+        permissions_mixin.confluence.url = (
+            "https://api.atlassian.com/ex/confluence/cloud-id"
+        )
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"results": []}
+        mock_response.raise_for_status = MagicMock()
+        permissions_mixin.confluence._session.get.return_value = mock_response
+
+        result = permissions_mixin.get_space_permissions(space_id="98304")
+
+        assert result == {"results": []}
+        permissions_mixin.confluence._session.get.assert_called_once_with(
+            "https://api.atlassian.com/ex/confluence/cloud-id/api/v2/spaces/98304/permissions",
+            params={"limit": 25},
         )
