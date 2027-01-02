@@ -681,15 +681,17 @@ def _parse_blocks(
 
         # --- Fenced code block ---
         if line.startswith("```"):
-            lang = line[3:].strip()
+            info = line.lstrip("`")
+            fence = line[: len(line) - len(info)]
+            lang = info.strip()
             code_lines: list[str] = []
             i += 1
-            while i < end and not lines[i].startswith("```"):
-                code_lines.append(lines[i])
+            while i < end:
+                line = lines[i]
                 i += 1
-            # Skip closing ```
-            if i < end:
-                i += 1
+                if line.startswith(fence) and not line.lstrip("`").strip(" \t"):
+                    break
+                code_lines.append(line)
             cb: dict[str, Any] = {
                 "type": "codeBlock",
                 "attrs": {"language": lang} if lang else {},
