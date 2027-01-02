@@ -99,6 +99,7 @@ CLEAN_JIRA_TEXT_INPUTS = {
     "repeated_alt_params": "!a|" + "alt=x" * 6000,
     "image_sources_without_terminator": "!a" * 30000,
     "open_angle_brackets": "<" * 60000,
+    "unclosed_markdown_link_targets": "](http://a" * 8000,
 }
 
 
